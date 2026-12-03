@@ -5,7 +5,7 @@
 #   ./scripts/install.sh
 #
 # On a machine that does not have the repo yet:
-#   curl -fsSL https://raw.githubusercontent.com/EricRenForCode/core-accounting/master/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/EricRenForCode/infiniteopen-core-accounting/master/scripts/install.sh | bash
 #
 # Re-running keeps existing secrets. To set keys without editing the file:
 #   DEEPSEEK_API_KEY=sk-... ./scripts/install.sh
@@ -15,8 +15,8 @@
 
 set -euo pipefail
 
-REPO_URL="${REPO_URL:-https://github.com/EricRenForCode/core-accounting.git}"
-REPO_DIR="${REPO_DIR:-core-accounting}"
+REPO_URL="${REPO_URL:-https://github.com/EricRenForCode/infiniteopen-core-accounting.git}"
+REPO_DIR="${REPO_DIR:-infiniteopen-core-accounting}"
 WRITE_ENV_ONLY=0
 
 if [[ "${1:-}" == "--write-env-only" ]]; then
