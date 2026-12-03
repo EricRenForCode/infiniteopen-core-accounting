@@ -4,15 +4,15 @@
 
 Core Accounting 面向中小企业，连接票据、记账凭证、账表查询与财务报表。用户可以自行部署，也可以由无限开源科技协助完成企业交付。
 
-[查看源码](https://github.com/EricRenForCode/core-accounting) · [后端文档](backend/README.md) · [前端文档](frontend/README.md) · [MIT 许可证](LICENSE)
+[查看源码](https://github.com/EricRenForCode/infiniteopen-core-accounting) · [后端文档](backend/README.md) · [前端文档](frontend/README.md) · [MIT 许可证](LICENSE)
 
 ## 生产环境：一条命令
 
 已经装好 Docker 与 Docker Compose v2 时，克隆后执行：
 
 ```bash
-git clone https://github.com/EricRenForCode/core-accounting.git
-cd core-accounting
+git clone https://github.com/EricRenForCode/infiniteopen-core-accounting.git
+cd infiniteopen-core-accounting
 ./scripts/install.sh
 ```
 
@@ -22,9 +22,9 @@ cd core-accounting
 
 约 **42 秒中文解说**，快速了解仪表盘、凭证管理、原始票据、财务报表和 AI 财务问答界面。
 
-[![Core Accounting 产品界面动图预览：仪表盘、凭证、票据、报表与 AI 财务问答](docs/media/product-demo.gif)](https://github.com/EricRenForCode/core-accounting/releases/download/product-demo-2026-10-13/core-accounting-promo-narrated.mp4)
+[![Core Accounting 产品界面动图预览：仪表盘、凭证、票据、报表与 AI 财务问答](docs/media/product-demo.gif)](https://github.com/EricRenForCode/infiniteopen-core-accounting/releases/download/product-demo-2026-10-13/core-accounting-promo-narrated.mp4)
 
-[获取完整演示视频（MP4，1080p，含中文解说）](https://github.com/EricRenForCode/core-accounting/releases/download/product-demo-2026-10-13/core-accounting-promo-narrated.mp4) · [视频附件页](https://github.com/EricRenForCode/core-accounting/releases/tag/product-demo-2026-10-13)
+[获取完整演示视频（MP4，1080p，含中文解说）](https://github.com/EricRenForCode/infiniteopen-core-accounting/releases/download/product-demo-2026-10-13/core-accounting-promo-narrated.mp4) · [视频附件页](https://github.com/EricRenForCode/infiniteopen-core-accounting/releases/tag/product-demo-2026-10-13)
 
 上方为加速、无声的动图预览。视频基于真实产品界面，使用虚构演示数据；AI 问答片段采用预设示例响应。
 
@@ -69,8 +69,8 @@ cd core-accounting
 需要 Git、Docker 与 Docker Compose、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js 22.13+（或满足项目依赖要求的更新版本）与 pnpm 9+。前端使用 pnpm 锁文件。
 
 ```bash
-git clone https://github.com/EricRenForCode/core-accounting.git
-cd core-accounting
+git clone https://github.com/EricRenForCode/infiniteopen-core-accounting.git
+cd infiniteopen-core-accounting
 docker compose up -d db redis
 cp backend/.env.example backend/.env
 ```
@@ -157,21 +157,21 @@ pnpm dev
 在仓库根目录：
 
 ```bash
-git clone https://github.com/EricRenForCode/core-accounting.git
-cd core-accounting
+git clone https://github.com/EricRenForCode/infiniteopen-core-accounting.git
+cd infiniteopen-core-accounting
 ./scripts/install.sh
 ```
 
 也可以合成一条命令：
 
 ```bash
-git clone https://github.com/EricRenForCode/core-accounting.git && cd core-accounting && ./scripts/install.sh
+git clone https://github.com/EricRenForCode/infiniteopen-core-accounting.git && cd infiniteopen-core-accounting && ./scripts/install.sh
 ```
 
 还没有仓库、又希望由脚本自己克隆时：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/EricRenForCode/core-accounting/master/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/EricRenForCode/infiniteopen-core-accounting/master/scripts/install.sh | bash
 ```
 
 首次运行会写入根目录 `.env`（权限 `600`，已在 `.gitignore` 中），生成数据库密码、JWT 密钥和初始管理员密码，然后执行 `docker compose -f docker-compose.prod.yml up -d --build`，并等待健康检查。结束时打印：
@@ -286,7 +286,7 @@ LICENSE                  MIT 许可证
 
 ## 参与和反馈
 
-欢迎通过 [Issues](https://github.com/EricRenForCode/core-accounting/issues) 反馈问题或提交 Pull Request。报告问题时请提供复现步骤、版本、预期与实际行为；使用脱敏示例，不上传实际企业账目、密钥或个人信息。
+欢迎通过 [Issues](https://github.com/EricRenForCode/infiniteopen-core-accounting/issues) 反馈问题或提交 Pull Request。报告问题时请提供复现步骤、版本、预期与实际行为；使用脱敏示例，不上传实际企业账目、密钥或个人信息。
 
 ## 许可证
 
