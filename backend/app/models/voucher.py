@@ -70,7 +70,7 @@ class Voucher(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         JSONB, nullable=True, comment="AI生成对话记录"
     )
     deleted_at: Mapped[Optional[datetime]] = mapped_column(
-        nullable=True, comment="软删除标记"
+        DateTime(timezone=True), nullable=True, comment="软删除标记"
     )
     reversed_voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),

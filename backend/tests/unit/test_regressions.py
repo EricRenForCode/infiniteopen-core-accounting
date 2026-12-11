@@ -18,7 +18,13 @@ from httpx import AsyncClient
 from app.ai import nl_query
 from app.core.audit import _serialize_instance
 from app.core.errors import AIGenerationFailedError
-from app.models.voucher import VoucherEntry
+from app.models.period import CarryForward, Period
+from app.models.voucher import Voucher, VoucherEntry
+
+
+@pytest.mark.parametrize("column", [Voucher.deleted_at, Period.closed_at, CarryForward.executed_at])
+def test_timestamp_mapping_matches_timestamptz(column):
+    assert column.type.timezone is True
 
 
 # ── Audit serialization (date/Decimal regression) ─────────────
