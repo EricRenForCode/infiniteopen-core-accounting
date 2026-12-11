@@ -1,14 +1,16 @@
 """Integration tests for /api/v1/original-documents (原始凭证/票据附件)."""
 
 import uuid
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token
+from app.main import app
 from app.models.original_document import OriginalDocument
 from app.models.voucher import Voucher
 
@@ -338,3 +340,84 @@ async def test_delete_linked_document_conflicts(client, auth_headers, draft_vouc
         f"/api/v1/original-documents/{doc['id']}", headers=auth_headers
     )
     assert resp.status_code == 409
+
+
+async def test_delete_voucher_releases_all_documents(client, auth_headers, test_period, test_accounts):
+    source = await _upload(client, auth_headers)
+    attachment = await _upload(client, auth_headers, file_name="attachment.pdf")
+    source_url = f"/api/v1/original-documents/{source['id']}"
+    attachment_url = f"/api/v1/original-documents/{attachment['id']}"
+    recognized = await client.post(f"{source_url}/recognize", headers=auth_headers)
+    assert recognized.status_code == 200
+    draft = await client.post(f"{source_url}/create-voucher-draft", headers=auth_headers)
+    assert draft.status_code == 201
+    voucher_id = draft.json()["voucher_id"]
+    linked = await client.post(
+        f"{attachment_url}/link-voucher", headers=auth_headers, json={"voucher_id": voucher_id}
+    )
+    assert linked.status_code == 200
+
+    deleted = await client.delete(f"/api/v1/vouchers/{voucher_id}", headers=auth_headers)
+    assert deleted.status_code == 200
+    for url in (source_url, attachment_url):
+        detail = await client.get(url, headers=auth_headers)
+        assert detail.status_code == 200
+        assert detail.json()["voucher_id"] is None
+        assert detail.json()["voucher_no"] is None
+        assert detail.json()["status"] == "needs_review"
+
+    regenerated = await client.post(f"{source_url}/create-voucher-draft", headers=auth_headers)
+    assert regenerated.status_code == 201
+    assert regenerated.json()["voucher_id"] != voucher_id
+    assert (await client.delete(attachment_url, headers=auth_headers)).status_code == 200
+
+
+@pytest.mark.parametrize("voucher_state", ["soft_deleted", "missing"])
+async def test_delete_document_with_stale_link(
+    client, auth_headers, async_session, draft_voucher, voucher_state
+):
+    uploaded = await _upload(client, auth_headers)
+    doc = await async_session.get(OriginalDocument, uuid.UUID(uploaded["id"]))
+    doc.status = "voucher_created"
+    if voucher_state == "soft_deleted":
+        draft_voucher.deleted_at = datetime.now(timezone.utc)
+        doc.voucher_id = draft_voucher.id
+    else:
+        doc.voucher_id = uuid.uuid4()
+    await async_session.commit()
+
+    url = f"/api/v1/original-documents/{doc.id}"
+    assert (await client.delete(url, headers=auth_headers)).status_code == 200
+    assert (await client.get(url, headers=auth_headers)).status_code == 404
+
+
+@pytest.mark.parametrize("target", ["voucher", "document"])
+async def test_delete_commit_failure_preserves_data(client, auth_headers, draft_voucher, monkeypatch, target):
+    uploaded = await _upload(client, auth_headers)
+    doc_url = f"/api/v1/original-documents/{uploaded['id']}"
+    voucher_url = f"/api/v1/vouchers/{draft_voucher.id}"
+    if target == "voucher":
+        linked = await client.post(
+            f"{doc_url}/link-voucher", headers=auth_headers, json={"voucher_id": str(draft_voucher.id)}
+        )
+        assert linked.status_code == 200
+
+    async def fail_commit(session):
+        await session.flush()
+        raise RuntimeError("simulated commit failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "commit", fail_commit)
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url=client.base_url) as failing_client:
+            response = await failing_client.delete(
+                voucher_url if target == "voucher" else doc_url, headers=auth_headers
+            )
+    assert response.status_code == 500
+    detail = await client.get(doc_url, headers=auth_headers)
+    assert detail.status_code == 200
+    if target == "voucher":
+        assert (await client.get(voucher_url, headers=auth_headers)).status_code == 200
+        assert detail.json()["voucher_id"] == str(draft_voucher.id)
+        assert detail.json()["status"] == "voucher_created"
+    assert (await client.get(f"{doc_url}/file", headers=auth_headers)).status_code == 200

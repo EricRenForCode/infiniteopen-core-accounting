@@ -319,6 +319,7 @@ async def test_reverse_voucher_integration(
 async def test_delete_soft_deletes(
     client: AsyncClient,
     auth_headers: dict,
+    async_session,
     test_period: Period,
     test_cash_account: Account,
     test_expense_account: Account,
@@ -357,6 +358,9 @@ async def test_delete_soft_deletes(
     )
     assert delete_resp.status_code == 200
     assert "已删除" in delete_resp.json()["message"]
+
+    stored = await async_session.get(Voucher, uuid.UUID(voucher_id))
+    assert stored is not None and stored.deleted_at is not None
 
     # Verify 404 on re-fetch (soft-deleted)
     get_resp = await client.get(

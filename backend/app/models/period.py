@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    DateTime,
     ForeignKey,
     Index,
     Numeric,
@@ -36,7 +37,7 @@ class Period(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="open", comment="open/closed"
     )
-    closed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     closed_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )
@@ -166,7 +167,7 @@ class CarryForward(Base, UUIDPrimaryKeyMixin):
     amount: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), nullable=False
     )
-    executed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    executed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # ── Relationships ─────────────────────────────────────────
     period: Mapped["Period"] = relationship("Period", back_populates="carry_forwards")

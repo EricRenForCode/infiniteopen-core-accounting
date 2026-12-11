@@ -8,7 +8,7 @@ POST   /original-documents/{id}/recognize       — run OCR/AI recognition
 PUT    /original-documents/{id}                 — 人工校对识别字段
 POST   /original-documents/{id}/create-voucher-draft — generate voucher draft
 POST   /original-documents/{id}/link-voucher    — link an existing voucher
-DELETE /original-documents/{id}                 — delete (only if no voucher)
+DELETE /original-documents/{id}                 — delete (only if no active voucher)
 """
 
 import math
@@ -522,9 +522,9 @@ async def link_voucher(
         raise HTTPException(status_code=409, detail="该原始凭证已关联记账凭证")
 
     voucher_result = await db.execute(
-        select(Voucher).where(
-            Voucher.id == body.voucher_id, Voucher.deleted_at.is_(None)
-        )
+        select(Voucher)
+        .where(Voucher.id == body.voucher_id, Voucher.deleted_at.is_(None))
+        .with_for_update(read=True)
     )
     if not voucher_result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="凭证不存在")
@@ -543,16 +543,16 @@ async def delete_document(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_any_permission("voucher:delete:draft", "admin:users")),
 ) -> dict:
-    """Delete a document that has not generated / linked a voucher."""
+    """Delete a document unless it is linked to an active voucher."""
     doc = await _load_document(db, document_id)
-    if doc.voucher_id is not None:
+    if doc.voucher is not None and doc.voucher.deleted_at is None:
         raise HTTPException(
             status_code=409, detail="已关联记账凭证的原始凭证不可删除"
         )
 
     path = _upload_root() / doc.storage_key
     await db.delete(doc)
-    await db.flush()
+    await db.commit()
     path.unlink(missing_ok=True)  # best-effort file cleanup
 
     return {"message": "原始凭证已删除"}

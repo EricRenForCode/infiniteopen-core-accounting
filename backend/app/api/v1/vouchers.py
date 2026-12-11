@@ -21,7 +21,7 @@ from typing import Optional
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -31,6 +31,7 @@ from app.models.voucher import Voucher, VoucherEntry, VoucherTemplate
 from app.models.period import Period
 from app.models.account import Account
 from app.models.auxiliary import EntryAuxiliary
+from app.models.original_document import OriginalDocument
 from app.schemas.common import PaginatedResponse
 from app.schemas.voucher import (
     CreateVoucherRequest,
@@ -503,16 +504,16 @@ async def delete_voucher(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:delete:draft")),
 ) -> dict:
-    """Soft-delete a draft voucher (sets deleted_at).
+    """Soft-delete a draft voucher and release its source documents for review.
 
     Permission: voucher:delete:draft
     §7.1 constraint: posted vouchers are immutable — reject delete attempts.
     """
-    from datetime import datetime as dt, timezone
-
     # 1. Load voucher
     result = await db.execute(
-        select(Voucher).where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
+        select(Voucher)
+        .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
+        .with_for_update()
     )
     voucher = result.scalar_one_or_none()
     if not voucher:
@@ -523,7 +524,13 @@ async def delete_voucher(
         raise HTTPException(status_code=409, detail=f"凭证状态为 {voucher.status}，不可删除")
 
     # 3. Soft delete
-    voucher.deleted_at = dt.now(timezone.utc)
+    voucher.deleted_at = datetime.now(timezone.utc)
+    await db.execute(
+        update(OriginalDocument)
+        .where(OriginalDocument.voucher_id == voucher.id)
+        .values(voucher_id=None, status="needs_review")
+    )
+    await db.commit()
 
     return {"message": "凭证已删除"}
 
