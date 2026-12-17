@@ -14,15 +14,26 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+      - name: Use official PyPI in the CI checkout
+        # uv.lock pins both the registry and artifact URLs to Aliyun for local and Docker builds.
+        run: |
+          sed -e 's|https://mirrors[.]aliyun[.]com/pypi/simple/|https://pypi.org/simple/|g' \
+            -e 's|https://mirrors[.]aliyun[.]com/pypi/packages/|https://files.pythonhosted.org/packages/|g' \
+            uv.lock > uv.lock.ci
+          mv uv.lock.ci uv.lock
+          if grep -Fq 'mirrors.aliyun.com' uv.lock; then
+            echo "::error::uv.lock still contains mirrors.aliyun.com after the PyPI rewrite"
+            exit 1
+          fi
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - name: Install dependencies
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
       - name: Run tests
         # No DEEPSEEK_API_KEY in CI — AI tests tolerate 502 by design.
-        run: uv run pytest -q
+        run: uv run --no-sync pytest -q
 
   frontend:
     name: Frontend (tsc + vitest + build)
