@@ -948,7 +948,7 @@ async def post_voucher(voucher_id: UUID) -> Voucher:
         for entry in voucher.entries:
             key = entry.account_id
             if key not in account_totals:
-                account_totals[key] = {"debit": 0, "credit": 0, "dc_type": entry.account.dc_type}
+                account_totals[key] = {"debit": 0, "credit": 0}
             account_totals[key]["debit"] += entry.debit_amount
             account_totals[key]["credit"] += entry.credit_amount
         
@@ -963,23 +963,12 @@ async def post_voucher(voucher_id: UUID) -> Voucher:
             if not balance:
                 balance = AccountBalance(period_id=period.id, account_id=account_id)
                 db.add(balance)
-            
-            # 更新本期发生额
-            balance.current_debit += totals["debit"]
-            balance.current_credit += totals["credit"]
-            
-            # 计算期末余额（方向敏感性）
-            if totals["dc_type"] == "D":
-                balance.closing_debit = (
-                    balance.opening_debit + balance.current_debit - balance.current_credit
-                )
-                balance.closing_credit = 0
-            else:  # dc_type == "C"
-                balance.closing_credit = (
-                    balance.opening_credit + balance.current_credit - balance.current_debit
-                )
-                balance.closing_debit = 0
-        
+                await db.flush()
+
+            # 净借额 = 期初借方 − 期初贷方 + 本期借方 − 本期贷方。
+            # 期末余额按实际方向分栏，科目正常方向仅用于展示与检查。
+            balance.apply_movement(totals["debit"], totals["credit"])
+
         # 5. 写入审计日志
         await audit("voucher:post", voucher_id)
     
