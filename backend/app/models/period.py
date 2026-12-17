@@ -113,6 +113,19 @@ class AccountBalance(Base, UUIDPrimaryKeyMixin):
         ),
     )
 
+    @property
+    def net_debit(self) -> Decimal:
+        """Signed balance, positive for debit, regardless of the account's normal side."""
+        return self.opening_debit - self.opening_credit + self.current_debit - self.current_credit
+
+    def apply_movement(self, debit: Decimal, credit: Decimal) -> None:
+        """Accumulate activity and store the closing balance on its actual side."""
+        self.current_debit += debit
+        self.current_credit += credit
+        net = self.net_debit
+        self.closing_debit = max(Decimal("0"), net)
+        self.closing_credit = max(Decimal("0"), -net)
+
     def __repr__(self) -> str:
         return f"<AccountBalance {self.account_id} P:{self.period_id}>"
 

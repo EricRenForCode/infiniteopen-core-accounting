@@ -195,27 +195,6 @@ async def ensure_balance(
     return balance
 
 
-def recalc_closing(balance: AccountBalance, account: Account) -> None:
-    if account.dc_type == "D":
-        net = (
-            balance.opening_debit
-            - balance.opening_credit
-            + balance.current_debit
-            - balance.current_credit
-        )
-        balance.closing_debit = max(net, Decimal("0"))
-        balance.closing_credit = max(-net, Decimal("0"))
-    else:
-        net = (
-            balance.opening_credit
-            - balance.opening_debit
-            + balance.current_credit
-            - balance.current_debit
-        )
-        balance.closing_credit = max(net, Decimal("0"))
-        balance.closing_debit = max(-net, Decimal("0"))
-
-
 async def apply_entry_to_balance(
     db: AsyncSession,
     period: Period,
@@ -224,9 +203,7 @@ async def apply_entry_to_balance(
     credit: Decimal,
 ) -> None:
     balance = await ensure_balance(db, period, account)
-    balance.current_debit += debit
-    balance.current_credit += credit
-    recalc_closing(balance, account)
+    balance.apply_movement(debit, credit)
 
 
 async def carry_balances_forward(

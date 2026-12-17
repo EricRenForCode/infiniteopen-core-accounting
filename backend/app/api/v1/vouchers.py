@@ -683,7 +683,7 @@ async def post_voucher(
     """Post a voucher to the ledger (status: audited → posted).
 
     §7.1 — Core accounting operation executed within the request transaction:
-    1. Load voucher with entries + accounts (needed for dc_type)
+    1. Load voucher with entries + accounts
     2. Verify voucher.status == 'audited'
     3. Lock period row (SELECT FOR UPDATE) to prevent concurrent close
     4. Verify period is open
@@ -691,7 +691,7 @@ async def post_voucher(
     6. Aggregate entries by account_id (reduce row-lock contention)
     7. For each account: upsert AccountBalance with SELECT FOR UPDATE
        - Increment current_debit/current_credit
-       - Recalculate closing_debit/closing_credit based on account.dc_type
+       - Recalculate the actual closing side from both opening balances and activity
     8. Audit log written automatically by after_flush listener
     9. Invalidate trial-balance cache for this period (best-effort)
     """
@@ -748,7 +748,7 @@ async def post_voucher(
     voucher.posted_at = now
 
     # 6. Aggregate entries by account_id (reduce row-lock count)
-    account_totals: dict[uuid.UUID, dict] = {}
+    account_totals: dict[UUID, dict[str, Decimal]] = {}
     for entry in voucher.entries:
         acct = entry.account
         if not acct:
@@ -760,7 +760,6 @@ async def post_voucher(
             account_totals[key] = {
                 "debit": Decimal("0"),
                 "credit": Decimal("0"),
-                "dc_type": acct.dc_type,
             }
         account_totals[key]["debit"] += entry.debit_amount
         account_totals[key]["credit"] += entry.credit_amount
@@ -785,25 +784,7 @@ async def post_voucher(
             db.add(balance)
             await db.flush()  # get defaults applied before increment
 
-        # Increment current period amounts
-        balance.current_debit += totals["debit"]
-        balance.current_credit += totals["credit"]
-
-        # Recalculate closing balance based on account direction (dc_type)
-        if totals["dc_type"] == "D":
-            balance.closing_debit = (
-                balance.opening_debit
-                + balance.current_debit
-                - balance.current_credit
-            )
-            balance.closing_credit = Decimal("0")
-        else:  # dc_type == "C"
-            balance.closing_credit = (
-                balance.opening_credit
-                + balance.current_credit
-                - balance.current_debit
-            )
-            balance.closing_debit = Decimal("0")
+        balance.apply_movement(totals["debit"], totals["credit"])
 
     # 8. Audit log — written automatically by SQLAlchemy after_flush listener
     #    (tracks Voucher.status UPDATE and AccountBalance INSERT/UPDATE)

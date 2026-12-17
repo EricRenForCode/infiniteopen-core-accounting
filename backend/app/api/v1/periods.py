@@ -12,7 +12,8 @@ POST /carry-forward/execute   — execute carry forward
 GET  /carry-forward/check     — AI pre-check
 """
 
-from datetime import datetime, timezone
+from calendar import monthrange
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -31,6 +32,7 @@ from app.schemas.period import (
     AIProceedCheckResponse,
     CarryForwardRequest,
     CarryForwardResponse,
+    CarryForwardResult,
     OpeningBalanceRow,
     OpeningBalancesResponse,
     OpeningBalancesUpdate,
@@ -731,7 +733,7 @@ async def execute_carry_forward(
 
     # 1. Verify period is open
     period_result = await db.execute(
-        select(Period).where(Period.id == body.period_id)
+        select(Period).where(Period.id == body.period_id).with_for_update()
     )
     period = period_result.scalar_one_or_none()
     if not period:
@@ -768,46 +770,50 @@ async def execute_carry_forward(
         if not from_accounts or not to_account_id:
             continue
 
-        # Get from-account balances to calculate carry amount
-        total_amount = Decimal("0")
-        for fa_id in from_accounts:
-            try:
-                fa_uuid = UUID(fa_id)
-            except (ValueError, AttributeError):
-                continue
-            bal_result = await db.execute(
-                select(AccountBalance).where(
-                    AccountBalance.period_id == body.period_id,
-                    AccountBalance.account_id == fa_uuid,
-                )
+        # Lock the snapshots used to build the voucher, including its destination.
+        try:
+            source_ids = list(dict.fromkeys(UUID(value) for value in from_accounts))
+            target_id = UUID(to_account_id)
+        except (ValueError, TypeError, AttributeError):
+            raise HTTPException(status_code=400, detail="结转模板科目 ID 无效")
+        if target_id in source_ids:
+            raise HTTPException(status_code=400, detail="结转来源不能包含目标科目")
+
+        result = await db.execute(
+            select(AccountBalance)
+            .where(
+                AccountBalance.period_id == period.id,
+                AccountBalance.account_id.in_([*source_ids, target_id]),
             )
-            bal = bal_result.scalar_one_or_none()
-            if bal:
-                # Net closing balance
-                total_amount += bal.closing_debit - bal.closing_credit
-
-        if total_amount == Decimal("0"):
-            continue
-
-        # 2c. Get account info for voucher entries
-        to_acct_result = await db.execute(
-            select(AccountModel).where(AccountModel.id == UUID(to_account_id))
+            .with_for_update()
         )
-        to_account = to_acct_result.scalar_one_or_none()
-        if not to_account:
+        balances = {bal.account_id: bal for bal in result.scalars()}
+        # Offset each source by its own signed amount. A single aggregate
+        # entry on the first source would leave the subledger out of balance.
+        offsets: dict[UUID, Decimal] = {}
+        for source_id in source_ids:
+            source = balances.get(source_id)
+            if source and source.net_debit:
+                offsets[source_id] = -source.net_debit
+        if not offsets or not await db.get(AccountModel, target_id):
             continue
 
-        # Determine debit/credit based on account types
-        # Carrying from expense/revenue to equity: expense credit, equity debit (or vice versa)
-        amount = abs(total_amount)
+        # Equal and opposite sources still need clearing, but no zero-value entry.
+        total_amount = -sum(offsets.values(), Decimal("0"))
+        if total_amount:
+            offsets[target_id] = total_amount
+            if target_id not in balances:
+                balances[target_id] = AccountBalance(period_id=period.id, account_id=target_id)
+                db.add(balances[target_id])
+                await db.flush()  # populate zero defaults before applying the entry
 
-        # Build voucher
+        # Build the closing voucher in the selected period, even for a historical close.
         existing_count += 1
         voucher_no = f"JZ-{period.year}-{period.month:02d}-{existing_count:03d}"
 
         voucher = VoucherModel(
             voucher_no=voucher_no,
-            date=datetime.now(timezone.utc).date(),
+            date=date(period.year, period.month, monthrange(period.year, period.month)[1]),
             period_id=body.period_id,
             attachments=0,
             status="draft",
@@ -817,98 +823,32 @@ async def execute_carry_forward(
         db.add(voucher)
         await db.flush()
 
-        # Create entries: debit and credit sides
-        if total_amount > 0:
-            # Closing credit side (from_accounts)
-            entry_out = VoucherEntryModel(
+        # The ledger and the voucher must use exactly the same movements.
+        for row_number, (account_id, net) in enumerate(offsets.items(), start=1):
+            debit = max(Decimal("0"), net)
+            credit = max(Decimal("0"), -net)
+            db.add(VoucherEntryModel(
                 voucher_id=voucher.id,
-                row_number=1,
-                account_id=UUID(from_accounts[0]),
+                row_number=row_number,
+                account_id=account_id,
                 summary=f"结转：{template.name}",
-                debit_amount=Decimal("0"),
-                credit_amount=amount,
-            )
-            entry_in = VoucherEntryModel(
-                voucher_id=voucher.id,
-                row_number=2,
-                account_id=UUID(to_account_id),
-                summary=f"结转：{template.name}",
-                debit_amount=amount,
-                credit_amount=Decimal("0"),
-            )
-        else:
-            entry_out = VoucherEntryModel(
-                voucher_id=voucher.id,
-                row_number=1,
-                account_id=UUID(from_accounts[0]),
-                summary=f"结转：{template.name}",
-                debit_amount=amount,
-                credit_amount=Decimal("0"),
-            )
-            entry_in = VoucherEntryModel(
-                voucher_id=voucher.id,
-                row_number=2,
-                account_id=UUID(to_account_id),
-                summary=f"结转：{template.name}",
-                debit_amount=Decimal("0"),
-                credit_amount=amount,
-            )
+                debit_amount=debit,
+                credit_amount=credit,
+            ))
+            balances[account_id].apply_movement(debit, credit)
 
-        db.add(entry_out)
-        db.add(entry_in)
-
-        # 2d. Auto-audit and auto-post the voucher
         voucher.status = "posted"
         voucher.auditor_id = current_user.id
         voucher.posted_at = datetime.now(timezone.utc)
 
-        # 2e. Update account balances (simplified: update the target accounts)
-        # For each from_account, reduce balance
-        for fa_id in from_accounts:
-            try:
-                fa_uuid = UUID(fa_id)
-            except (ValueError, AttributeError):
-                continue
-            bal_result = await db.execute(
-                select(AccountBalance).where(
-                    AccountBalance.period_id == body.period_id,
-                    AccountBalance.account_id == fa_uuid,
-                ).with_for_update()
-            )
-            bal = bal_result.scalar_one_or_none()
-            if bal:
-                # Zero out the balance (carried over)
-                bal.current_debit += entry_out.credit_amount
-                bal.current_credit += entry_out.debit_amount
-                bal.closing_debit = bal.opening_debit + bal.current_debit - bal.current_credit
-                bal.closing_credit = Decimal("0")
-
-        # For to_account, add balance
-        to_bal_result = await db.execute(
-            select(AccountBalance).where(
-                AccountBalance.period_id == body.period_id,
-                AccountBalance.account_id == UUID(to_account_id),
-            ).with_for_update()
-        )
-        to_bal = to_bal_result.scalar_one_or_none()
-        if to_bal:
-            to_bal.current_debit += entry_in.debit_amount
-            to_bal.current_credit += entry_in.credit_amount
-            if to_account.dc_type == "D":
-                to_bal.closing_debit = to_bal.opening_debit + to_bal.current_debit - to_bal.current_credit
-                to_bal.closing_credit = Decimal("0")
-            else:
-                to_bal.closing_credit = to_bal.opening_credit + to_bal.current_credit - to_bal.current_debit
-                to_bal.closing_debit = Decimal("0")
-
-        # 2f. Record carry_forward
+        # Keep one summary per template. The voucher lists all source accounts.
         cf = CarryForward(
             period_id=body.period_id,
             template_id=template.id,
             voucher_id=voucher.id,
-            from_account_id=UUID(from_accounts[0]),
-            to_account_id=UUID(to_account_id),
-            amount=amount,
+            from_account_id=next(iter(offsets)),
+            to_account_id=target_id,
+            amount=abs(total_amount),
             executed_at=datetime.now(timezone.utc),
         )
         db.add(cf)
@@ -920,6 +860,10 @@ async def execute_carry_forward(
         ))
 
     await db.flush()
+    if details:
+        from app.core.cache import cache_delete_pattern
+
+        await cache_delete_pattern(f"trial-balance:{period.id}*")
     return CarryForwardResponse(
         executed=len(details),
         details=details,
@@ -1006,19 +950,23 @@ async def check_period_before_close(
         s4, d4 = "fail", f"试算不平衡: 差额={diff}"
     checks.append({"id": 4, "name": "试算平衡", "status": s4, "detail": d4})
 
-    # 5. Negative balance anomalies
-    neg_count = (
+    # 5. Check the actual side, including legacy signed balances.
+    closing_net = AccountBalance.closing_debit - AccountBalance.closing_credit
+    reverse_count = (
         await db.execute(
-            select(func.count(AccountBalance.id)).where(
+            select(func.count(AccountBalance.id))
+            .join(AccountModel, AccountBalance.account_id == AccountModel.id)
+            .where(
                 AccountBalance.period_id == period_id,
-                AccountBalance.closing_debit < 0,
+                ((AccountModel.dc_type == "D") & (closing_net < 0))
+                | ((AccountModel.dc_type == "C") & (closing_net > 0)),
             )
         )
     ).scalar_one()
-    if neg_count == 0:
+    if reverse_count == 0:
         s5, d5 = "pass", "无异常余额"
     else:
-        s5, d5 = "warn", f"{neg_count} 个科目存在异常负数余额"
+        s5, d5 = "warn", f"{reverse_count} 个科目存在反向余额"
     checks.append({"id": 5, "name": "异常科目余额", "status": s5, "detail": d5})
 
     # 6. Bank unreconciled items
