@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import type { AxiosError } from 'axios'
 import api from '@/lib/api'
+import type { ApiError } from '@/types/api'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { useUserStore } from '@/stores/userStore'
 import { Skeleton } from '@/components/Skeleton'
@@ -105,11 +107,9 @@ export default function PeriodClosePage() {
       queryClient.invalidateQueries({ queryKey: ['period-check'] })
       setError('')
     },
-    onError: (err: unknown) => {
-      setError(
-        (err as { response?: { data?: { detail?: string } } })?.response?.data
-          ?.detail || '反结账失败',
-      )
+    onError: (err: AxiosError<Partial<ApiError> & { detail?: string }>) => {
+      const data = err.response?.data
+      setError(data?.error?.message || data?.detail || '反结账失败')
     },
   })
 
