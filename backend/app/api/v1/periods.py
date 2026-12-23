@@ -18,7 +18,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -316,7 +316,7 @@ async def reopen_period(
 ) -> PeriodSchema:
     """Reopen a closed period (admin only).
 
-    Reverses the close operation: deletes next period's carry-forward balances.
+    Remove carried balances only if the next period is open and unposted.
     """
     # 1. Acquire row lock
     period = (
@@ -335,7 +335,7 @@ async def reopen_period(
             detail=f"Period is {period.status} — can only reopen closed periods",
         )
 
-    # 3. Find next period
+    # 3. Lock in chronological order. Posting and closing also lock their period.
     next_year = period.year
     next_month = period.month + 1
     if next_month > 12:
@@ -344,14 +344,34 @@ async def reopen_period(
 
     next_period = (
         await db.execute(
-            select(Period).where(
-                Period.year == next_year, Period.month == next_month
-            )
+            select(Period)
+            .where(Period.year == next_year, Period.month == next_month)
+            .with_for_update()
         )
     ).scalar_one_or_none()
 
-    # 4. Delete AccountBalance records for next period that were carried from this one
+    # 4. Check the entire next period before removing any carried balances.
     if next_period is not None:
+        if next_period.status != "open":
+            raise HTTPException(
+                status_code=409,
+                detail=f"{next_year} 年 {next_month} 月已结账，请先对该期间反结账",
+            )
+
+        # Reversing a voucher creates a draft and leaves the original posting in place.
+        has_postings = await db.scalar(
+            select(exists().where(
+                Voucher.period_id == next_period.id,
+                Voucher.deleted_at.is_(None),
+                Voucher.status.in_(("posted", "reversed")),
+            ))
+        )
+        if has_postings or await _period_has_activity(db, next_period.id):
+            raise HTTPException(
+                status_code=409,
+                detail=f"{next_year} 年 {next_month} 月已有记账记录，无法对上期反结账",
+            )
+
         # Get the account IDs that had balances in the current (being reopened) period
         current_account_ids = (
             await db.execute(
@@ -434,16 +454,13 @@ async def _load_leaf_account_ids(db: AsyncSession) -> set[UUID]:
 
 
 async def _period_has_activity(db: AsyncSession, period_id: UUID) -> bool:
-    """True if the period already has posted current-period activity."""
-    total = (
-        await db.execute(
-            select(
-                func.coalesce(func.sum(AccountBalance.current_debit), 0)
-                + func.coalesce(func.sum(AccountBalance.current_credit), 0)
-            ).where(AccountBalance.period_id == period_id)
-        )
-    ).scalar_one()
-    return Decimal(str(total)) != Decimal("0")
+    """Check individual movements so offsetting amounts cannot hide activity."""
+    return await db.scalar(
+        select(exists().where(
+            AccountBalance.period_id == period_id,
+            or_(AccountBalance.current_debit != 0, AccountBalance.current_credit != 0),
+        ))
+    )
 
 
 @router.get("/{period_id}/opening-balances", response_model=OpeningBalancesResponse)

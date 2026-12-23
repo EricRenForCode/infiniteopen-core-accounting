@@ -1,6 +1,8 @@
 import { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import type { AxiosError } from 'axios'
 import api from '@/lib/api'
+import type { ApiError } from '@/types/api'
 import { usePermission } from '@/hooks/usePermission'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
@@ -156,8 +158,9 @@ export default function PeriodManage() {
       queryClient.invalidateQueries({ queryKey: ['current-period'] })
       handleCloseReopenDialog()
     },
-    onError: (error: any) => {
-      alert(error.response?.data?.detail || '反结账失败')
+    onError: (err: AxiosError<Partial<ApiError> & { detail?: string }>) => {
+      const data = err.response?.data
+      alert(data?.error?.message || data?.detail || '反结账失败')
     },
   })
 

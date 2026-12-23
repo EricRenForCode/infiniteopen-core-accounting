@@ -176,6 +176,122 @@ async def test_reopen_period(
     assert data["status"] == "open"
 
 
+async def _close_with_cash_balance(client, headers, db, cash, month):
+    period = Period(id=uuid.uuid4(), year=2026, month=month, status="open")
+    db.add_all([
+        period,
+        AccountBalance(
+            period_id=period.id, account_id=cash.id,
+            opening_debit=6000, closing_debit=6000,
+        ),
+    ])
+    await db.commit()
+    response = await client.post(f"/api/v1/periods/{period.id}/close", headers=headers)
+    assert response.status_code == 200, response.text
+    await db.refresh(period)
+    return period
+
+
+@pytest.mark.asyncio
+async def test_reopen_preserves_next_month_posting(
+    client, auth_headers, async_session, test_cash_account, audited_voucher,
+):
+    may = await _close_with_cash_balance(client, auth_headers, async_session, test_cash_account, 5)
+    closed_at, closed_by = may.closed_at, may.closed_by
+    posted = await client.post(f"/api/v1/vouchers/{audited_voucher.id}/post", headers=auth_headers)
+    assert posted.status_code == 200, posted.text
+
+    response = await client.post(f"/api/v1/periods/{may.id}/reopen", headers=auth_headers)
+
+    assert response.status_code == 409, response.text
+    assert "2026 年 6 月已有记账记录" in response.json()["error"]["message"]
+    await async_session.refresh(may)
+    assert (may.status, may.closed_at, may.closed_by) == ("closed", closed_at, closed_by)
+    cash = await async_session.scalar(
+        select(AccountBalance).where(
+            AccountBalance.period_id == audited_voucher.period_id,
+            AccountBalance.account_id == test_cash_account.id,
+        )
+    )
+    assert cash is not None
+    assert (cash.opening_debit, cash.current_credit, cash.closing_debit) == (6000, 5000, 1000)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["posted", "reversed"])
+async def test_reopen_blocks_posted_history_even_without_movements(
+    client, auth_headers, async_session, posted_voucher, status,
+):
+    # A missing balance snapshot must not hide a posting or an original under reversal.
+    may = Period(year=2026, month=5, status="closed")
+    async_session.add(may)
+    posted_voucher.status = status
+    await async_session.commit()
+
+    response = await client.post(f"/api/v1/periods/{may.id}/reopen", headers=auth_headers)
+
+    assert response.status_code == 409, response.text
+    await async_session.refresh(may)
+    assert may.status == "closed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,debit,credit", [
+    ("closed", 0, 0),
+    ("open", 10, 0),
+    ("open", 0, 10),
+    ("open", 10, -10),  # Signed adjustments can cancel in an aggregate sum.
+])
+async def test_reopen_checks_january_before_deleting_balances(
+    client, auth_headers, async_session, test_cash_account, status, debit, credit,
+):
+    december = await _close_with_cash_balance(
+        client, auth_headers, async_session, test_cash_account, 12,
+    )
+    january = await async_session.scalar(
+        select(Period).where(Period.year == 2027, Period.month == 1)
+    )
+    cash = await async_session.scalar(
+        select(AccountBalance).where(AccountBalance.period_id == january.id)
+    )
+    january.status = status
+    cash.apply_movement(Decimal(debit), Decimal(credit))
+    await async_session.commit()
+
+    response = await client.post(f"/api/v1/periods/{december.id}/reopen", headers=auth_headers)
+
+    assert response.status_code == 409, response.text
+    reason = "已结账" if status == "closed" else "已有记账记录"
+    assert f"2027 年 1 月{reason}" in response.json()["error"]["message"]
+    await async_session.refresh(december)
+    await async_session.refresh(cash)
+    assert december.status == "closed"
+    assert (cash.opening_debit, cash.current_debit, cash.current_credit) == (6000, debit, credit)
+
+
+@pytest.mark.asyncio
+async def test_reopen_with_draft_removes_only_carried_openings(
+    client, auth_headers, async_session, test_cash_account, test_expense_account, draft_voucher,
+):
+    may = await _close_with_cash_balance(client, auth_headers, async_session, test_cash_account, 5)
+    async_session.add(AccountBalance(
+        period_id=draft_voucher.period_id, account_id=test_expense_account.id,
+        opening_debit=20, closing_debit=20,
+    ))
+    await async_session.commit()
+
+    response = await client.post(f"/api/v1/periods/{may.id}/reopen", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    await async_session.refresh(may)
+    assert (may.status, may.closed_at, may.closed_by) == ("open", None, None)
+    remaining = await async_session.execute(
+        select(AccountBalance.account_id, AccountBalance.opening_debit)
+        .where(AccountBalance.period_id == draft_voucher.period_id)
+    )
+    assert remaining.all() == [(test_expense_account.id, 20)]
+
+
 # ── Trial Balance Check ──────────────────────────────────────
 
 @pytest.mark.asyncio
