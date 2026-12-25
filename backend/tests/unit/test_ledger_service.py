@@ -78,7 +78,7 @@ async def test_trial_balance_with_balances(
         closing_credit=Decimal("0"),
     )
     async_session.add(balance)
-    await async_session.flush()
+    await async_session.commit()
 
     resp = await client.get(
         f"/api/v1/reports/trial-balance?period_id={test_period.id}",
@@ -170,7 +170,7 @@ async def test_general_ledger_with_posted_entries(
         debit_amount=Decimal("0"), credit_amount=Decimal("2000.00"),
     )
     async_session.add_all([e1, e2])
-    await async_session.flush()
+    await async_session.commit()
 
     resp = await client.get(
         f"/api/v1/reports/general-ledger?period_id={test_period.id}&account_id={test_cash_account.id}",
