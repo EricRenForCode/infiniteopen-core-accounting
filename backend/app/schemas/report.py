@@ -55,6 +55,7 @@ class GeneralLedgerRow(BaseModel):
 
     date: date
     voucher_no: str
+    account_code: str
     summary: str
     debit: Decimal
     credit: Decimal
@@ -67,6 +68,8 @@ class GeneralLedgerResponse(BaseModel):
 
     period: dict
     account: dict
+    opening_direction: str
+    closing_direction: str
     opening_balance: Decimal
     rows: List[GeneralLedgerRow]
     closing_balance: Decimal
@@ -80,6 +83,7 @@ class DetailLedgerRow(BaseModel):
 
     date: date
     voucher_no: str
+    account_code: str
     summary: str
     debit: Decimal
     credit: Decimal
