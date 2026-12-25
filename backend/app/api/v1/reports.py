@@ -92,10 +92,9 @@ async def trial_balance(
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
 
-    # 2. Get all enabled accounts
+    # Include disabled ancestors so historical balances can roll up.
     acct_result = await db.execute(
         select(AccountModel)
-        .where(AccountModel.is_enabled == True)
         .order_by(AccountModel.code)
     )
     accounts: list[AccountModel] = list(acct_result.scalars().all())
@@ -109,12 +108,17 @@ async def trial_balance(
     }
 
     # 4. Build account tree
-    accounts_by_id = {a.id: a for a in accounts}
+    # Keep unused disabled branches out of the account selector, even when
+    # zero balances are requested. A recorded snapshot always takes priority.
+    visible = {a.id for a in accounts if a.is_enabled or a.id in balances}
+    for account in sorted(accounts, key=lambda a: a.level, reverse=True):
+        if account.id in visible and account.parent_id:
+            visible.add(account.parent_id)
     children_by_parent: dict[UUID, list[AccountModel]] = {}
     roots: list[AccountModel] = []
 
     for acct in accounts:
-        if level is not None and acct.level > level:
+        if acct.id not in visible:
             continue
         if acct.parent_id:
             children_by_parent.setdefault(acct.parent_id, []).append(acct)
@@ -152,7 +156,7 @@ async def trial_balance(
             closing_credit += child_row.closing_credit
 
             # Skip zero-balance children if not include_zero
-            if include_zero or _has_balance(child_row):
+            if (not isinstance(level, int) or child.level <= level) and (include_zero or _has_balance(child_row)):
                 child_rows.append(child_row)
 
         # Recalculate parent's display balance after aggregation
@@ -808,7 +812,7 @@ async def balance_sheet(
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
 
-    # 2. Get all enabled accounts with their balances for this period
+    # Historical balances survive changes to account availability.
     rows_result = await db.execute(
         select(AccountModel, AccountBalance)
         .outerjoin(
@@ -816,7 +820,6 @@ async def balance_sheet(
             (AccountBalance.account_id == AccountModel.id)
             & (AccountBalance.period_id == period_id),
         )
-        .where(AccountModel.is_enabled == True)
         .order_by(AccountModel.code)
     )
     rows = rows_result.all()
@@ -1228,7 +1231,6 @@ async def cash_flow(
             & (AccountBalance.period_id == period_id),
         )
         .where(
-            AccountModel.is_enabled == True,
             AccountModel.is_cash == True,
         )
         .order_by(AccountModel.code)
