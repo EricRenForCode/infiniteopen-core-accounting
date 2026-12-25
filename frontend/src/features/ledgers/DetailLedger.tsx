@@ -9,6 +9,7 @@ import LedgerPeriodPicker from './LedgerPeriodPicker'
 interface DetailLedgerRow {
   date: string
   voucher_no: string
+  account_code: string
   summary: string
   debit: number | string
   credit: number | string
@@ -81,7 +82,6 @@ export default function DetailLedger() {
             <AccountPicker
               value={account?.id}
               onChange={setAccount}
-              filter={(a) => !a.children || a.children.length === 0}
               placeholder="选择科目..."
             />
           </div>
@@ -151,7 +151,12 @@ export default function DetailLedger() {
                   <tr key={idx} className="border-b hover:bg-gray-50/50 transition-colors">
                     <td className="px-3 py-2 text-sm whitespace-nowrap">{row.date}</td>
                     <td className="px-3 py-2 text-sm font-mono text-accent whitespace-nowrap">{row.voucher_no}</td>
-                    <td className="px-3 py-2 text-sm max-w-[260px] truncate">{row.summary || '-'}</td>
+                    <td className="px-3 py-2 text-sm max-w-[260px] truncate">
+                      {row.account_code && row.account_code !== account?.code && (
+                        <span className="mr-2 font-mono text-muted-foreground">{row.account_code}</span>
+                      )}
+                      {row.summary || '-'}
+                    </td>
                     <td className="px-3 py-2 text-right text-sm font-mono">{fmt(row.debit)}</td>
                     <td className="px-3 py-2 text-right text-sm font-mono">{fmt(row.credit)}</td>
                     <td className="px-3 py-2 text-center text-sm font-mono">{row.balance_direction}</td>

@@ -45,6 +45,7 @@ from app.schemas.report import (
     StatementSection,
     TrialBalanceResponse,
 )
+from app.services.ledger_scope import balance_direction, ledger_scope
 
 report_router = APIRouter()
 statement_router = APIRouter()
@@ -236,8 +237,8 @@ async def general_ledger(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("ledger:read")),
 ) -> GeneralLedgerResponse:
-    """总账 — general ledger for a single account in a period."""
-    from app.models.period import AccountBalance, Period
+    """总账 — general ledger for an account and all its descendants."""
+    from app.models.period import Period
     from app.models.account import Account as AccountModel
     from app.schemas.report import GeneralLedgerRow
 
@@ -257,30 +258,15 @@ async def general_ledger(
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
 
-    # 3. Get opening balance
-    bal_result = await db.execute(
-        select(AccountBalance).where(
-            AccountBalance.period_id == period_id,
-            AccountBalance.account_id == account_id,
-        )
-    )
-    bal = bal_result.scalar_one_or_none()
-
-    if account.dc_type == "D":
-        opening_balance = (
-            (bal.opening_debit - bal.opening_credit) if bal else Decimal("0")
-        )
-    else:
-        opening_balance = (
-            (bal.opening_credit - bal.opening_debit) if bal else Decimal("0")
-        )
+    codes, net = await ledger_scope(db, account_id, period_id)
+    opening_balance = net if account.dc_type == "D" else -net
 
     # 4. Query posted entries for this account in the period
     entry_result = await db.execute(
         select(VoucherEntry, Voucher)
         .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
         .where(
-            VoucherEntry.account_id == account_id,
+            VoucherEntry.account_id.in_(codes.keys()),
             Voucher.period_id == period_id,
             Voucher.in_ledger(),
         )
@@ -303,6 +289,7 @@ async def general_ledger(
             date=voucher.date,
             voucher_no=voucher.voucher_no,
             summary=entry.summary,
+            account_code=codes[entry.account_id],
             debit=entry.debit_amount,
             credit=entry.credit_amount,
             balance_direction=direction,
@@ -313,6 +300,8 @@ async def general_ledger(
         period={"year": period.year, "month": period.month},
         account={"id": str(account.id), "code": account.code, "name": account.name},
         opening_balance=opening_balance,
+        opening_direction=balance_direction(net, account.dc_type),
+        closing_direction=rows[-1].balance_direction if rows else balance_direction(net, account.dc_type),
         rows=rows,
         closing_balance=abs(running) if rows else opening_balance,
     )
@@ -330,7 +319,7 @@ async def detail_ledger(
 ) -> DetailLedgerResponse:
     """三栏明细账 — three-column detail ledger with debit/credit/balance."""
     from datetime import datetime
-    from app.models.period import AccountBalance, Period
+    from app.models.period import Period
     from app.models.account import Account as AccountModel
     from app.schemas.report import DetailLedgerRow
 
@@ -350,14 +339,7 @@ async def detail_ledger(
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
 
-    # 3. Get opening balance
-    bal_result = await db.execute(
-        select(AccountBalance).where(
-            AccountBalance.period_id == period_id,
-            AccountBalance.account_id == account_id,
-        )
-    )
-    bal = bal_result.scalar_one_or_none()
+    codes, net = await ledger_scope(db, account_id, period_id)
 
     from sqlalchemy import func
 
@@ -379,12 +361,11 @@ async def detail_ledger(
         select(VoucherEntry, Voucher)
         .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
         .where(
-            VoucherEntry.account_id == account_id,
+            VoucherEntry.account_id.in_(codes.keys()),
             Voucher.period_id == period_id,
             Voucher.in_ledger(),
         )
     )
-    net = bal.opening_debit - bal.opening_credit if bal else Decimal("0")
     if start:
         earlier = query.where(Voucher.date < start).with_only_columns(
             func.sum(VoucherEntry.debit_amount - VoucherEntry.credit_amount)
@@ -394,7 +375,7 @@ async def detail_ledger(
     if end:
         query = query.where(Voucher.date <= end)
     opening_balance = net if account.dc_type == "D" else -net
-    opening_direction = ("借" if account.dc_type == "D" else "贷") if net == 0 else ("借" if net > 0 else "贷")
+    opening_direction = balance_direction(net, account.dc_type)
 
     query = query.order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
 
@@ -420,6 +401,7 @@ async def detail_ledger(
             date=voucher.date,
             voucher_no=voucher.voucher_no,
             summary=entry.summary,
+            account_code=codes[entry.account_id],
             debit=entry.debit_amount,
             credit=entry.credit_amount,
             balance_direction=direction,
