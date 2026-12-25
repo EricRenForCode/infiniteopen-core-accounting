@@ -42,7 +42,9 @@ from app.schemas.period import (
     PeriodListResponse,
     PeriodSchema,
 )
+from app.services.carry_forward import build_carry_entries
 from app.services.voucher_numbering import lock_period_for_write, save_numbered_voucher
+from app.services.voucher_validation import VoucherValidationError
 
 router = APIRouter()
 carry_forward_router = APIRouter()
@@ -796,9 +798,6 @@ async def execute_carry_forward(
     2. For each template: calculate carry entries, auto-create voucher, auto-post
     3. Record carry_forward records
     """
-    from app.models.account import Account as AccountModel
-    from app.models.voucher import Voucher as VoucherModel, VoucherEntry as VoucherEntryModel
-
     # Use the same lock order as close/reopen. A pre-opened month may still
     # include last month's untransferred balances until the prior close commits.
     await _lock_calendar(db)
@@ -815,23 +814,20 @@ async def execute_carry_forward(
     details: list[CarryForwardResult] = []
 
     for template_id in body.template_ids:
-        # 2a. Load template
-        tmpl_result = await db.execute(
+        template = await db.scalar(
             select(CarryTemplate).where(CarryTemplate.id == template_id)
+            .with_for_update(read=True).execution_options(populate_existing=True)
         )
-        template = tmpl_result.scalar_one_or_none()
         if not template:
-            continue
+            raise HTTPException(status_code=404, detail="结转模板不存在")
+        if not template.is_enabled:
+            raise HTTPException(status_code=409, detail=f"结转模板 {template.name} 已停用")
 
-        rules = template.rules or {}
-
-        # 2b. Calculate carry amounts based on rules
-        #     Rules format: {"from_accounts": ["account_ids"], "to_account": "id", "formula": "sum_closing"}
-        from_accounts = rules.get("from_accounts", [])
+        rules = template.rules if isinstance(template.rules, dict) else {}
+        from_accounts = rules.get("from_accounts")
         to_account_id = rules.get("to_account")
-
-        if not from_accounts or not to_account_id:
-            continue
+        if not isinstance(from_accounts, list) or not from_accounts or not to_account_id:
+            raise HTTPException(status_code=400, detail=f"结转模板 {template.name} 缺少来源或目标科目")
 
         # Lock the snapshots used to build the voucher, including its destination.
         try:
@@ -851,49 +847,38 @@ async def execute_carry_forward(
             .with_for_update()
         )
         balances = {bal.account_id: bal for bal in result.scalars()}
-        # Offset each source by its own signed amount. A single aggregate
-        # entry on the first source would leave the subledger out of balance.
-        offsets: dict[UUID, Decimal] = {}
-        for source_id in source_ids:
-            source = balances.get(source_id)
-            if source and source.net_debit:
-                offsets[source_id] = -source.net_debit
-        if not offsets or not await db.get(AccountModel, target_id):
+        voucher_date = date(period.year, period.month, monthrange(period.year, period.month)[1])
+        try:
+            entries = await build_carry_entries(
+                db, period, voucher_date, f"结转：{template.name}", source_ids, target_id, balances,
+            )
+        except VoucherValidationError as exc:
+            raise HTTPException(status_code=400, detail=f"结转模板 {template.name}：{exc}") from exc
+        if not entries:
             continue
 
-        # Equal and opposite sources still need clearing, but no zero-value entry.
-        total_amount = -sum(offsets.values(), Decimal("0"))
-        if total_amount:
-            offsets[target_id] = total_amount
-            if target_id not in balances:
-                balances[target_id] = AccountBalance(period_id=period.id, account_id=target_id)
-                db.add(balances[target_id])
-                await db.flush()  # populate zero defaults before applying the entry
-
-        # Build the closing voucher in the selected period, even for a historical close.
-        voucher = VoucherModel(
-            date=date(period.year, period.month, monthrange(period.year, period.month)[1]),
+        voucher = Voucher(
+            date=voucher_date,
             period_id=body.period_id,
             attachments=0,
             status="draft",
             creator_id=current_user.id,
             source="template",
+            entries=entries,
         )
         await save_numbered_voucher(db, period, voucher)
 
-        # The ledger and the voucher must use exactly the same movements.
-        for row_number, (account_id, net) in enumerate(offsets.items(), start=1):
-            debit = max(Decimal("0"), net)
-            credit = max(Decimal("0"), -net)
-            db.add(VoucherEntryModel(
-                voucher_id=voucher.id,
-                row_number=row_number,
-                account_id=account_id,
-                summary=f"结转：{template.name}",
-                debit_amount=debit,
-                credit_amount=credit,
-            ))
-            balances[account_id].apply_movement(debit, credit)
+        # Use exactly the validated entries for both sides of the ledger.
+        total_amount = Decimal("0")
+        for entry in entries:
+            if entry.account_id not in balances:
+                balance = AccountBalance(period_id=period.id, account_id=entry.account_id)
+                db.add(balance)
+                await db.flush()
+                balances[entry.account_id] = balance
+            balances[entry.account_id].apply_movement(entry.debit_amount, entry.credit_amount)
+            if entry.account_id == target_id:
+                total_amount += entry.debit_amount - entry.credit_amount
 
         voucher.status = "posted"
         voucher.auditor_id = current_user.id
@@ -904,7 +889,7 @@ async def execute_carry_forward(
             period_id=body.period_id,
             template_id=template.id,
             voucher_id=voucher.id,
-            from_account_id=next(iter(offsets)),
+            from_account_id=entries[0].account_id,
             to_account_id=target_id,
             amount=abs(total_amount),
             executed_at=datetime.now(timezone.utc),

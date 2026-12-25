@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import type { AxiosError } from 'axios'
 import api from '@/lib/api'
+import type { ApiError } from '@/types/api'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { Skeleton } from '@/components/Skeleton'
 import { ErrorCard } from '@/components/ErrorCard'
@@ -122,10 +124,8 @@ export default function CarryForwardPage() {
       setResults(res.details)
       queryClient.invalidateQueries({ queryKey: ['period-check'] })
     } catch (err: unknown) {
-      setError(
-        (err as { response?: { data?: { detail?: string } } })?.response?.data
-          ?.detail || '结转执行失败',
-      )
+      const data = (err as AxiosError<Partial<ApiError> & { detail?: string }>).response?.data
+      setError(data?.error?.message || data?.detail || '结转执行失败')
     } finally {
       setExecuting(false)
     }

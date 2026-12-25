@@ -51,6 +51,13 @@ async def load_accounts(
     )).tuples().all()
 
 
+def validate_account(account: Account, is_parent: bool, row: int | None = None) -> None:
+    if not account.is_enabled:
+        raise VoucherValidationError(f"科目 {account.code} 已禁用", row)
+    if is_parent:
+        raise VoucherValidationError(f"科目 {account.code} 为非末级科目", row)
+
+
 def validate_entry(
     raw: dict | VoucherEntry | VoucherEntrySchema, account: Account, is_parent: bool,
 ) -> VoucherEntrySchema:
@@ -77,10 +84,7 @@ def validate_entry(
         raise VoucherValidationError("摘要为空", row)
     if row > 32767:  # voucher_entries.row_number is SMALLINT
         raise VoucherValidationError("分录行号超出范围", row)
-    if not account.is_enabled:
-        raise VoucherValidationError(f"科目 {account.code} 已禁用", row)
-    if is_parent:
-        raise VoucherValidationError(f"科目 {account.code} 为非末级科目", row)
+    validate_account(account, is_parent, row)
 
     supplied = set()
     for aux in entry.auxiliaries:
