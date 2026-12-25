@@ -341,7 +341,8 @@ async def test_quantity_account(async_session: AsyncSession) -> Account:
     if not acct:
         acct = Account(id=uuid.uuid4(), code="1405", name="库存商品", level=1,
                        type="asset", dc_type="D", is_quantity=True, is_enabled=True)
-        async_session.add(acct); await async_session.flush()
+        async_session.add(acct)
+        await async_session.commit()
     return acct
 
 @pytest_asyncio.fixture

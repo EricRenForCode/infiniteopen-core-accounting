@@ -126,7 +126,7 @@ async def test_create_voucher_closed_period(
         status="closed",
     )
     async_session.add(closed_period)
-    await async_session.flush()
+    await async_session.commit()
 
     payload = {
         "date": "2026-05-15",
@@ -271,7 +271,7 @@ async def test_audit_voucher_unbalanced(
         credit_amount=Decimal("3000.00"),
     )
     async_session.add(entry2)
-    await async_session.flush()
+    await async_session.commit()
 
     resp = await client.post(
         f"/api/v1/vouchers/{voucher.id}/audit",
@@ -315,7 +315,6 @@ async def test_unaudit_posted_voucher_fails(
 # ── Post (记账) ───────────────────────────────────────────────
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(reason="SELECT FOR UPDATE not fully supported on SQLite", strict=False)
 async def test_post_voucher_success(
     client: AsyncClient,
     auth_headers: dict,
@@ -334,7 +333,6 @@ async def test_post_voucher_success(
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(reason="SELECT FOR UPDATE not fully supported on SQLite", strict=False)
 async def test_post_voucher_updates_account_balance(
     client: AsyncClient,
     auth_headers: dict,
@@ -371,7 +369,7 @@ async def test_post_voucher_updates_account_balance(
         debit_amount=Decimal("0"), credit_amount=Decimal("5000.00"),
     )
     async_session.add_all([e1, e2])
-    await async_session.flush()
+    await async_session.commit()
 
     resp = await client.post(
         f"/api/v1/vouchers/{v.id}/post",
@@ -414,7 +412,7 @@ async def test_post_voucher_closed_period(
                       account_id=test_cash_account.id, summary="x",
                       debit_amount=Decimal("0"), credit_amount=Decimal("1000"))
     async_session.add_all([e1, e2])
-    await async_session.flush()
+    await async_session.commit()
 
     resp = await client.post(f"/api/v1/vouchers/{v.id}/post", headers=auth_headers)
     assert resp.status_code == 409

@@ -384,6 +384,14 @@ async def test_delete_document_with_stale_link(
         doc.voucher_id = draft_voucher.id
     else:
         doc.voucher_id = uuid.uuid4()
+        if async_session.get_bind().dialect.name == "postgresql":
+            # With real foreign keys this legacy state cannot be persisted.
+            from sqlalchemy.exc import IntegrityError
+
+            with pytest.raises(IntegrityError, match="original_documents_voucher_id_fkey"):
+                await async_session.commit()
+            await async_session.rollback()
+            return
     await async_session.commit()
 
     url = f"/api/v1/original-documents/{doc.id}"
