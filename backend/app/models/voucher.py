@@ -113,6 +113,11 @@ class Voucher(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         Index("idx_vouchers_voucher_no", "voucher_no"),
     )
 
+    @classmethod
+    def in_ledger(cls):
+        """A reversal offsets the original posting, which stays in the books."""
+        return cls.status.in_(("posted", "reversed")) & cls.deleted_at.is_(None)
+
     def __repr__(self) -> str:
         return f"<Voucher {self.voucher_no} [{self.status}]>"
 

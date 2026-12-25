@@ -278,8 +278,7 @@ async def general_ledger(
         .where(
             VoucherEntry.account_id == account_id,
             Voucher.period_id == period_id,
-            Voucher.status == "posted",
-            Voucher.deleted_at.is_(None),
+            Voucher.in_ledger(),
         )
         .order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
     )
@@ -374,8 +373,7 @@ async def detail_ledger(
         .where(
             VoucherEntry.account_id == account_id,
             Voucher.period_id == period_id,
-            Voucher.status == "posted",
-            Voucher.deleted_at.is_(None),
+            Voucher.in_ledger(),
         )
     )
 
@@ -489,8 +487,7 @@ async def multi_column_ledger(
         .where(
             VoucherEntry.account_id == account_id,
             Voucher.period_id == period_id,
-            Voucher.status == "posted",
-            Voucher.deleted_at.is_(None),
+            Voucher.in_ledger(),
         )
         .distinct()
         .subquery()
@@ -633,8 +630,7 @@ async def journal(
         .join(AccountModel, VoucherEntry.account_id == AccountModel.id)
         .where(
             Voucher.period_id == period_id,
-            Voucher.status == "posted",
-            Voucher.deleted_at.is_(None),
+            Voucher.in_ledger(),
         )
     )
 
@@ -718,8 +714,7 @@ async def quantity_ledger(
         .where(
             VoucherEntry.account_id == account_id,
             Voucher.period_id == period_id,
-            Voucher.status == "posted",
-            Voucher.deleted_at.is_(None),
+            Voucher.in_ledger(),
         )
         .order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
     )
@@ -1460,8 +1455,7 @@ async def cash_flow(
         .join(AccountModel, VoucherEntryModel.account_id == AccountModel.id)
         .where(
             VoucherModel.period_id == period_id,
-            VoucherModel.status == "posted",
-            VoucherModel.deleted_at.is_(None),
+            VoucherModel.in_ledger(),
             AccountModel.is_cash == True,
         )
         .order_by(VoucherModel.date, VoucherModel.voucher_no)

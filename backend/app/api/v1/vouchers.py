@@ -469,6 +469,14 @@ async def update_voucher(
         # For now, reject non-creator edits (voucher:edit:any check done via dependency)
         raise HTTPException(status_code=403, detail="只能编辑自己创建的凭证")
 
+    if voucher.reversed_voucher_id is not None:
+        if body.entries is not None:
+            raise HTTPException(status_code=409, detail="全额冲销分录不可修改，请删除草稿后重新冲销")
+        if body.date:
+            period = await db.get(Period, voucher.period_id)
+            if (body.date.year, body.date.month) != (period.year, period.month):
+                raise HTTPException(status_code=400, detail="冲销日期必须在原凭证期间内")
+
     # 4. Update fields
     if body.date:
         voucher.date = body.date
@@ -697,6 +705,10 @@ async def post_voucher(
     if period.status != "open":
         raise HTTPException(status_code=409, detail="会计期间已结账，无法记账")
 
+    if voucher.reversed_voucher_id is not None:
+        original = await _lock_reversal_original(db, period, voucher.reversed_voucher_id, voucher)
+        original.status = "reversed"
+
     # 5. Set voucher status and posted_at
     now = dt.now(timezone.utc)
     voucher.status = "posted"
@@ -755,6 +767,80 @@ async def post_voucher(
     return _voucher_to_response(voucher)
 
 
+def _reversal_lines(entries, *, swap: bool = False):
+    """Compare full reversals as a multiset, including auxiliary and quantity data."""
+    from collections import Counter
+
+    return Counter(
+        (
+            e.account_id,
+            e.credit_amount if swap else e.debit_amount,
+            e.debit_amount if swap else e.credit_amount,
+            e.quantity,
+            e.price,
+            frozenset(Counter(
+                (a.aux_type, a.department_id, a.individual_id, a.counterparty_id, a.project_id)
+                for a in e.auxiliaries
+            ).items()),
+        )
+        for e in entries
+    )
+
+
+async def _lock_reversal_original(
+    db: AsyncSession, period: Period, original_id: UUID, reversal: Voucher | None = None
+) -> Voucher:
+    """Called under the period lock, both when creating a draft and when posting it."""
+    from sqlalchemy.orm import selectinload
+
+    original = await db.scalar(
+        select(Voucher)
+        .where(
+            Voucher.id == original_id,
+            Voucher.period_id == period.id,
+            Voucher.deleted_at.is_(None),
+        )
+        .options(selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not original or original.status not in ("posted", "reversed"):
+        raise HTTPException(status_code=409, detail="只能冲销本期间已记账的凭证")
+    if (original.date.year, original.date.month) != (period.year, period.month):
+        raise HTTPException(status_code=409, detail="原凭证日期与会计期间不符")
+
+    # Old versions marked originals reversed at draft creation. A deleted
+    # draft must not prevent another attempt, but a live sibling always does.
+    linked = (await db.execute(
+        select(Voucher.id, Voucher.deleted_at, Voucher.status)
+        .where(Voucher.reversed_voucher_id == original.id)
+    )).all()
+    active = [v for v in linked if v.deleted_at is None]
+    if reversal is None:
+        if active:
+            raise HTTPException(status_code=409, detail="该凭证已有冲销凭证")
+        if original.status == "reversed" and not any(v.status == "draft" for v in linked):
+            raise HTTPException(status_code=409, detail="该凭证已被冲销")
+        return original
+
+    if len(active) != 1 or active[0].id != reversal.id or active[0].status != "audited":
+        raise HTTPException(status_code=409, detail="冲销凭证重复或状态已变更，请核对后重试")
+    if (reversal.date.year, reversal.date.month) != (period.year, period.month):
+        raise HTTPException(status_code=409, detail="冲销日期必须在原凭证期间内")
+
+    # Older drafts were editable. Revalidate the actual lines before
+    # posting, including auxiliary allocations that affect subledgers.
+    entries = await db.scalars(
+        select(VoucherEntry)
+        .where(VoucherEntry.voucher_id == reversal.id)
+        .options(selectinload(VoucherEntry.auxiliaries))
+    )
+    if _reversal_lines(entries) != _reversal_lines(original.entries, swap=True):
+        raise HTTPException(status_code=409, detail="冲销分录与原凭证不符")
+
+    return original
+
+
 @router.post("/{voucher_id}/reverse", response_model=VoucherResponse, status_code=201)
 async def reverse_voucher(
     voucher_id: UUID,
@@ -762,46 +848,25 @@ async def reverse_voucher(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:reverse")),
 ) -> VoucherResponse:
-    """Reverse a posted voucher — creates a new voucher with debit/credit swapped.
-
-    §3.3 — 红字冲销：
-    1. Verify original voucher.status == 'posted' and not already reversed
-    2. Create reversal voucher with same entries but debit↔credit swapped
-    3. Set source='reversal', reversed_voucher_id=original.id, reversal_type='full'
-    4. Original voucher.status = 'reversed'
-    5. Return the reversal voucher (draft — manual audit + post required)
-    """
-    from datetime import date as dt_date
-    from sqlalchemy.orm import selectinload
-
-    # 1. Load original voucher with entries (+ period, accessed below)
-    result = await db.execute(
-        select(Voucher)
-        .options(
-            selectinload(Voucher.period),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries),
-        )
+    """Create a same-period reversal draft. The original stays posted until the reversal posts."""
+    # Lock the period before the original, in the same order as posting and closing.
+    period = await db.scalar(
+        select(Period)
+        .join(Voucher, Voucher.period_id == Period.id)
         .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
+        .with_for_update(of=Period)
+        .execution_options(populate_existing=True)
     )
-    original = result.unique().scalar_one_or_none()
-    if not original:
+    if not period:
         raise HTTPException(status_code=404, detail="凭证不存在")
+    if period.status != "open":
+        raise HTTPException(status_code=409, detail="会计期间已结账，无法冲销凭证")
 
-    # 2. Assert status is posted and not already reversed
-    if original.status != "posted":
-        raise HTTPException(status_code=409, detail="只能冲销已记账的凭证")
-    if original.status == "reversed":
-        raise HTTPException(status_code=409, detail="该凭证已被冲销")
-
-    # 3. Generate voucher_no for reversal
-    period = original.period
+    original = await _lock_reversal_original(db, period, voucher_id)
     reversal_no = await _generate_voucher_no(db, period)
-
-    # 4. Create reversal voucher (draft — swaps debit↔credit)
     reversal = Voucher(
         voucher_no=reversal_no,
-        date=dt_date.today(),
+        date=original.date,
         period_id=original.period_id,
         attachments=original.attachments,
         status="draft",
@@ -813,13 +878,14 @@ async def reverse_voucher(
     db.add(reversal)
     await db.flush()
 
-    # 5. Copy entries with debit↔credit swapped
+    # Copy entries with debit↔credit swapped
     for orig_entry in original.entries:
+        summary = f"[冲销] {orig_entry.summary}"
         reversal_entry = VoucherEntry(
             voucher_id=reversal.id,
             row_number=orig_entry.row_number,
             account_id=orig_entry.account_id,
-            summary=f"[冲销] {orig_entry.summary}",
+            summary=summary if len(summary) <= 200 else orig_entry.summary,
             debit_amount=orig_entry.credit_amount,   # swap
             credit_amount=orig_entry.debit_amount,   # swap
             quantity=orig_entry.quantity,
@@ -840,35 +906,8 @@ async def reverse_voucher(
             )
             db.add(aux)
 
-    # 6. Mark original as reversed
-    original.status = "reversed"
-
     await db.flush()
-
-    # 7. Reload reversal with all relationships
-    result = await db.execute(
-        select(Voucher)
-        .options(
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.account),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.department),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.individual),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.counterparty),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.project),
-        )
-        .where(Voucher.id == reversal.id)
-    )
-    reversal = result.unique().scalar_one()
-
-    return _voucher_to_response(reversal)
+    return _voucher_to_response(await _reload_voucher_full(db, reversal.id))
 
 
 @router.get("/{voucher_id}/print")

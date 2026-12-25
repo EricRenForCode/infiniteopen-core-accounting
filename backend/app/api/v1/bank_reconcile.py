@@ -58,8 +58,7 @@ async def reconcile_bank(
         .where(
             VoucherEntry.account_id == body.account_id,
             Voucher.period_id == body.period_id,
-            Voucher.status == "posted",
-            Voucher.deleted_at.is_(None),
+            Voucher.in_ledger(),
         )
         .order_by(Voucher.date)
     )
