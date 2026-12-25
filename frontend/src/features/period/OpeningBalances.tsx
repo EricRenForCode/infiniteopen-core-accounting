@@ -30,7 +30,7 @@ interface OpeningBalancesResponse {
   is_balanced: boolean
 }
 
-// Local edit state: account_id -> { debit, credit } as cents-style strings
+// Local edit state: account_id -> { debit, credit } as decimal yuan strings
 type EditState = Record<string, { debit: string; credit: string }>
 
 function toNum(v: string): number {
@@ -166,7 +166,7 @@ export default function OpeningBalances() {
         <div>
           <h1 className="text-2xl font-bold">期初余额录入</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            在账套首个期间录入末级科目的期初余额。保存时，留空的金额会清零。
+            在账套首个期间录入末级科目的期初余额，单位为元。保存时，留空的金额会清零。
           </p>
         </div>
         <select

@@ -1,41 +1,32 @@
 import { cn } from '@/lib/utils'
+import { fen, yuan } from '@/lib/money'
 
 interface BalanceBarProps {
-  totalDebit: number
-  totalCredit: number
+  totalDebit: bigint
+  totalCredit: bigint
+  documentTotal?: string | null
   className?: string
 }
 
-export function BalanceBar({ totalDebit, totalCredit, className }: BalanceBarProps) {
+export function BalanceBar({ totalDebit, totalCredit, documentTotal, className }: BalanceBarProps) {
   const diff = totalDebit - totalCredit
-  const isBalanced = Math.abs(diff) < 0.01
-  const formattedDebit = totalDebit.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-  const formattedCredit = totalCredit.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-  const formattedDiff = Math.abs(diff).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-
+  const empty = !totalDebit && !totalCredit
+  const matches = documentTotal && fen(documentTotal) === totalDebit && !diff
   return (
-    <div className={cn('font-mono text-sm', className)}>
-      <div className="flex items-center justify-between gap-6 py-2 px-4 bg-gray-50 rounded-md border">
-        <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">借方合计:</span>
-          <span className="font-semibold">{formattedDebit}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">贷方合计:</span>
-          <span className="font-semibold">{formattedCredit}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">差额:</span>
-          <span className={cn('font-bold', isBalanced ? 'text-green-600' : 'text-red-600')}>
-            {formattedDiff}
-          </span>
-          {isBalanced ? (
-            <span className="text-green-600 text-lg">✓</span>
-          ) : (
-            <span className="text-red-600 text-lg">✗</span>
-          )}
-        </div>
+    <div className={cn('text-sm', className)}>
+      <div className="flex flex-wrap items-center justify-between gap-3 py-3 px-4 bg-gray-50 rounded-md border">
+        <span>借方合计　<strong className="font-mono">{yuan(totalDebit)}</strong></span>
+        <span>贷方合计　<strong className="font-mono">{yuan(totalCredit)}</strong></span>
+        <span className={empty ? 'text-muted-foreground' : diff ? 'text-red-700' : 'text-green-700'}>
+          {empty ? '待录入金额' : diff ? '借贷不平' : '借贷平衡'}　差额{' '}
+          <strong className="font-mono">{yuan(diff < 0n ? -diff : diff)}</strong>
+        </span>
       </div>
+      {documentTotal && (
+        <p role="status" className={cn('mt-2 text-sm', matches ? 'text-green-700' : 'text-amber-800')}>
+          票面价税合计 {yuan(fen(documentTotal))} 元 · {matches ? '与分录合计一致' : '与分录合计不一致，请核对'}
+        </p>
+      )}
     </div>
   )
 }

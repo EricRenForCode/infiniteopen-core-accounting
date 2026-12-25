@@ -1,3 +1,4 @@
+import { fen, yuan } from '@/lib/money'
 import { auxiliaryName } from './auxiliary'
 import { useState } from 'react'
 import { Link, useParams, useNavigate } from '@tanstack/react-router'
@@ -25,11 +26,6 @@ function formatDate(iso: string): string {
   return iso.slice(0, 10)
 }
 
-function formatNumber(val: string | number): string {
-  const n = typeof val === 'string' ? parseFloat(val) : val
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
-
 function EntryRow({ entry }: { entry: VoucherEntry }) {
   const [expanded, setExpanded] = useState(false)
   const hasAux = entry.auxiliaries && entry.auxiliaries.length > 0
@@ -47,12 +43,12 @@ function EntryRow({ entry }: { entry: VoucherEntry }) {
         <td className="px-3 py-2.5 text-sm">{entry.summary}</td>
         <td className="px-3 py-2.5 text-right text-sm font-mono">
           {parseFloat(entry.debit_amount) > 0
-            ? formatNumber(entry.debit_amount)
+            ? yuan(fen(entry.debit_amount))
             : ''}
         </td>
         <td className="px-3 py-2.5 text-right text-sm font-mono">
           {parseFloat(entry.credit_amount) > 0
-            ? formatNumber(entry.credit_amount)
+            ? yuan(fen(entry.credit_amount))
             : ''}
         </td>
         <td className="px-3 py-2.5 text-center">
@@ -177,8 +173,8 @@ export default function VoucherDetail() {
   }
 
   const statusCfg = STATUS_MAP[voucher.status] || { label: voucher.status, color: 'default' as const }
-  const totalDebit = voucher.entries.reduce((s, e) => s + parseFloat(e.debit_amount || '0'), 0)
-  const totalCredit = voucher.entries.reduce((s, e) => s + parseFloat(e.credit_amount || '0'), 0)
+  const totalDebit = voucher.entries.reduce((s, e) => s + fen(e.debit_amount), 0n)
+  const totalCredit = voucher.entries.reduce((s, e) => s + fen(e.credit_amount), 0n)
   const canAudit = can('voucher:audit')
   const canUnaudit = can('voucher:unaudit')
 
@@ -295,7 +291,11 @@ export default function VoucherDetail() {
 
       {/* Balance Bar */}
       <div className="mb-4">
-        <BalanceBar totalDebit={totalDebit} totalCredit={totalCredit} />
+        <BalanceBar
+          totalDebit={totalDebit}
+          totalCredit={totalCredit}
+          documentTotal={linkedDocuments?.total === 1 ? linkedDocuments.items[0]?.total_amount : null}
+        />
       </div>
 
       {/* Linked original documents (原始凭证) */}
