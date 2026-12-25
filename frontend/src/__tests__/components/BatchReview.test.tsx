@@ -36,8 +36,8 @@ afterEach(() => {
 
 async function show(rows = [row('001'), row('002')]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  vi.spyOn(api, 'get').mockImplementation(async (_, config) => ({
-    data: { items: rows.filter(r => r.id.includes(config?.params?.keyword ?? '')), total: 25 },
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => ({
+    data: url === '/periods' ? { periods: [{ id: 'june', year: 2026, month: 6, status: 'open' }] } : { items: rows.filter(r => r.id.includes(config?.params?.keyword ?? '')), total: 25 },
   }))
   render(<QueryClientProvider client={client}><VoucherList /></QueryClientProvider>)
   await screen.findByText('JZ-001')
@@ -54,7 +54,8 @@ it('cannot act on a hidden row after changing search, status, date, sort or page
   expect(screen.queryByText('批量审核')).toBeNull()
   expect(screen.getAllByRole('checkbox')[1]).not.toBeChecked()
   for (const change of [
-    () => fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'draft' } }),
+    () => fireEvent.change(screen.getByLabelText('查询范围'), { target: { value: '' } }),
+    () => fireEvent.change(screen.getByLabelText('状态'), { target: { value: 'draft' } }),
     () => fireEvent.change(document.querySelector('input[type=date]')!, { target: { value: '2026-06-01' } }),
     () => fireEvent.click(screen.getByText('凭证号')),
     () => fireEvent.click(screen.getByRole('button', { name: '2' })),

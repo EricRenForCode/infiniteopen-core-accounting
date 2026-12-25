@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
+import DraftPeriodDialog from './DraftPeriodDialog'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Skeleton } from '@/components/Skeleton'
 import {
@@ -19,7 +20,6 @@ import {
   useOriginalDocument,
   useRecognizeDocument,
   useUpdateDocument,
-  useCreateVoucherDraft,
   useLinkVoucher,
   useDeleteDocument,
   documentFileUrl,
@@ -207,42 +207,23 @@ function LinkVoucherDialog({
 
 export default function DocumentDetail() {
   const { documentId } = useParams({ from: '/authenticated/original-documents/$documentId' })
+  return <DocumentEditor key={documentId} documentId={documentId} />
+}
+
+function DocumentEditor({ documentId }: { documentId: string }) {
   const navigate = useNavigate()
   const { data: doc, isLoading } = useOriginalDocument(documentId)
 
   const recognizeMutation = useRecognizeDocument()
   const updateMutation = useUpdateDocument()
-  const draftMutation = useCreateVoucherDraft()
+  const [showDraft, setShowDraft] = useState(false)
   const deleteMutation = useDeleteDocument()
 
-  const [form, setForm] = useState({
-    document_type: 'other',
-    issue_date: '',
-    total_amount: '',
-    tax_amount: '',
-    counterparty_name: '',
-    invoice_no: '',
-    summary: '',
-  })
-  const [entries, setEntries] = useState<SuggestedEntry[]>([])
+  const [formEdits, setForm] = useState<Record<string, string> | null>(null)
+  const [entryEdits, setEntries] = useState<SuggestedEntry[] | null>(null)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [showLink, setShowLink] = useState(false)
-
-  // Sync server state → local form whenever the document (re)loads
-  useEffect(() => {
-    if (!doc) return
-    setForm({
-      document_type: doc.document_type,
-      issue_date: doc.issue_date || '',
-      total_amount: doc.total_amount || '',
-      tax_amount: doc.tax_amount || '',
-      counterparty_name: doc.counterparty_name || '',
-      invoice_no: doc.invoice_no || '',
-      summary: doc.summary || '',
-    })
-    setEntries(doc.recognized_fields?.suggested_entries || [])
-  }, [doc])
 
   if (isLoading) {
     return (
@@ -270,19 +251,42 @@ export default function DocumentDetail() {
     )
   }
 
+  // Keep local edits through a background refetch. Only the saved date and
+  // entries can be passed to draft creation.
+  const savedForm = {
+    document_type: doc.document_type,
+    issue_date: doc.issue_date || '',
+    total_amount: doc.total_amount || '',
+    tax_amount: doc.tax_amount || '',
+    counterparty_name: doc.counterparty_name || '',
+    invoice_no: doc.invoice_no || '',
+    summary: doc.summary || '',
+  }
+  const form: Record<string, string> = formEdits ?? savedForm
+  const savedEntries = doc.recognized_fields?.suggested_entries || []
+  const entries = entryEdits ?? savedEntries
+  const unsaved = Object.entries(savedForm).some(([field, value]) => form[field] !== value)
+    || (entries !== savedEntries && JSON.stringify(entries) !== JSON.stringify(savedEntries))
+
+  function acceptSavedDocument(message: string) {
+    setForm(null)
+    setEntries(null)
+    setMessage(message)
+  }
+
   const statusCfg = DOC_STATUS_MAP[doc.status] || { label: doc.status, colorKey: 'draft' }
   const locked = doc.status === 'voucher_created' || doc.status === 'archived'
   const warnings = doc.recognized_fields?.warnings || []
 
   function updateEntry(idx: number, field: keyof SuggestedEntry, value: string) {
-    setEntries((prev) => prev.map((e, i) => (i === idx ? { ...e, [field]: value } : e)))
+    setEntries(entries.map((e, i) => (i === idx ? { ...e, [field]: value } : e)))
   }
 
   function handleRecognize() {
     setError('')
     setMessage('')
     recognizeMutation.mutate(documentId, {
-      onSuccess: () => setMessage('识别完成，请核对识别字段'),
+      onSuccess: () => acceptSavedDocument('识别完成，请核对识别字段'),
       onError: (err) => setError(extractError(err, '识别失败')),
     })
   }
@@ -308,7 +312,7 @@ export default function DocumentDetail() {
         },
       },
       {
-        onSuccess: () => setMessage('校对已保存'),
+        onSuccess: () => acceptSavedDocument('校对已保存'),
         onError: (err) => setError(extractError(err, '保存失败')),
       },
     )
@@ -317,12 +321,8 @@ export default function DocumentDetail() {
   function handleCreateDraft() {
     setError('')
     setMessage('')
-    draftMutation.mutate(documentId, {
-      onSuccess: (data) => {
-        navigate({ to: '/vouchers/$voucherId', params: { voucherId: data.voucher_id } })
-      },
-      onError: (err) => setError(extractError(err, '生成凭证草稿失败')),
-    })
+    if (unsaved) return
+    setShowDraft(true)
   }
 
   function handleDelete() {
@@ -436,6 +436,7 @@ export default function DocumentDetail() {
                 <label className="block text-xs font-medium text-muted-foreground mb-1">票据日期</label>
                 <input
                   type="date"
+                  aria-label="票据日期"
                   value={form.issue_date}
                   onChange={(e) => setForm({ ...form, issue_date: e.target.value })}
                   disabled={locked}
@@ -506,8 +507,8 @@ export default function DocumentDetail() {
               {!locked && (
                 <button
                   onClick={() =>
-                    setEntries((prev) => [
-                      ...prev,
+                    setEntries([
+                      ...entries,
                       { account_code: '', summary: form.summary, debit_amount: '0', credit_amount: '0' },
                     ])
                   }
@@ -579,7 +580,7 @@ export default function DocumentDetail() {
                       {!locked && (
                         <td className="px-1.5 py-1 text-center">
                           <button
-                            onClick={() => setEntries((prev) => prev.filter((_, i) => i !== idx))}
+                            onClick={() => setEntries(entries.filter((_, i) => i !== idx))}
                             className="p-1 rounded hover:bg-red-100 text-muted-foreground hover:text-red-600"
                             title="删除行"
                           >
@@ -595,6 +596,9 @@ export default function DocumentDetail() {
           </div>
 
           {/* Actions */}
+          {unsaved && !locked && (
+            <p role="status" className="text-sm text-amber-800">校对内容有改动，请先保存校对，再生成凭证草稿。</p>
+          )}
           {!locked && (
             <div className="flex flex-wrap gap-2">
               <button
@@ -631,11 +635,11 @@ export default function DocumentDetail() {
                 </Link>
                 <button
                   onClick={handleCreateDraft}
-                  disabled={draftMutation.isPending}
+                  disabled={unsaved || updateMutation.isPending || recognizeMutation.isPending}
                   className="flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-sm text-white font-medium hover:bg-accent/90 disabled:opacity-50"
                 >
                   <Plus size={15} />
-                  {draftMutation.isPending ? '生成中...' : '生成凭证草稿'}
+                  生成凭证草稿
                 </button>
               </div>
             </div>
@@ -643,6 +647,14 @@ export default function DocumentDetail() {
         </div>
       </div>
 
+      {showDraft && !locked && (
+        <DraftPeriodDialog
+          key={doc.id + ':' + doc.issue_date}
+          documentId={doc.id}
+          issueDate={doc.issue_date ?? null}
+          onCancel={() => setShowDraft(false)}
+        />
+      )}
       <LinkVoucherDialog open={showLink} documentId={documentId} onClose={() => setShowLink(false)} />
     </div>
   )

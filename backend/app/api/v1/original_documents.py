@@ -14,7 +14,6 @@ DELETE /original-documents/{id}                 — delete (only if no active vo
 import math
 import re
 import uuid
-from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Optional
@@ -43,6 +42,7 @@ from app.models.user import User
 from app.models.voucher import Voucher, VoucherEntry
 from app.schemas.common import PaginatedResponse
 from app.schemas.original_document import (
+    CreateVoucherDraftRequest,
     LinkVoucherRequest,
     OriginalDocumentListParams,
     OriginalDocumentResponse,
@@ -381,7 +381,7 @@ async def update_document(
         "recognized_fields",
     ):
         value = getattr(body, field)
-        if value is not None:
+        if value is not None or (field == "issue_date" and field in body.model_fields_set):
             setattr(doc, field, value)
 
     if doc.status == "uploaded":
@@ -394,6 +394,7 @@ async def update_document(
 @router.post("/{document_id}/create-voucher-draft", status_code=201)
 async def create_voucher_draft(
     document_id: UUID,
+    body: CreateVoucherDraftRequest | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:create")),
@@ -403,32 +404,40 @@ async def create_voucher_draft(
     The draft still goes through the normal audit + post workflow — AI/OCR
     output never reaches the ledger without human confirmation.
     """
-    # Read only the date to choose a target, then lock period -> document.
-    # An older invoice may be accounted for in the latest open month.
-    source = (await db.execute(
-        select(OriginalDocument.issue_date).where(OriginalDocument.id == document_id)
-    )).one_or_none()
-    if not source:
-        raise HTTPException(status_code=404, detail="原始凭证不存在")
-    voucher_date = source.issue_date or date.today()
-    matching_month = (Period.year == voucher_date.year) & (Period.month == voucher_date.month)
-    period_id = await db.scalar(
-        select(Period.id).where(Period.status == "open")
-        .order_by(matching_month.desc(), Period.year.desc(), Period.month.desc()).limit(1)
-    )
-    if not period_id:
-        raise HTTPException(status_code=409, detail="没有打开的会计期间")
+    # Keep the period -> document lock order. Legacy callers without a
+    # request body may only use the *unmodified* issue date in its own month.
+    if body is not None:
+        period_id = body.period_id
+        voucher_date = body.voucher_date
+        expected_issue_date = body.issue_date
+    else:
+        source = (await db.execute(
+            select(OriginalDocument.issue_date).where(OriginalDocument.id == document_id)
+        )).one_or_none()
+        if not source:
+            raise HTTPException(status_code=404, detail="原始凭证不存在")
+        if source.issue_date is None:
+            raise HTTPException(status_code=409, detail="缺少票据日期，请选择并确认凭证日期")
+        voucher_date = expected_issue_date = source.issue_date
+        period_id = await db.scalar(select(Period.id).where(
+            Period.year == voucher_date.year, Period.month == voucher_date.month,
+        ))
+        if period_id is None:
+            raise HTTPException(status_code=409, detail="票据所属期间不存在，请明确选择入账期间和凭证日期")
+
     period = await lock_period_for_write(db, period_id)
     if not period or period.status != "open":
-        raise HTTPException(status_code=409, detail="会计期间已结账，请重新选择入账期间")
+        raise HTTPException(status_code=409, detail="会计期间未开放，请重新选择入账期间")
     if (voucher_date.year, voucher_date.month) != (period.year, period.month):
-        voucher_date = date(period.year, period.month, 1)
+        raise HTTPException(status_code=409, detail="凭证日期不在所选入账期间内")
 
     doc = await _load_document(db, document_id, lock=True)
     if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
         raise HTTPException(status_code=409, detail="该原始凭证已关联记账凭证或已归档")
-    if doc.issue_date != source.issue_date:
-        raise HTTPException(status_code=409, detail="票据日期已变更，请核对后重试")
+    if doc.issue_date != expected_issue_date:
+        raise HTTPException(status_code=409, detail="票据日期已变更，请刷新并核对后重试")
+    if doc.issue_date != voucher_date and not (body and body.confirm_date_change):
+        raise HTTPException(status_code=409, detail="凭证日期与票据日期不同，请核对并确认后重试")
 
     suggested = (doc.recognized_fields or {}).get("suggested_entries") or []
     if not suggested:
@@ -513,7 +522,9 @@ async def create_voucher_draft(
     return {
         "voucher_id": str(voucher.id),
         "voucher_no": voucher.voucher_no,
-        "message": "凭证草稿已生成，请前往凭证详情审核",
+        "period_id": str(period.id),
+        "voucher_date": voucher_date.isoformat(),
+        "message": "凭证草稿已生成，请前往凭证详情核对",
     }
 
 

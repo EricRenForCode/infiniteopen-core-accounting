@@ -14,7 +14,7 @@ from app.main import app
 from app.models.original_document import OriginalDocument
 from app.models.voucher import Voucher
 
-from tests.conftest import _create_test_user
+from tests.conftest import _create_test_period, _create_test_user
 
 pytestmark = pytest.mark.asyncio
 
@@ -237,6 +237,8 @@ async def test_create_voucher_draft(
     voucher = result.scalar_one()
     assert voucher.status == "draft"
     assert voucher.source == "document"
+    assert voucher.date.isoformat() == "2026-06-15"
+    assert voucher.period_id == test_period.id
 
     # Document now linked + status voucher_created
     detail = await client.get(
@@ -245,6 +247,48 @@ async def test_create_voucher_draft(
     assert detail.json()["status"] == "voucher_created"
     assert detail.json()["voucher_id"] == body["voucher_id"]
     assert detail.json()["voucher_no"] == body["voucher_no"]
+
+
+@pytest.mark.parametrize("issue_date", ["2026-08-16", None])
+async def test_draft_date_requires_explicit_confirmation(
+    client, auth_headers, test_period, test_accounts, async_session, issue_date
+):
+    doc = await _upload(client, auth_headers)
+    url = f"/api/v1/original-documents/{doc['id']}"
+    recognized = await client.post(f"{url}/recognize", headers=auth_headers)
+    assert recognized.status_code == 200, recognized.text
+    saved = await client.put(url, headers=auth_headers, json={"issue_date": issue_date})
+    assert saved.json()["issue_date"] == issue_date
+    closed = await _create_test_period(async_session, month=5, status="closed")
+    draft_url = f"{url}/create-voucher-draft"
+    body = {
+        "period_id": str(test_period.id),
+        "issue_date": issue_date,
+        "voucher_date": "2026-06-25",
+        "confirm_date_change": True,
+    }
+    for request, status in [
+        (None, 409),
+        ({**body, "confirm_date_change": False}, 409),
+        ({**body, "confirm_date_change": "yes"}, 422),
+        ({**body, "issue_date": "2026-06-25"}, 409),
+        ({**body, "voucher_date": "2026-07-01"}, 409),
+        ({**body, "period_id": str(closed.id), "voucher_date": "2026-05-10"}, 409),
+    ]:
+        response = await client.post(draft_url, headers=auth_headers, json=request)
+        assert response.status_code == status, response.text
+
+    assert await async_session.scalar(select(Voucher.id)) is None
+    unchanged = (await client.get(url, headers=auth_headers)).json()
+    assert unchanged["issue_date"] == issue_date
+    assert unchanged["voucher_id"] is None
+
+    response = await client.post(draft_url, headers=auth_headers, json=body)
+    assert response.status_code == 201, response.text
+    draft = await async_session.get(Voucher, uuid.UUID(response.json()["voucher_id"]))
+    assert draft.period_id == test_period.id
+    assert draft.date.isoformat() == "2026-06-25"
+    assert (await client.get(url, headers=auth_headers)).json()["issue_date"] == issue_date
 
 
 async def test_create_voucher_draft_requires_entries(client, auth_headers, test_period):

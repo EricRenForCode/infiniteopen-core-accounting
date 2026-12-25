@@ -125,7 +125,7 @@ export default function PeriodManage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['periods'] })
-      queryClient.invalidateQueries({ queryKey: ['current-period'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       handleCloseCreateDialog()
     },
     onError: (error: any) => {
@@ -140,7 +140,7 @@ export default function PeriodManage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['periods'] })
-      queryClient.invalidateQueries({ queryKey: ['current-period'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       handleCloseCloseDialog()
     },
     onError: (error: any) => {
@@ -155,7 +155,7 @@ export default function PeriodManage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['periods'] })
-      queryClient.invalidateQueries({ queryKey: ['current-period'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       handleCloseReopenDialog()
     },
     onError: (err: AxiosError<Partial<ApiError> & { detail?: string }>) => {

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useSearch } from '@tanstack/react-router'
+import { Link, useSearch } from '@tanstack/react-router'
 import api from '@/lib/api'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { Skeleton } from '@/components/Skeleton'
@@ -57,6 +57,8 @@ export default function CashFlowStatementPage() {
     )
   }
 
+  if (!periodId) return <p className="p-6">请先选择工作期间。</p>
+
   if (error) {
     return (
       <div className="p-6">
@@ -79,6 +81,12 @@ export default function CashFlowStatementPage() {
 
   return (
     <div className="p-6 max-w-3xl mx-auto">
+      {search.period_id && (
+        <p className="mb-3 text-sm text-amber-800">
+          正在查看指定期间 {data.period.year}年{data.period.month}月
+          <Link to="/reports/cash-flow" className="ml-3 underline">返回工作期间</Link>
+        </p>
+      )}
       {/* Toolbar */}
       <div className="flex justify-end mb-2">
         <ExportButton type="cash_flow" periodId={periodId} />

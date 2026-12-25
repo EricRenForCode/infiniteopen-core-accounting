@@ -3,7 +3,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { Plus } from 'lucide-react'
 
-import type { Period } from '@/types/period'
+import { usePeriodDateRange } from '@/hooks/usePeriodDateRange'
+import { periodDates, voucherDateError } from '@/lib/periodDates'
+import { useJournalPeriod } from './useJournalPeriod'
 import JournalFilters from './JournalFilters'
 import JournalTable from './JournalTable'
 import { journalError, type JournalData } from './journal'
@@ -11,19 +13,18 @@ import { journalError, type JournalData } from './journal'
 export default function CashJournal() {
   const queryClient = useQueryClient()
   const [accountId, setAccountId] = useState('')
-  const [period, setPeriod] = useState<Period>()
+  const { period, setPeriod, ready } = useJournalPeriod()
   const periodId = period?.id ?? ''
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
+  const { dateFrom, dateTo, setDateFrom, setDateTo } = usePeriodDateRange(periodId)
   const [showForm, setShowForm] = useState(false)
-  const [formDate, setFormDate] = useState(new Date().toISOString().slice(0, 10))
+  const [formDate, setFormDate] = useState('')
   const [formSummary, setFormSummary] = useState('')
   const [formDebit, setFormDebit] = useState('')
   const [formCredit, setFormCredit] = useState('')
   const [formParty, setFormParty] = useState('')
   const [voucherNo, setVoucherNo] = useState('')
-  const month = period ? `${period.year}-${String(period.month).padStart(2, '0')}` : ''
-  const lastDay = period ? new Date(period.year, period.month, 0).getDate() : 0
+  const limits = period && periodDates(period)
+  const dateError = voucherDateError(period, formDate)
 
   const { data, isLoading, isError } = useQuery<JournalData>({
     queryKey: ['cash-journals', accountId, periodId, dateFrom, dateTo],
@@ -35,7 +36,7 @@ export default function CashJournal() {
       const { data } = await api.get<JournalData>('/cash-journals', { params })
       return data
     },
-    enabled: !!accountId,
+    enabled: !!accountId && ready,
   })
 
   const createMut = useMutation({
@@ -54,7 +55,7 @@ export default function CashJournal() {
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!formSummary.trim() || !periodId || createMut.isPending) return
+    if (!formSummary.trim() || dateError || createMut.isPending) return
     createMut.mutate({
       date: formDate,
       account_id: accountId,
@@ -81,7 +82,7 @@ export default function CashJournal() {
           <input type="date" aria-label="结束日期" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm" />
           <button disabled={!accountId || period?.status !== 'open'} onClick={() => {
             createMut.reset()
-            if (!formDate.startsWith(month)) setFormDate(month + '-01')
+            if (limits) setFormDate(limits.defaultDate)
             setShowForm(true)
           }} className="disabled:opacity-50 flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent/90">
             <Plus size={14} />录入
@@ -98,7 +99,8 @@ export default function CashJournal() {
             <form onSubmit={handleSubmit} className="space-y-3">
               <div>
                 <label className="block text-sm font-medium mb-1">日期</label>
-                <input type="date" required aria-label="日期" min={month + '-01'} max={month + '-' + lastDay} value={formDate} onChange={(e) => setFormDate(e.target.value)} className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent" />
+                <input type="date" required aria-label="日期" min={limits?.min} max={limits?.max} value={formDate} onChange={(e) => setFormDate(e.target.value)} className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent" />
+                {dateError && <p role="alert" className="mt-1 text-xs text-red-600">{dateError}</p>}
               </div>
               <div>
                 <label className="block text-sm font-medium mb-1">摘要</label>

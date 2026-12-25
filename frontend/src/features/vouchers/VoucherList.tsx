@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import api from '@/lib/api'
+import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import type { Period } from '@/types/period'
 import { DataTable, type ColumnDef } from '@/components/DataTable/DataTable'
 import { DataTablePagination } from '@/components/DataTable/DataTablePagination'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -30,6 +32,16 @@ function getFirstSummary(entries: VoucherItem['entries']): string {
 }
 
 export default function VoucherList() {
+  const { currentPeriod, isLoading, isError } = useCurrentPeriod()
+  if (!currentPeriod) {
+    return <p className="p-6">{isLoading ? '加载中…' : isError ? '期间加载失败，请刷新后重试' : '暂无会计期间'}</p>
+  }
+  return <VoucherResults key={currentPeriod.id} period={currentPeriod} />
+}
+
+function VoucherResults({ period }: { period: Period }) {
+  const [allPeriods, setAllPeriods] = useState(false)
+  const periodId = allPeriods ? '' : period.id
   const navigate = useNavigate()
   const { can, user } = useUserStore()
   const [page, setPage] = useState(1)
@@ -48,9 +60,10 @@ export default function VoucherList() {
   }
 
   const { data, isLoading, isError, isFetching, refetch } = useQuery({
-    queryKey: ['vouchers', page, pageSize, keyword, statusFilter, dateFrom, dateTo, sort, sortOrder],
+    queryKey: ['vouchers', periodId, page, pageSize, keyword, statusFilter, dateFrom, dateTo, sort, sortOrder],
     queryFn: async () => {
       const params: Record<string, string | number> = { page, page_size: pageSize, sort, order: sortOrder }
+      if (periodId) params.period_id = periodId
       if (keyword) params.keyword = keyword
       if (statusFilter) params.status = statusFilter
       if (dateFrom) params.date_from = dateFrom
@@ -60,16 +73,21 @@ export default function VoucherList() {
     },
   })
 
-  function clearFilters() {
+  function changeScope(all: boolean) {
+    setAllPeriods(all)
+    setPage(1)
     clearSelection()
+  }
+
+  function clearFilters() {
+    changeScope(false)
     setKeyword('')
     setStatusFilter('')
     setDateFrom('')
     setDateTo('')
-    setPage(1)
   }
 
-  const hasFilters = keyword || statusFilter || dateFrom || dateTo
+  const hasFilters = allPeriods || keyword || statusFilter || dateFrom || dateTo
   function actionFor(row: VoucherItem) {
     if (row.status === 'draft' && can('voucher:audit') && row.creator_id !== user?.id) return 'audit'
     if (row.status === 'audited' && can('voucher:post')) return 'post'
@@ -222,6 +240,17 @@ export default function VoucherList() {
 
       {/* Filters */}
       <div className="flex flex-wrap items-end gap-3 mb-4">
+        <label className="text-xs font-medium text-muted-foreground">
+          查询范围
+          <select
+            value={periodId}
+            onChange={e => changeScope(!e.target.value)}
+            className="mt-1 block rounded-md border px-2.5 py-1.5 bg-background text-foreground"
+          >
+            <option value={period.id}>工作期间 · {period.year}年{period.month}月</option>
+            <option value="">全部期间</option>
+          </select>
+        </label>
         <div>
           <label className="block text-xs font-medium mb-1 text-muted-foreground">关键词</label>
           <input
@@ -235,6 +264,7 @@ export default function VoucherList() {
         <div>
           <label className="block text-xs font-medium mb-1 text-muted-foreground">状态</label>
           <select
+            aria-label="状态"
             value={statusFilter}
             onChange={(e) => { clearSelection(); setStatusFilter(e.target.value); setPage(1) }}
             className="rounded-md border px-2.5 py-1.5 text-xs bg-background focus:outline-none focus:ring-1 focus:ring-accent"

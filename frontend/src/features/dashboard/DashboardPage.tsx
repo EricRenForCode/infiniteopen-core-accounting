@@ -12,6 +12,7 @@ import {
   CalendarCheck,
 } from 'lucide-react'
 import api from '@/lib/api'
+import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { useUserStore } from '@/stores/userStore'
 
 interface VoucherCounts {
@@ -106,13 +107,22 @@ const QUICK_ACTIONS = [
 export default function DashboardPage() {
   const user = useUserStore((s) => s.user)
 
+  const { periodId, isLoading: periodLoading, isError: periodError } = useCurrentPeriod()
   const { data, isLoading, isError } = useQuery<DashboardSummary>({
-    queryKey: ['dashboard-summary'],
+    queryKey: ['dashboard-summary', periodId],
+    enabled: !!periodId,
+    staleTime: 0,
     queryFn: async () => {
-      const { data } = await api.get<DashboardSummary>('/dashboard/summary')
+      const { data } = await api.get<DashboardSummary>('/dashboard/summary', { params: { period_id: periodId } })
       return data
     },
   })
+
+  if (periodLoading) return <p className="p-6">正在加载工作期间…</p>
+  if (periodError || isError) {
+    return <p role="alert" className="p-6 text-red-600">无法加载本期数据，请刷新重试。</p>
+  }
+  if (!periodId) return <p className="p-6">暂无会计期间，请先在期间管理中创建。</p>
 
   const counts = data?.voucher_counts
   const tb = data?.trial_balance
@@ -145,12 +155,6 @@ export default function DashboardPage() {
           </p>
         </div>
       </div>
-
-      {isError && (
-        <div className="rounded-lg border bg-red-50 p-4 text-sm text-red-600">
-          加载仪表盘数据失败，请稍后重试。
-        </div>
-      )}
 
       {/* Stat cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -231,7 +235,7 @@ export default function DashboardPage() {
         <div className="rounded-lg border bg-card p-5">
           <div className="flex items-center gap-2 mb-4">
             <Activity size={18} className="text-accent" />
-            <h3 className="font-semibold">最近动态</h3>
+            <h3 className="font-semibold">最近动态（全部期间）</h3>
           </div>
           {isLoading ? (
             <p className="text-sm text-muted-foreground">加载中...</p>

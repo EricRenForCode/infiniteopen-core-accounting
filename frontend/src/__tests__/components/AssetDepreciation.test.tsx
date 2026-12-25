@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { useAppStore } from '@/stores/appStore'
 import AssetList from '@/features/assets/AssetList'
 import api from '@/lib/api'
 
@@ -15,7 +16,10 @@ const card = {
   net_value: '900.00', useful_life_months: 24, depreciation_method: 'straight',
 }
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  useAppStore.setState({ periodSelection: null })
+  vi.restoreAllMocks()
+})
 
 function renderCard(status: string, method = 'straight') {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })

@@ -6,7 +6,7 @@ GET /dashboard/summary — period overview with voucher counts, trial balance st
 from decimal import Decimal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from app.models.audit import AuditLog
 from app.models.period import AccountBalance, Period
 from app.models.user import User
 from app.models.voucher import Voucher
+from app.services.working_period import default_period
 
 router = APIRouter()
 
@@ -28,7 +29,7 @@ async def dashboard_summary(
 ) -> dict:
     """Dashboard summary for the given period.
 
-    If period_id not provided, uses the current open period (latest by year/month).
+    If period_id not provided, uses the same default as /periods/current.
 
     Returns:
     - period info {id, year, month, status}
@@ -38,26 +39,11 @@ async def dashboard_summary(
     """
     # 1. Resolve target period
     if period_id is not None:
-        period = (
-            await db.execute(select(Period).where(Period.id == period_id))
-        ).scalar_one_or_none()
-    else:
-        period = (
-            await db.execute(
-                select(Period)
-                .where(Period.status == "open")
-                .order_by(Period.year.desc(), Period.month.desc())
-            )
-        ).scalars().first()
-        # Fall back to the latest period of any status
+        period = await db.get(Period, period_id)
         if period is None:
-            period = (
-                await db.execute(
-                    select(Period).order_by(
-                        Period.year.desc(), Period.month.desc()
-                    )
-                )
-            ).scalars().first()
+            raise HTTPException(status_code=404, detail="会计期间不存在，请重新选择")
+    else:
+        period = await default_period(db)
 
     period_info = (
         {

@@ -86,7 +86,8 @@ export default function PeriodClosePage() {
       await api.post(`/periods/${id}/close`)
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['current-period'] })
+      queryClient.invalidateQueries({ queryKey: ['periods'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       queryClient.invalidateQueries({ queryKey: ['period-check'] })
       setError('')
     },
@@ -103,7 +104,8 @@ export default function PeriodClosePage() {
       await api.post(`/periods/${id}/reopen`)
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['current-period'] })
+      queryClient.invalidateQueries({ queryKey: ['periods'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       queryClient.invalidateQueries({ queryKey: ['period-check'] })
       setError('')
     },
