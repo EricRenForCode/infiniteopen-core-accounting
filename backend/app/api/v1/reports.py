@@ -1050,38 +1050,70 @@ _INCOME_SECTIONS = {
 }
 
 
+def _income_closings(period_ids: set[UUID]):
+    """Identify pure P&L transfers to 本年利润 and their posted reversals."""
+    from app.models.account import Account
+    from app.models.period import CarryForward
+
+    posted = Voucher.in_ledger() & Voucher.period_id.in_(period_ids)
+    pnl = Account.type.in_(("revenue", "expense"))
+    profit = (Account.type == "equity") & Account.code.startswith("4103")
+
+    def has_line(condition):
+        return (
+            select(VoucherEntry.id)
+            .join(Account, Account.id == VoucherEntry.account_id)
+            .where(VoucherEntry.voucher_id == Voucher.id, condition)
+            .exists()
+        )
+
+    # A break-even template omits the zero-valued 4103 line. Only the
+    # recorded target (not today's editable template) identifies that close.
+    zero_to_profit = (
+        select(CarryForward.id)
+        .join(Account, Account.id == CarryForward.to_account_id)
+        .where(
+            CarryForward.voucher_id == Voucher.id,
+            CarryForward.period_id == Voucher.period_id,
+            CarryForward.amount == 0,
+            profit,
+        )
+        .exists()
+    )
+    # Apply the same test to manual, imported and generated vouchers. A
+    # transfer from inventory to cost, or a mixed voucher, stays in activity.
+    closing = (
+        select(Voucher.id.label("voucher_id"))
+        .where(
+            posted,
+            Voucher.reversed_voucher_id.is_(None),
+            has_line(profit) | zero_to_profit,
+            has_line(pnl),
+            ~has_line(~(pnl | profit)),
+        )
+        .cte("income_closing", recursive=True)
+    )
+    return closing.union(
+        select(Voucher.id)
+        .join(closing, Voucher.reversed_voucher_id == closing.c.voucher_id)
+        .where(posted)
+    )
+
+
 def _income_activity(period_ids: set[UUID]):
-    """Signed monthly activity, excluding posted carry entries and their reversals."""
+    """Signed monthly activity, excluding only profit-closing adjustments."""
     from sqlalchemy import func
     from app.models.account import Account
-    from app.models.period import AccountBalance, CarryForward
+    from app.models.period import AccountBalance
 
-    # A template can also create ordinary business vouchers. Only the recorded
-    # carry voucher and its posted reversal chain are closing adjustments.
-    posted = (
-        Voucher.period_id.in_(period_ids),
-        Voucher.status.in_(("posted", "reversed")),
-        Voucher.deleted_at.is_(None),
-    )
-    carry = (
-        select(Voucher.id.label("voucher_id"))
-        .join(CarryForward, CarryForward.voucher_id == Voucher.id)
-        .where(*posted, CarryForward.period_id == Voucher.period_id)
-        .cte("income_carry", recursive=True)
-    )
-    # UNION deduplicates vouchers even if a carry has multiple source records.
-    carry = carry.union(
-        select(Voucher.id)
-        .join(carry, Voucher.reversed_voucher_id == carry.c.voucher_id)
-        .where(*posted)
-    )
+    closing = _income_closings(period_ids)
     adjustments = (
         select(
             Voucher.period_id, VoucherEntry.account_id,
             func.sum(VoucherEntry.credit_amount - VoucherEntry.debit_amount).label("net"),
         )
         .join(VoucherEntry, VoucherEntry.voucher_id == Voucher.id)
-        .join(carry, carry.c.voucher_id == Voucher.id)
+        .join(closing, closing.c.voucher_id == Voucher.id)
         .group_by(Voucher.period_id, VoucherEntry.account_id)
         .subquery()
     )
