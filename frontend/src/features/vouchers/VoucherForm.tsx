@@ -1,3 +1,4 @@
+import { auxiliaryInput, type AuxiliaryInput } from './auxiliary'
 import { useState, useEffect, useCallback, Fragment } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -188,7 +189,7 @@ export default function VoucherForm() {
         summary: string
         debit_amount: string
         credit_amount: string
-        auxiliaries: Array<{ aux_type: string; aux_entity_id: string }>
+        auxiliaries: AuxiliaryInput[]
       }>
     }) => {
       const { data: result } = await api.post('/vouchers', data)
@@ -294,11 +295,7 @@ export default function VoucherForm() {
     }
 
     // Validate entries
-    const validEntries = entries.filter(
-      (e) => e.accountId && e.summary.trim() && (parseFloat(e.debitAmount) > 0 || parseFloat(e.creditAmount) > 0),
-    )
-
-    if (validEntries.length < 2) {
+    if (entries.length < 2) {
       setError('至少需要2行有效分录')
       return
     }
@@ -313,6 +310,23 @@ export default function VoucherForm() {
       return
     }
 
+    for (const [index, entry] of entries.entries()) {
+      const debit = Number(entry.debitAmount)
+      const credit = Number(entry.creditAmount)
+      if (!Number.isFinite(debit) || !Number.isFinite(credit) || debit < 0 || credit < 0 ||
+          (debit > 0) === (credit > 0)) {
+        setError(`第 ${index + 1} 行请仅填写一侧正数金额`)
+        return
+      }
+      const missing = entry.auxTypes.find(
+        (kind) => !entry.auxiliaries.some((a) => a.aux_type === kind && a.aux_entity_id),
+      )
+      if (missing) {
+        setError(`第 ${index + 1} 行请选择${missing}辅助核算`)
+        return
+      }
+    }
+
     if (!isBalanced) {
       setError('凭证借贷不平衡，请检查金额')
       return
@@ -322,16 +336,15 @@ export default function VoucherForm() {
       date,
       period_id: currentPeriod.id,
       attachments,
-      entries: validEntries.map((e, i) => ({
+      entries: entries.map((e, i) => ({
         row_number: i + 1,
         account_id: e.accountId,
         summary: e.summary.trim(),
         debit_amount: e.debitAmount || '0',
         credit_amount: e.creditAmount || '0',
-        auxiliaries: e.auxiliaries.map((a) => ({
-          aux_type: a.aux_type,
-          aux_entity_id: a.aux_entity_id,
-        })),
+        auxiliaries: e.auxiliaries.map((a) =>
+          auxiliaryInput(a.aux_type as AuxTypeValue, a.aux_entity_id),
+        ),
       })),
     }
 

@@ -75,7 +75,10 @@ export default function VoucherImport({ periodId, onClose, onSuccess }: VoucherI
             必需列：voucher_no, date, account_code, summary, debit_amount, credit_amount
           </p>
           <p className="text-xs text-blue-600 mt-1">
-            同一凭证号的多行会自动合并为一个凭证
+            同一凭证号的分录整张校验，任一行出错则跳过整张凭证。日期须在所选期间内。
+          </p>
+          <p className="text-xs text-blue-600 mt-1">
+            按科目要求填写辅助档案编码，部门用 department_code，个人用 individual_code，单位用 counterparty_code，项目用 project_code。
           </p>
         </div>
 
