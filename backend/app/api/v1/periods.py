@@ -40,6 +40,7 @@ from app.schemas.period import (
     PeriodListResponse,
     PeriodSchema,
 )
+from app.services.voucher_numbering import lock_period_for_write, save_numbered_voucher
 
 router = APIRouter()
 carry_forward_router = APIRouter()
@@ -749,22 +750,11 @@ async def execute_carry_forward(
     from app.models.voucher import Voucher as VoucherModel, VoucherEntry as VoucherEntryModel
 
     # 1. Verify period is open
-    period_result = await db.execute(
-        select(Period).where(Period.id == body.period_id).with_for_update()
-    )
-    period = period_result.scalar_one_or_none()
+    period = await lock_period_for_write(db, body.period_id)
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
     if period.status != "open":
         raise HTTPException(status_code=409, detail="会计期间已结账，无法执行结转")
-
-    # 2. Get current max voucher number for this period
-    count_result = await db.execute(
-        select(func.count(VoucherModel.id)).where(
-            VoucherModel.period_id == body.period_id
-        )
-    )
-    existing_count = count_result.scalar_one()
 
     details: list[CarryForwardResult] = []
 
@@ -825,11 +815,7 @@ async def execute_carry_forward(
                 await db.flush()  # populate zero defaults before applying the entry
 
         # Build the closing voucher in the selected period, even for a historical close.
-        existing_count += 1
-        voucher_no = f"JZ-{period.year}-{period.month:02d}-{existing_count:03d}"
-
         voucher = VoucherModel(
-            voucher_no=voucher_no,
             date=date(period.year, period.month, monthrange(period.year, period.month)[1]),
             period_id=body.period_id,
             attachments=0,
@@ -837,8 +823,7 @@ async def execute_carry_forward(
             creator_id=current_user.id,
             source="template",
         )
-        db.add(voucher)
-        await db.flush()
+        await save_numbered_voucher(db, period, voucher)
 
         # The ledger and the voucher must use exactly the same movements.
         for row_number, (account_id, net) in enumerate(offsets.items(), start=1):
@@ -873,7 +858,7 @@ async def execute_carry_forward(
         details.append(CarryForwardResult(
             template_id=template.id,
             template_name=template.name,
-            voucher_no=voucher_no,
+            voucher_no=voucher.voucher_no,
         ))
 
     await db.flush()
