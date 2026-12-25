@@ -16,6 +16,8 @@ export const RoleLabels: Record<Role, string> = {
 // ─── Voucher Status ──────────────────────────────────
 export const VoucherStatus = {
   DRAFT: 'draft',
+  SUBMITTED: 'submitted',
+  REJECTED: 'rejected',
   AUDITED: 'audited',
   POSTED: 'posted',
   REVERSED: 'reversed',
@@ -25,6 +27,8 @@ export type VoucherStatusType = (typeof VoucherStatus)[keyof typeof VoucherStatu
 
 export const VoucherStatusLabels: Record<VoucherStatusType, string> = {
   draft: '草稿',
+  submitted: '待审核',
+  rejected: '已退回',
   audited: '已审核',
   posted: '已记账',
   reversed: '已冲销',
@@ -32,6 +36,8 @@ export const VoucherStatusLabels: Record<VoucherStatusType, string> = {
 
 export const VoucherStatusColors: Record<VoucherStatusType, string> = {
   draft: 'bg-gray-100 text-gray-700',
+  submitted: 'bg-amber-100 text-amber-700',
+  rejected: 'bg-rose-100 text-rose-700',
   audited: 'bg-green-100 text-green-700',
   posted: 'bg-blue-100 text-blue-700',
   reversed: 'bg-red-100 text-red-700',

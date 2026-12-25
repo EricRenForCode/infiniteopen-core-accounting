@@ -53,6 +53,7 @@ async def receipt(
         ],
     })
     assert created.status_code == 201, created.text
+    await _transition(client, auth_headers, created.json(), "submit")
     await _transition(client, auth_headers_user2, created.json(), "audit")
     posted = await _transition(client, auth_headers, created.json(), "post")
     return await _get(client, auth_headers, f"vouchers/{posted['id']}")
@@ -90,6 +91,7 @@ async def test_reversal_only_offsets_on_post(client, auth_headers, auth_headers_
     await _check_cash(client, auth_headers, receipt)
     await _transition(client, auth_headers, receipt, "reverse", 409)
 
+    await _transition(client, auth_headers, reverse, "submit")
     await _transition(client, auth_headers_user2, reverse, "audit")
     assert await _get(client, auth_headers, path) == receipt
     await _check_cash(client, auth_headers, receipt)
@@ -109,6 +111,7 @@ async def test_reversal_only_offsets_on_post(client, auth_headers, auth_headers_
 
 async def test_offset_visible_in_related_ledgers(client, auth_headers, auth_headers_user2, receipt):
     reverse = await _transition(client, auth_headers, receipt, "reverse", 201)
+    await _transition(client, auth_headers, reverse, "submit")
     await _transition(client, auth_headers_user2, reverse, "audit")
     await _transition(client, auth_headers, reverse, "post")
     period = receipt["period_id"]
@@ -158,6 +161,7 @@ async def test_deleted_draft_allows_retry(
     await _check_cash(client, auth_headers, receipt)
     retry = await _transition(client, auth_headers, receipt, "reverse", 201)
     assert retry["id"] != draft["id"]
+    await _transition(client, auth_headers, retry, "submit")
     await _transition(client, auth_headers_user2, retry, "audit")
     await _transition(client, auth_headers, retry, "post")
     await _check_cash(client, auth_headers, receipt, retry)
@@ -197,6 +201,7 @@ async def test_invalid_reversal_cannot_be_saved_or_posted(
     assert saved["entries"] == draft["entries"]
 
     # A draft created or edited before the fix may already have been audited.
+    await _transition(client, auth_headers, draft, "submit")
     await _transition(client, auth_headers_user2, draft, "audit")
     if problem == "date":
         voucher = await async_session.get(Voucher, UUID(draft["id"]))
@@ -225,6 +230,7 @@ async def test_existing_duplicate_drafts_block_reversal_post(
     deleted = await client.delete(f"{VOUCHERS}/{first['id']}", headers=auth_headers)
     assert deleted.status_code == 200, deleted.text
     second = await _transition(client, auth_headers, receipt, "reverse", 201)
+    await _transition(client, auth_headers, second, "submit")
     await _transition(client, auth_headers_user2, second, "audit")
     # Simulate two live drafts from an earlier version.
     duplicate = await async_session.get(Voucher, UUID(first["id"]))

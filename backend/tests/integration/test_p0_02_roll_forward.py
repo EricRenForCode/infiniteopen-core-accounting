@@ -29,6 +29,8 @@ async def _voucher(client, maker, checker, period, debit, credit, amount, post=T
     })
     assert created.status_code == 201, created.text
     url = f"/api/v1/vouchers/{created.json()['id']}"
+    submitted = await client.post(f"{url}/submit", headers=maker)
+    assert submitted.status_code == 200, submitted.text
     audited = await client.post(f"{url}/audit", headers=checker)
     assert audited.status_code == 200, audited.text
     if post:

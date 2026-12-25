@@ -20,7 +20,7 @@ async def test_month_end_flags_unmatched_bank_activity_until_statement_arrives(
     })
     assert created.status_code == 201, created.text
     path = f"/api/v1/vouchers/{created.json()['id']}"
-    for action, headers in (("audit", auth_headers_user2), ("post", auth_headers)):
+    for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
         result = await client.post(f"{path}/{action}", headers=headers)
         assert result.status_code == 200, result.text
 

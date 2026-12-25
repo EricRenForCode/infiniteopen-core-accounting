@@ -11,6 +11,7 @@ import { useUserStore } from '@/stores/userStore'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  useSearch: () => ({}),
   useParams: () => ({ voucherId: 'v1' }),
   Link: ({ children }: { children: ReactNode }) => <a>{children}</a>,
 }))
@@ -18,7 +19,7 @@ vi.mock('@tanstack/react-router', () => ({
 function record(): Voucher {
   return {
     id: 'v1', voucher_no: 'JZ-001', date: '2026-06-15', period_id: 'june',
-    attachments: 1, source: 'manual', status: 'draft', creator_id: 'staff', creator_name: '陈会计',
+    attachments: 1, source: 'manual', status: 'submitted', rejections: [], creator_id: 'staff', creator_name: '陈会计',
     created_at: '2026-06-15', updated_at: '2026-06-15',
     entries: [
       {
@@ -42,11 +43,15 @@ function mount(component: ReactNode) {
 }
 
 beforeEach(() => {
+  useUserStore.getState().setUser({
+    id: 'reviewer', username: 'manager', display_name: '张经理', role_id: 'mgr', is_enabled: true,
+    permissions: ['voucher:audit'], created_at: '', updated_at: '',
+  })
   useUserStore.setState({ permissions: new Set(['voucher:audit']) })
   vi.spyOn(api, 'post').mockRejectedValue(new Error('No audit should run'))
 })
 afterEach(() => {
-  useUserStore.setState({ permissions: new Set() })
+  useUserStore.setState(useUserStore.getInitialState())
   vi.restoreAllMocks()
 })
 

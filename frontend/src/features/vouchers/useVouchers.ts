@@ -1,4 +1,6 @@
-import type { AuxiliaryInput, AuxiliaryResult } from './auxiliary'
+import type { VoucherStatusType } from '@/lib/constants'
+import type { VoucherRejection, CreateVoucherRequest } from '@/types/voucher'
+import type { AuxiliaryResult } from './auxiliary'
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import api from '@/lib/api'
 
@@ -21,6 +23,8 @@ export interface VoucherEntry {
   row_number: number
   account_id: string
   account: { id: string; code: string; name: string; dc_type: string; aux_types: string[] } | null
+  quantity?: string | null
+  price?: string | null
   summary: string
   debit_amount: string
   credit_amount: string
@@ -33,12 +37,14 @@ export interface Voucher {
   date: string
   period_id: string
   attachments: number
-  status: 'draft' | 'audited' | 'posted' | 'reversed'
+  status: VoucherStatusType
+  reversed_voucher_id?: string | null
+  rejections: VoucherRejection[]
   creator_id: string
   creator_name: string | null
   auditor_id?: string | null
   auditor_name?: string | null
-  posted_at?: string
+  posted_at?: string | null
   source: string
   entries: VoucherEntry[]
   created_at: string
@@ -53,27 +59,33 @@ export interface PaginatedVouchers {
   pages: number
 }
 
-export interface CreateVoucherRequest {
-  date: string
-  period_id: string
-  attachments: number
-  entries: Array<{
-    row_number: number
-    account_id: string
-    summary: string
-    debit_amount: string
-    credit_amount: string
-    auxiliaries: AuxiliaryInput[]
-  }>
+export type { CreateVoucherRequest }
+export type UpdateVoucherRequest = Partial<Omit<CreateVoucherRequest, 'period_id' | 'original_document_id' | 'issue_date' | 'confirm_date_change'>>
+
+export function voucherError(err: unknown, fallback: string): string {
+  const data = (err as { response?: { data?: { detail?: unknown; error?: { message?: string } } } })?.response?.data
+  if (data?.error?.message) return data.error.message
+  return typeof data?.detail === 'string' ? data.detail : fallback
 }
 
-export type UpdateVoucherRequest = CreateVoucherRequest
+export function useVoucherSaved() {
+  const queryClient = useQueryClient()
+  return (voucher: Voucher) => {
+    // Do not let an older in-flight GET overwrite a successful transition.
+    void queryClient.cancelQueries({ queryKey: ['voucher', voucher.id] })
+    queryClient.setQueryData(['voucher', voucher.id], voucher)
+    for (const key of ['vouchers', 'period-check', 'dashboard-summary']) {
+      queryClient.invalidateQueries({ queryKey: [key] })
+    }
+  }
+}
 
 // ─── Queries ─────────────────────────────────────────
 
 export function useVouchers(filters: VoucherFilters = {}) {
   return useQuery<PaginatedVouchers>({
     queryKey: ['vouchers', filters],
+    staleTime: 0,
     queryFn: async () => {
       const params: Record<string, string | number> = {
         page: filters.page || 1,
@@ -96,6 +108,7 @@ export function useVouchers(filters: VoucherFilters = {}) {
 export function useVoucher(id: string) {
   return useQuery<Voucher>({
     queryKey: ['voucher', id],
+    staleTime: 0,
     queryFn: async () => {
       const { data } = await api.get<Voucher>(`/vouchers/${id}`)
       return data
@@ -107,29 +120,24 @@ export function useVoucher(id: string) {
 // ─── Mutations ───────────────────────────────────────
 
 export function useCreateVoucher() {
-  const queryClient = useQueryClient()
+  const onSuccess = useVoucherSaved()
   return useMutation({
     mutationFn: async (body: CreateVoucherRequest) => {
       const { data } = await api.post<Voucher>('/vouchers', body)
       return data
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
-    },
+    onSuccess,
   })
 }
 
 export function useUpdateVoucher() {
-  const queryClient = useQueryClient()
+  const onSuccess = useVoucherSaved()
   return useMutation({
     mutationFn: async ({ id, body }: { id: string; body: UpdateVoucherRequest }) => {
       const { data } = await api.put<Voucher>(`/vouchers/${id}`, body)
       return data
     },
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
-      queryClient.invalidateQueries({ queryKey: ['voucher', variables.id] })
-    },
+    onSuccess,
   })
 }
 
@@ -182,30 +190,36 @@ export function useBatchPost() {
   })
 }
 
-export function useAuditVoucher() {
-  const queryClient = useQueryClient()
+function useTransition(action: 'audit' | 'unaudit' | 'submit') {
+  const onSuccess = useVoucherSaved()
   return useMutation({
     mutationFn: async (id: string) => {
-      const { data } = await api.post(`/vouchers/${id}/audit`)
+      const { data } = await api.post<Voucher>('/vouchers/' + id + '/' + action)
       return data
     },
-    onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
-      queryClient.invalidateQueries({ queryKey: ['voucher', id] })
-    },
+    onSuccess,
   })
 }
 
+export function useAuditVoucher() {
+  return useTransition('audit')
+}
+
 export function useUnauditVoucher() {
-  const queryClient = useQueryClient()
+  return useTransition('unaudit')
+}
+
+export function useSubmitVoucher() {
+  return useTransition('submit')
+}
+
+export function useRejectVoucher() {
+  const onSuccess = useVoucherSaved()
   return useMutation({
-    mutationFn: async (id: string) => {
-      const { data } = await api.post(`/vouchers/${id}/unaudit`)
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
+      const { data } = await api.post<Voucher>('/vouchers/' + id + '/reject', { reason })
       return data
     },
-    onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
-      queryClient.invalidateQueries({ queryKey: ['voucher', id] })
-    },
+    onSuccess,
   })
 }

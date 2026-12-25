@@ -8,10 +8,11 @@ import { useUserStore } from '@/stores/userStore'
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  useSearch: () => ({}),
   Link: ({ children }: { children: ReactNode }) => <a>{children}</a>,
 }))
 
-function row(id: string, status = 'draft') {
+function row(id: string, status = 'submitted') {
   return {
     id, voucher_no: 'JZ-' + id, date: '2026-06-15', period_id: 'june', attachments: 0, status,
     creator_id: 'u1', creator_name: '陈会计', source: 'manual',
@@ -24,6 +25,10 @@ function row(id: string, status = 'draft') {
 }
 
 beforeEach(() => {
+  useUserStore.getState().setUser({
+    id: 'reviewer', username: 'manager', display_name: '张经理', role_id: 'mgr', is_enabled: true,
+    permissions: ['voucher:audit'], created_at: '', updated_at: '',
+  })
   useUserStore.setState({ permissions: new Set(['voucher:audit', 'voucher:post']) })
   HTMLDialogElement.prototype.showModal = function() { this.open = true }
   HTMLDialogElement.prototype.close = function() { this.open = false }

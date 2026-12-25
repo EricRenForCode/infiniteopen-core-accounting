@@ -1,4 +1,4 @@
-"""Migrate a populated 004 schema and verify both downgrade guards on PostgreSQL."""
+"""Migrate populated PostgreSQL schemas and verify downgrade guards."""
 
 from datetime import date
 from pathlib import Path
@@ -73,3 +73,33 @@ async def test_populated_004_to_006_preserves_links_and_blocks_lossy_downgrades(
     assert await async_session.scalar(select(FixedAssetDepreciation.id)) == charge.id
     for journal in (CashJournal, BankJournal):
         assert await async_session.scalar(select(journal.id).where(journal.voucher_id.is_(None)))
+
+
+@pytest.mark.asyncio
+async def test_008_preserves_legacy_drafts_and_protects_review_history(
+    engine, async_session, client, auth_headers, auth_headers_user2, draft_voucher,
+):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL migration and foreign key test")
+
+    async def migrate(operation, revision):
+        async with engine.begin() as connection:
+            await connection.run_sync(_migrate, operation, revision)
+
+    url = f"/api/v1/vouchers/{draft_voucher.id}"
+    await async_session.commit()
+    await migrate(command.downgrade, "007")
+    await migrate(command.upgrade, "008")
+    legacy = (await client.get(url, headers=auth_headers)).json()
+    assert legacy["status"] == "draft" and legacy["rejections"] == []
+    assert (await client.post(f"{url}/audit", headers=auth_headers_user2)).status_code == 409
+    assert (await client.post(f"{url}/submit", headers=auth_headers)).status_code == 200
+    with pytest.raises(DBAPIError, match="Cannot downgrade 008"):
+        await migrate(command.downgrade, "007")
+    result = await client.post(f"{url}/reject", headers=auth_headers_user2, json={"reason": "补齐票据"})
+    assert result.status_code == 200
+    assert (await client.put(url, headers=auth_headers, json={"attachments": 3})).json()["status"] == "draft"
+    with pytest.raises(DBAPIError, match="Cannot downgrade 008"):
+        await migrate(command.downgrade, "007")
+    saved = (await client.get(url, headers=auth_headers)).json()
+    assert saved["rejections"] == result.json()["rejections"]

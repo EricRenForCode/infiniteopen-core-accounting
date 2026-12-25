@@ -33,7 +33,7 @@ async def dashboard_summary(
 
     Returns:
     - period info {id, year, month, status}
-    - voucher counts by status {draft, audited, posted, reversed, total}
+    - voucher counts by status {draft, submitted, rejected, audited, posted, reversed, total}
     - trial balance status {total_debit, total_credit, is_balanced}
     - recent activity (last 10 audit_log entries with operator name)
     """
@@ -59,6 +59,8 @@ async def dashboard_summary(
     # 2. Voucher counts by status (current period)
     voucher_counts = {
         "draft": 0,
+        "submitted": 0,
+        "rejected": 0,
         "audited": 0,
         "posted": 0,
         "reversed": 0,

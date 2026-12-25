@@ -1,6 +1,14 @@
 import type { AuxiliaryInput, AuxiliaryResult } from '@/features/vouchers/auxiliary'
 import type { VoucherStatusType, VoucherSourceType, ReversalTypeValue } from '@/lib/constants'
 
+export interface VoucherRejection {
+  id: string
+  reviewer_id: string
+  reviewer_name: string
+  reason: string
+  rejected_at: string
+}
+
 export interface Voucher {
   id: string
   voucher_no: string
@@ -18,6 +26,7 @@ export interface Voucher {
   reversal_type?: ReversalTypeValue
   created_at: string
   updated_at: string
+  rejections?: VoucherRejection[]
   entries?: VoucherEntry[]
 }
 
@@ -57,6 +66,10 @@ export interface VoucherListParams {
 }
 
 export interface CreateVoucherRequest {
+  submit_for_review?: boolean
+  original_document_id?: string
+  issue_date?: string | null
+  confirm_date_change?: boolean
   date: string
   period_id: string
   attachments?: number
@@ -69,6 +82,8 @@ export interface CreateEntryRequest {
   summary: string
   debit_amount: string
   credit_amount: string
+  quantity?: string | null
+  price?: string | null
   auxiliaries?: AuxiliaryInput[]
 }
 

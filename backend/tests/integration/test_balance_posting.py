@@ -60,6 +60,8 @@ async def test_post_through_reverse_openings_and_close_period(
         })
         assert created.status_code == 201, created.text
         url = f"/api/v1/vouchers/{created.json()['id']}"
+        submitted = await client.post(f"{url}/submit", headers=auth_headers)
+        assert submitted.status_code == 200, submitted.text
         audited = await client.post(f"{url}/audit", headers=auth_headers_user2)
         assert audited.status_code == 200, audited.text
         posted = await client.post(f"{url}/post", headers=auth_headers)

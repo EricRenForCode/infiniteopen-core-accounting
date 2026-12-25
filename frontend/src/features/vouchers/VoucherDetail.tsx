@@ -3,7 +3,12 @@ import { auxiliaryName } from './auxiliary'
 import { reviewIssues } from './reviewReadiness'
 import { useState } from 'react'
 import { Link, useParams, useNavigate } from '@tanstack/react-router'
-import { useVoucher, useAuditVoucher, useUnauditVoucher } from '@/features/vouchers/useVouchers'
+import {
+  useVoucher, useAuditVoucher, useUnauditVoucher, useSubmitVoucher, useRejectVoucher,
+  voucherError, type Voucher,
+} from '@/features/vouchers/useVouchers'
+import VoucherForm from './VoucherForm'
+import { VoucherStatusLabels } from '@/lib/constants'
 import {
   useVoucherDocuments,
   DOC_STATUS_MAP,
@@ -15,13 +20,6 @@ import { BalanceBar } from '@/components/BalanceBar'
 import { Skeleton } from '@/components/Skeleton'
 import { ArrowLeft, CheckCircle, XCircle, Undo2, ChevronDown, ChevronRight, Paperclip, FileText } from 'lucide-react'
 import type { VoucherEntry } from '@/features/vouchers/useVouchers'
-
-const STATUS_MAP: Record<string, { label: string; color: 'default' | 'success' | 'warning' | 'info' }> = {
-  draft: { label: '草稿', color: 'default' },
-  audited: { label: '已审核', color: 'info' },
-  posted: { label: '已记账', color: 'success' },
-  reversed: { label: '已冲销', color: 'warning' },
-}
 
 function formatDate(iso: string): string {
   return iso?.slice(0, 10) || '日期缺失'
@@ -84,44 +82,57 @@ function EntryRow({ entry }: { entry: VoucherEntry }) {
 }
 
 function RejectDialog({
-  open,
+  voucherNo,
+  pending,
+  error,
   onConfirm,
   onCancel,
 }: {
-  open: boolean
-  onConfirm: () => void
+  voucherNo: string
+  pending: boolean
+  error: string
+  onConfirm: (reason: string) => void
   onCancel: () => void
 }) {
   const [reason, setReason] = useState('')
 
-  if (!open) return null
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/50" onClick={onCancel} />
-      <div className="relative bg-white rounded-lg shadow-xl max-w-md w-full mx-4 p-6">
-        <h3 className="text-lg font-semibold text-foreground mb-2">驳回凭证</h3>
-        <p className="text-sm text-muted-foreground mb-4">
-          请输入驳回原因（此操作仅记录，不会调用后端接口）
-        </p>
+      <div className="absolute inset-0 bg-black/50" onClick={pending ? undefined : onCancel} />
+      <div role="dialog" aria-modal="true" aria-labelledby="reject-title"
+        className="relative bg-white rounded-lg shadow-xl max-w-md w-full mx-4 p-6"
+        onKeyDown={(e) => { if (!pending && e.key === 'Escape') onCancel() }}
+      >
+        <h3 id="reject-title" className="text-lg font-semibold text-foreground mb-2">驳回凭证 {voucherNo}</h3>
+        <label htmlFor="reject-reason" className="block text-sm text-muted-foreground mb-3">
+          驳回原因将发给制单人，请说明需要修改的内容。
+        </label>
         <textarea
+          id="reject-reason"
+          autoFocus
+          required
+          disabled={pending}
+          maxLength={500}
           value={reason}
           onChange={(e) => setReason(e.target.value)}
-          placeholder="请输入驳回原因..."
+          placeholder="请填写驳回原因，最多 500 字"
           className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent min-h-[100px] resize-y"
         />
+        {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
         <div className="flex justify-end gap-3 mt-4">
           <button
+            disabled={pending}
             onClick={onCancel}
             className="px-4 py-2 text-sm font-medium rounded-md border hover:bg-gray-50 transition-colors"
           >
             取消
           </button>
           <button
-            onClick={onConfirm}
-            className="px-4 py-2 text-sm font-medium rounded-md bg-red-600 hover:bg-red-600/90 text-white transition-colors"
+            onClick={() => onConfirm(reason.trim())}
+            disabled={pending || !reason.trim()}
+            className="px-4 py-2 text-sm font-medium rounded-md bg-red-600 hover:bg-red-600/90 text-white transition-colors disabled:opacity-50"
           >
-            确认驳回
+            {pending ? '驳回中…' : '确认驳回'}
           </button>
         </div>
       </div>
@@ -133,6 +144,7 @@ export default function VoucherDetail() {
   const { voucherId } = useParams({ from: '/authenticated/vouchers/$voucherId' })
   const navigate = useNavigate()
   const can = useUserStore((s) => s.can)
+  const userId = useUserStore((s) => s.user?.id)
 
   const { data: voucher, isLoading, isFetching, isError, error, refetch } = useVoucher(voucherId)
   const docs = useVoucherDocuments(voucherId)
@@ -141,7 +153,13 @@ export default function VoucherDetail() {
   const unauditMutation = useUnauditVoucher()
 
   const [showRejectDialog, setShowRejectDialog] = useState(false)
-  const [rejectMessage, setRejectMessage] = useState('')
+  const rejectMutation = useRejectVoucher()
+  const submitMutation = useSubmitVoucher()
+  const [editing, setEditing] = useState<Voucher | null>(null)
+
+  if (editing && editing.id === voucherId && editing.creator_id === userId && can('voucher:create')) {
+    return <VoucherForm key={editing.id} editing={editing} onClose={() => setEditing(null)} />
+  }
 
   // Loading state
   if (isLoading) {
@@ -178,11 +196,12 @@ export default function VoucherDetail() {
     )
   }
 
-  const statusCfg = STATUS_MAP[voucher.status] || { label: voucher.status, color: 'default' as const }
   const entries = Array.isArray(voucher.entries) ? voucher.entries : []
   const totalDebit = entries.reduce((s, e) => s + fen(e.debit_amount), 0n)
   const totalCredit = entries.reduce((s, e) => s + fen(e.credit_amount), 0n)
-  const canAudit = can('voucher:audit')
+  const canEdit = can('voucher:create') && userId === voucher.creator_id
+    && (voucher.status === 'draft' || voucher.status === 'rejected')
+  const canAudit = !!userId && can('voucher:audit') && userId !== voucher.creator_id
   const canUnaudit = can('voucher:unaudit')
 
   const issues = reviewIssues(voucher)
@@ -195,28 +214,25 @@ export default function VoucherDetail() {
   const canApprove = !refreshing && !docs.isLoading && !issues.length
 
   function handleAudit() {
-    if (canApprove) auditMutation.mutate(voucherId)
+    if (!canApprove || rejectMutation.isPending) return
+    unauditMutation.reset()
+    auditMutation.mutate(voucherId)
   }
 
   function handleUnaudit() {
+    auditMutation.reset()
     unauditMutation.mutate(voucherId)
   }
 
-  function handleRejectConfirm() {
-    setShowRejectDialog(false)
-    setRejectMessage('凭证已驳回')
-    setTimeout(() => setRejectMessage(''), 3000)
+  function handleRejectConfirm(reason: string) {
+    auditMutation.reset()
+    rejectMutation.mutate({ id: voucherId, reason }, {
+      onSuccess: () => setShowRejectDialog(false),
+    })
   }
 
   return (
     <div className="p-6 max-w-4xl mx-auto">
-      {/* Toast-style rejection message */}
-      {rejectMessage && (
-        <div className="fixed top-4 right-4 z-50 rounded-md bg-red-600 text-white px-4 py-3 text-sm shadow-lg animate-in fade-in slide-in-from-top-2">
-          {rejectMessage}
-        </div>
-      )}
-
       {/* Back nav + Header */}
       <button
         onClick={() => navigate({ to: '/vouchers' })}
@@ -229,10 +245,10 @@ export default function VoucherDetail() {
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center gap-3">
           <h2 className="text-2xl font-bold font-mono">{voucher.voucher_no}</h2>
-          <StatusBadge status={voucher.status} label={statusCfg.label} />
+          <StatusBadge status={voucher.status} label={VoucherStatusLabels[voucher.status] || voucher.status} />
         </div>
         <div className="flex items-center gap-2">
-          {canAudit && voucher.status === 'draft' && auditMutation.isPending && (
+          {canAudit && voucher.status === 'submitted' && auditMutation.isPending && (
             <span className="text-xs text-muted-foreground">审核中...</span>
           )}
           {canUnaudit && voucher.status === 'audited' && unauditMutation.isPending && (
@@ -240,6 +256,23 @@ export default function VoucherDetail() {
           )}
         </div>
       </div>
+
+      {voucher.rejections?.length > 0 && (
+        <section aria-label="退回记录" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3">
+          <h3 className="text-sm font-semibold text-rose-900">退回记录</h3>
+          <ol className="divide-y divide-rose-200">
+            {voucher.rejections.map((note) => (
+              <li key={note.id} className="mt-2 pt-1 text-sm">
+                <div className="flex gap-3 text-xs text-rose-800">
+                  <span>{note.reviewer_name}</span>
+                  <time dateTime={note.rejected_at}>{new Date(note.rejected_at).toLocaleString('zh-CN')}</time>
+                </div>
+                <p className="mt-1 whitespace-pre-wrap break-words">{note.reason}</p>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
 
       {/* Metadata Card */}
       <div className="rounded-lg border bg-card mb-4">
@@ -377,13 +410,33 @@ export default function VoucherDetail() {
         <div />
 
         <div className="flex gap-3">
-          {/* Draft: show Audit + Reject buttons */}
-          {canAudit && voucher.status === 'draft' && (
+          {canEdit && (
             <>
               <button
                 type="button"
-                onClick={() => setShowRejectDialog(true)}
-                disabled={auditMutation.isPending}
+                disabled={submitMutation.isPending}
+                onClick={() => { submitMutation.reset(); setEditing(voucher) }}
+                className="rounded-md border px-4 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50"
+              >
+                修改凭证
+              </button>
+              <button
+                type="button"
+                disabled={submitMutation.isPending}
+                onClick={() => submitMutation.mutate(voucherId)}
+                className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 disabled:opacity-50"
+              >
+                {submitMutation.isPending ? '提交中…' : voucher.rejections?.length ? '重新提交审核' : '提交审核'}
+              </button>
+            </>
+          )}
+
+          {canAudit && voucher.status === 'submitted' && (
+            <>
+              <button
+                type="button"
+                onClick={() => { rejectMutation.reset(); setShowRejectDialog(true) }}
+                disabled={auditMutation.isPending || rejectMutation.isPending}
                 className="flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 transition-colors"
               >
                 <XCircle size={16} />
@@ -392,7 +445,7 @@ export default function VoucherDetail() {
               <button
                 type="button"
                 onClick={handleAudit}
-                disabled={auditMutation.isPending || !canApprove}
+                disabled={auditMutation.isPending || rejectMutation.isPending || !canApprove}
                 className="flex items-center gap-1.5 rounded-md bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-600/90 disabled:opacity-50 transition-colors"
               >
                 <CheckCircle size={16} />
@@ -416,24 +469,33 @@ export default function VoucherDetail() {
         </div>
       </div>
 
-      {/* Reject Dialog */}
-      <RejectDialog
-        open={showRejectDialog}
-        onConfirm={handleRejectConfirm}
-        onCancel={() => setShowRejectDialog(false)}
-      />
+      {showRejectDialog && (
+        <RejectDialog
+          voucherNo={voucher.voucher_no}
+          pending={rejectMutation.isPending}
+          error={rejectMutation.isError ? voucherError(rejectMutation.error, '驳回失败，请重试。') : ''}
+          onConfirm={handleRejectConfirm}
+          onCancel={() => setShowRejectDialog(false)}
+        />
+      )}
+
+      {submitMutation.isError && (
+        <p role="alert" className="mt-4 text-sm text-red-700">
+          {voucherError(submitMutation.error, '提交审核失败，请重试。')}
+        </p>
+      )}
 
       {/* Audit mutation error */}
       {auditMutation.isError && (
         <div className="mt-4 rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-600">
-          {(auditMutation.error as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || '审核操作失败，请重新核对凭证资料'}
+          {voucherError(auditMutation.error, '审核操作失败')}
         </div>
       )}
 
       {/* Unaudit mutation error */}
       {unauditMutation.isError && (
         <div className="mt-4 rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-600">
-          {(unauditMutation.error as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '反审核操作失败'}
+          {voucherError(unauditMutation.error, '反审核操作失败')}
         </div>
       )}
     </div>

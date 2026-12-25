@@ -239,6 +239,8 @@ async def test_unposted_vouchers_block_preflight_and_close_until_soft_deleted(
 ):
     url = f"/api/v1/vouchers/{draft_voucher.id}"
     if audit:
+        submitted = await client.post(f"{url}/submit", headers=auth_headers)
+        assert submitted.status_code == 200, submitted.text
         audited = await client.post(f"{url}/audit", headers=auth_headers_user2)
         assert audited.status_code == 200, audited.text
     for deleted in (False, True):

@@ -8,6 +8,8 @@ interface StatusBadgeProps {
 
 const colorMap: Record<string, string> = {
   draft: 'bg-gray-100 text-gray-700 border-gray-300',
+  submitted: 'bg-amber-100 text-amber-700 border-amber-300',
+  rejected: 'bg-rose-100 text-rose-700 border-rose-300',
   audited: 'bg-green-100 text-green-700 border-green-300',
   posted: 'bg-blue-100 text-blue-700 border-blue-300',
   reversed: 'bg-red-100 text-red-700 border-red-300',

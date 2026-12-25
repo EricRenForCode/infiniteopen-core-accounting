@@ -50,7 +50,7 @@ class Voucher(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         String(20),
         nullable=False,
         default="draft",
-        comment="draft/audited/posted/reversed",
+        comment="draft/submitted/rejected/audited/posted/reversed",
     )
     creator_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
@@ -96,6 +96,9 @@ class Voucher(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         cascade="all, delete-orphan",
         order_by="VoucherEntry.row_number",
     )
+    rejections: Mapped[List["VoucherRejection"]] = relationship(
+        "VoucherRejection", order_by="VoucherRejection.rejected_at.desc()",
+    )
     reversed_voucher: Mapped[Optional["Voucher"]] = relationship(
         "Voucher",
         remote_side="Voucher.id",
@@ -120,6 +123,18 @@ class Voucher(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
     def __repr__(self) -> str:
         return f"<Voucher {self.voucher_no} [{self.status}]>"
+
+
+class VoucherRejection(Base, UUIDPrimaryKeyMixin):
+    """Append-only feedback; retain the display name used at review time."""
+
+    __tablename__ = "voucher_rejections"
+
+    voucher_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vouchers.id"), index=True)
+    reviewer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    reviewer_name: Mapped[str] = mapped_column(String(100))
+    reason: Mapped[str] = mapped_column(String(500))
+    rejected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class VoucherEntry(Base, UUIDPrimaryKeyMixin):

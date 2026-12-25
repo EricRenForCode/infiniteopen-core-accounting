@@ -2,8 +2,8 @@
 
 from datetime import date as Date, datetime
 from decimal import Decimal
-from typing import List, Optional
-from pydantic import BaseModel, Field, model_validator
+from typing import Annotated, List, Optional
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from uuid import UUID
 
 
@@ -83,6 +83,10 @@ class CreateVoucherRequest(BaseModel):
 
     date: Date
     period_id: UUID
+    submit_for_review: bool = False
+    original_document_id: Optional[UUID] = None
+    issue_date: Optional[Date] = None
+    confirm_date_change: bool = False
     attachments: int = Field(default=0, ge=0)
     entries: List[VoucherEntrySchema] = Field(..., min_length=2)
 
@@ -99,11 +103,27 @@ class CreateVoucherRequest(BaseModel):
 
 
 class UpdateVoucherRequest(BaseModel):
-    """PUT /vouchers/{id} request body — only draft vouchers."""
+    """Edit an unsent or returned voucher, optionally submitting in one transaction."""
+
+    submit_for_review: bool = False
 
     date: Optional[Date] = None
     attachments: Optional[int] = Field(None, ge=0)
     entries: Optional[List[VoucherEntrySchema]] = None
+
+
+class RejectVoucherRequest(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class RejectionResponse(BaseModel):
+    id: UUID
+    reviewer_id: UUID
+    reviewer_name: str
+    reason: str
+    rejected_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 class VoucherResponse(BaseModel):
@@ -126,6 +146,7 @@ class VoucherResponse(BaseModel):
     deleted_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
+    rejections: List[RejectionResponse] = Field(default_factory=list)
     entries: List[VoucherEntryResponse] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}

@@ -16,7 +16,7 @@ def require_postgresql(engine):
         pytest.skip("Requires PostgreSQL row locks and separate connections")
 
 
-async def _race(engine, period_id, client, url, headers, other_headers, other_action):
+async def _race(engine, period_id, client, url, headers, other_headers, other_action, first_action="post", other_body=None):
     # Hold the period until both requests are waiting. The old code had already
     # checked 'audited' in both sessions at this point, so both would then post.
     waiting = text("""
@@ -28,8 +28,8 @@ async def _race(engine, period_id, client, url, headers, other_headers, other_ac
     async with asyncio.timeout(10), asyncio.TaskGroup() as requests:
         async with engine.begin() as gate:
             await gate.execute(select(Period.id).where(Period.id == period_id).with_for_update())
-            first = requests.create_task(client.post(f"{url}/post", headers=headers))
-            second = requests.create_task(client.post(f"{url}/{other_action}", headers=other_headers))
+            first = requests.create_task(client.post(f"{url}/{first_action}", headers=headers))
+            second = requests.create_task(client.post(f"{url}/{other_action}", headers=other_headers, json=other_body))
             while await gate.scalar(waiting) < 2:
                 await asyncio.sleep(0.01)
 
@@ -54,6 +54,8 @@ async def test_two_posters_count_one_receipt_in_all_reports(
     })
     assert created.status_code == 201, created.text
     url = f"/api/v1/vouchers/{created.json()['id']}"
+    submitted = await client.post(f"{url}/submit", headers=auth_headers)
+    assert submitted.status_code == 200, submitted.text
     audited = await client.post(f"{url}/audit", headers=auth_headers_user2)
     assert audited.status_code == 200, audited.text
 
@@ -93,3 +95,22 @@ async def test_post_and_unaudit_cannot_both_succeed(
         assert audited_voucher.status == "draft"
         assert audited_voucher.posted_at is None and audited_voucher.auditor_id is None
         assert not balances
+
+
+async def test_audit_and_reject_cannot_both_succeed(
+    engine, client, async_session, auth_headers, auth_headers_user2, draft_voucher,
+):
+    url = f"/api/v1/vouchers/{draft_voucher.id}"
+    await async_session.commit()
+    assert (await client.post(f"{url}/submit", headers=auth_headers)).status_code == 200
+    audited, _ = await _race(
+        engine, draft_voucher.period_id, client, url, auth_headers_user2, auth_headers_user2,
+        "reject", first_action="audit", other_body={"reason": "补齐票据"},
+    )
+    saved = (await client.get(url, headers=auth_headers)).json()
+    if audited.status_code == 200:
+        assert saved["status"] == "audited" and saved["auditor_id"]
+        assert saved["rejections"] == []
+    else:
+        assert saved["status"] == "rejected" and saved["auditor_id"] is None
+        assert [r["reason"] for r in saved["rejections"]] == ["补齐票据"]
