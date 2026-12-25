@@ -3,21 +3,19 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { Plus, Pencil, TrendingDown, Ban } from 'lucide-react'
 
-interface FixedAsset {
-  id: string
-  code: string
-  name: string
-  category: string
-  purchase_date: string
-  purchase_amount: number
-  salvage_value: number
-  useful_life_months: number
-  depreciation_method: string
-  monthly_depreciation: number
-  accumulated_depreciation: number
-  net_value: number
-  status: string
-  dept_id: string | null
+import type { FixedAsset } from '@/types/asset'
+import { useAssetPeriod } from './useAssetPeriod'
+
+const DEPRECIATION_LABELS = {
+  available: '计提折旧', recorded: '已计提', legacy_review: '核对并计提',
+  later_recorded: '后期已计提', before_purchase: '尚未购置', inactive: '非在用',
+  fully_depreciated: '已提足', closed: '已结账',
+}
+
+interface ChargeRequest {
+  period_id: string
+  confirmed_legacy_accumulated?: string
+  confirmed_legacy_months?: number
 }
 
 interface PaginatedAssets {
@@ -34,12 +32,13 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
   cleared: { label: '已清理', color: 'bg-red-100 text-red-700' },
 }
 
-function fmt(n: number): string {
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+function fmt(n: string): string {
+  return Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 export default function AssetList() {
   const queryClient = useQueryClient()
+  const { periods, period, selectPeriod, isError: periodError } = useAssetPeriod()
   const [page, setPage] = useState(1)
   const [status, setStatus] = useState('')
   const [category, setCategory] = useState('')
@@ -59,9 +58,10 @@ export default function AssetList() {
   const [formError, setFormError] = useState('')
 
   const { data, isLoading, isError } = useQuery<PaginatedAssets>({
-    queryKey: ['fixed-assets', page, status, category],
+    queryKey: ['fixed-assets', page, status, category, period?.id],
     queryFn: async () => {
       const params: Record<string, string | number> = { page, page_size: 20 }
+      if (period) params.period_id = period.id
       if (status) params.status = status
       if (category) params.category = category
       const { data } = await api.get<PaginatedAssets>('/fixed-assets', { params })
@@ -82,10 +82,43 @@ export default function AssetList() {
   })
 
   const depreciateMut = useMutation({
-    mutationFn: ({ id, periodId }: { id: string; periodId: string }) =>
-      api.post(`/fixed-assets/${id}/depreciate`, { period_id: periodId }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['fixed-assets'] }),
+    mutationFn: ({ id, body }: { id: string; body: ChargeRequest }) =>
+      api.post('/fixed-assets/' + id + '/depreciate', body),
+    onSettled: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['fixed-assets'] }),
+      queryClient.invalidateQueries({ queryKey: ['asset-reports'] }),
+      queryClient.invalidateQueries({ queryKey: ['periods'] }),
+    ]),
   })
+  const chargeError = (depreciateMut.error as {
+    response?: { data?: { error?: { message?: string } } }
+  } | null)?.response?.data?.error?.message
+
+  function requestCharge(asset: FixedAsset) {
+    if (period?.status !== 'open' || depreciateMut.isPending) return
+    const body: ChargeRequest = { period_id: period.id }
+    const label = period.year + '年' + period.month + '月'
+    if (asset.depreciation_status === 'legacy_review') {
+      const reviewed = window.confirm(
+        '旧卡片“' + asset.name + '”缺少分期记录，原累计折旧为 ' + fmt(asset.accumulated_depreciation)
+        + ' 元。请对照历史账簿，确认该金额准确，' + label + '及以后尚未计提。确认后将计提本期折旧，不能倒序补计。'
+      )
+      if (!reviewed) return
+      body.confirmed_legacy_accumulated = asset.accumulated_depreciation
+      if (asset.depreciation_method === 'sum_of_years') {
+        const input = window.prompt('请输入核实后的历史计提月数')
+        if (input === null) return
+        const months = Number(input)
+        if (!Number.isInteger(months) || months < 1 || months >= asset.useful_life_months) {
+          window.alert('历史计提月数应为正整数，且小于使用月数')
+          return
+        }
+        body.confirmed_legacy_months = months
+      }
+    } else if (asset.depreciation_status !== 'available'
+      || !window.confirm('为“' + asset.name + '”计提 ' + label + '折旧？')) return
+    depreciateMut.mutate({ id: asset.id, body })
+  }
 
   const disposeMut = useMutation({
     mutationFn: ({ id, periodId }: { id: string; periodId: string }) =>
@@ -129,7 +162,20 @@ export default function AssetList() {
       </div>
 
       {/* Filters */}
-      <div className="flex gap-3 mb-4">
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <label className="flex items-center gap-2 text-sm">
+          折旧期间
+          <select value={period?.id ?? ''} disabled={depreciateMut.isPending}
+            onChange={e => { selectPeriod(e.target.value); depreciateMut.reset() }}
+            className="rounded-md border px-3 py-1.5">
+            {periods.length === 0 && <option value="">暂无期间</option>}
+            {periods.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.year}年{p.month}月{p.status === 'closed' ? '（已结账）' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
         <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1) }} className="rounded-md border px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent">
           <option value="">全部状态</option>
           <option value="in_use">使用中</option>
@@ -139,6 +185,10 @@ export default function AssetList() {
         <input type="text" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1) }} className="rounded-md border px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="筛选类别..." />
       </div>
 
+      {periodError && <p role="alert" className="mb-4 text-sm text-red-600">加载会计期间失败，暂时不能计提折旧。</p>}
+      {depreciateMut.isError && (
+        <p role="alert" className="mb-4 text-sm text-red-600">{chargeError || '计提折旧失败，请刷新后重试。'}</p>
+      )}
       {/* Form Modal */}
       {showForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
@@ -242,8 +292,14 @@ export default function AssetList() {
                     <div className="flex items-center justify-end gap-1">
                       {a.status === 'in_use' && (
                         <>
-                          <button onClick={() => { const pid = prompt('请输入期间ID:'); if (pid) depreciateMut.mutate({ id: a.id, periodId: pid }) }} className="p-1.5 rounded hover:bg-blue-50" title="折旧">
-                            <TrendingDown size={14} className="text-blue-500" />
+                          <button
+                            onClick={() => requestCharge(a)}
+                            disabled={periodError || period?.status !== 'open' || depreciateMut.isPending
+                              || !['available', 'legacy_review'].includes(a.depreciation_status ?? '')}
+                            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 disabled:text-muted-foreground disabled:hover:bg-transparent"
+                          >
+                            <TrendingDown size={14} />
+                            {a.depreciation_status ? DEPRECIATION_LABELS[a.depreciation_status] : '计提折旧'}
                           </button>
                           <button onClick={() => { const pid = prompt('请输入期间ID:'); if (pid && confirm(`确定清理"${a.name}"吗？`)) disposeMut.mutate({ id: a.id, periodId: pid }) }} className="p-1.5 rounded hover:bg-red-50" title="清理">
                             <Ban size={14} className="text-red-500" />

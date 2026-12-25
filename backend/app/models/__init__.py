@@ -14,7 +14,7 @@ from app.models.period import Period, AccountBalance, CarryTemplate, CarryForwar
 from app.models.user import User, Role, RefreshToken
 from app.models.audit import AuditLog
 from app.models.cashier import CashJournal, BankJournal
-from app.models.asset import FixedAsset
+from app.models.asset import FixedAsset, FixedAssetDepreciation
 from app.models.system_param import SystemParam
 from app.models.original_document import OriginalDocument
 
@@ -51,6 +51,7 @@ __all__ = [
     "BankJournal",
     # Asset
     "FixedAsset",
+    "FixedAssetDepreciation",
     # SystemParam
     "SystemParam",
     # OriginalDocument

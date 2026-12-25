@@ -10,6 +10,8 @@ export interface FixedAsset {
   salvage_value: string
   useful_life_months: number
   depreciation_method: DepreciationMethodValue
+  depreciation_status?: 'available' | 'recorded' | 'legacy_review' | 'later_recorded'
+    | 'closed' | 'before_purchase' | 'inactive' | 'fully_depreciated' | null
   monthly_depreciation: string
   accumulated_depreciation: string
   net_value: string
