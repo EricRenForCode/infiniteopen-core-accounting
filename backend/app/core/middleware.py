@@ -1,19 +1,10 @@
-"""Middleware stack (§4).
-
-- CorrelationIDMiddleware: Injects X-Correlation-ID header (generates UUID if missing).
-- AuditContextMiddleware: Sets/clears audit context for SQLAlchemy events.
-
-Request flow:
-  Request → CORS → CorrelationID → AuditContext → Router → Service → DB
-"""
+"""Request correlation IDs for HTTP tracing."""
 
 import uuid
 from typing import Callable
 
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
-
-from app.core.audit import clear_audit_context, set_audit_context
 
 
 class CorrelationIDMiddleware(BaseHTTPMiddleware):
@@ -39,24 +30,3 @@ class CorrelationIDMiddleware(BaseHTTPMiddleware):
         # Echo back in response header
         response.headers["X-Correlation-ID"] = correlation_id
         return response
-
-
-class AuditContextMiddleware(BaseHTTPMiddleware):
-    """Middleware that sets the audit context (user ID, request) before each request.
-
-    The audit module uses thread-local storage to provide user/request context
-    to the SQLAlchemy event listeners. This middleware bridges the gap between
-    FastAPI's async request context and the synchronous after_flush event.
-    """
-
-    async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        # Try to extract user from request state (set by auth middleware)
-        user = getattr(request.state, "user", None)
-        user_id = getattr(user, "id", None) if user else None
-        set_audit_context(user_id=user_id, request=request)
-
-        try:
-            response = await call_next(request)
-            return response
-        finally:
-            clear_audit_context()

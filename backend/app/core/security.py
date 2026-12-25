@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.core.audit import bind_audit_actor
 from app.core.database import get_db
 from app.models.user import RefreshToken, Role, User
 
@@ -151,6 +152,7 @@ auth_scheme = OAuth2PasswordBearerCookie()
 
 
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
@@ -185,6 +187,7 @@ async def get_current_user(
             detail="User not found or disabled",
         )
 
+    bind_audit_actor(db, user.id, request)
     return user
 
 
