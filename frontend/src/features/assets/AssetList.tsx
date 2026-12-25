@@ -11,10 +11,12 @@ const DEPRECIATION_LABELS = {
   available: '计提折旧', recorded: '已计提', legacy_review: '核对并计提',
   later_recorded: '后期已计提', before_purchase: '尚未购置', inactive: '非在用',
   fully_depreciated: '已提足', closed: '已结账',
+  earlier_missing: '前期缺提', expired_review: '期限已满，请核对', catch_up_review: '核对并补提',
 }
 
 interface ChargeRequest {
   period_id: string
+  confirm_catch_up?: boolean
   confirmed_legacy_accumulated?: string
   confirmed_legacy_months?: number
 }
@@ -117,23 +119,27 @@ export default function AssetList() {
     if (period?.status !== 'open' || depreciateMut.isPending) return
     const body: ChargeRequest = { period_id: period.id }
     const label = period.year + '年' + period.month + '月'
-    if (asset.depreciation_status === 'legacy_review') {
+    if (asset.depreciation_status === 'catch_up_review') {
+      if (!window.confirm(
+        '“' + asset.name + '”在后续月份已有折旧记录。请核对 ' + label
+        + '确实漏提。补提将更新后续开放月份的累计折旧和净值，保留已记录的各期折旧额。是否继续？'
+      )) return
+      body.confirm_catch_up = true
+    } else if (asset.depreciation_status === 'legacy_review') {
       const reviewed = window.confirm(
         '旧卡片“' + asset.name + '”缺少分期记录，原累计折旧为 ' + fmt(asset.accumulated_depreciation)
         + ' 元。请对照历史账簿，确认该金额准确，' + label + '及以后尚未计提。确认后将计提本期折旧，不能倒序补计。'
       )
       if (!reviewed) return
       body.confirmed_legacy_accumulated = asset.accumulated_depreciation
-      if (asset.depreciation_method === 'sum_of_years') {
-        const input = window.prompt('请输入核实后的历史计提月数')
-        if (input === null) return
-        const months = Number(input)
-        if (!Number.isInteger(months) || months < 1 || months >= asset.useful_life_months) {
-          window.alert('历史计提月数应为正整数，且小于使用月数')
-          return
-        }
-        body.confirmed_legacy_months = months
+      const input = window.prompt('请输入核实后的历史计提月数')
+      if (input === null) return
+      const months = Number(input)
+      if (!Number.isInteger(months) || months < 1 || months >= asset.useful_life_months) {
+        window.alert('历史计提月数应为正整数，且小于使用月数')
+        return
       }
+      body.confirmed_legacy_months = months
     } else if (asset.depreciation_status !== 'available'
       || !window.confirm('为“' + asset.name + '”计提 ' + label + '折旧？')) return
     depreciateMut.mutate({ id: asset.id, body })
@@ -368,15 +374,17 @@ export default function AssetList() {
                           <button
                             onClick={() => requestCharge(a)}
                             disabled={periodError || period?.status !== 'open' || depreciateMut.isPending
-                              || !['available', 'legacy_review'].includes(a.depreciation_status ?? '')}
+                              || !['available', 'legacy_review', 'catch_up_review'].includes(a.depreciation_status ?? '')}
                             className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 disabled:text-muted-foreground disabled:hover:bg-transparent"
                           >
                             <TrendingDown size={14} />
-                            {a.depreciation_status ? DEPRECIATION_LABELS[a.depreciation_status] : '计提折旧'}
+                            {a.missing_depreciation_month
+                              ? '请先补提' + a.missing_depreciation_month
+                              : a.depreciation_status ? DEPRECIATION_LABELS[a.depreciation_status] : '计提折旧'}
                           </button>
                           <button onClick={() => beginDisposal(a)} aria-label={'处置' + a.name}
                             disabled={periodError || period?.status !== 'open' || disposeMut.isPending
-                              || ['before_purchase', 'inactive', 'later_recorded'].includes(a.depreciation_status ?? '')}
+                              || ['before_purchase', 'inactive', 'later_recorded', 'earlier_missing', 'catch_up_review'].includes(a.depreciation_status ?? '')}
                             className="rounded p-1.5 hover:bg-red-50 disabled:opacity-40" title="处置">
                             <Ban size={14} className="text-red-500" />
                           </button>

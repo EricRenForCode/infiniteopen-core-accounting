@@ -10,14 +10,12 @@ GET    /fixed-assets/reports            — asset reports
 """
 
 import uuid as _uuid
-import math
 from calendar import monthrange
 from datetime import date
-from decimal import Decimal as D, ROUND_HALF_UP
-from typing import NamedTuple
+from decimal import Decimal as D
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case, select, func
+from sqlalchemy import exists, select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -36,114 +34,63 @@ from app.schemas.cashier import (
     FixedAssetUpdate,
 )
 from app.schemas.common import PaginatedResponse
+from app.services.asset_depreciation import (
+    ChargeHistory, charge_histories, charge_summary, month_index, month_label,
+    monthly_charge as _calc_monthly_depreciation, status_at,
+)
 from app.services.voucher_numbering import lock_period_for_write
 
 router = APIRouter()
-
-
-def _calc_monthly_depreciation(
-    purchase_amount: D,
-    salvage_value: D,
-    useful_life_months: int,
-    method: str,
-    accumulated: D = D("0"),
-    month_number: int = 1,
-) -> D:
-    """Calculate monthly depreciation amount based on method."""
-    if method == "straight":
-        # (原值 - 残值) / 使用月数
-        return (purchase_amount - salvage_value) / useful_life_months
-
-    elif method == "double_declining":
-        # 双倍余额递减法: 2 / 使用月数 * (原值 - 累计折旧)
-        rate = D("2") / useful_life_months
-        return (purchase_amount - accumulated) * rate
-
-    elif method == "sum_of_years":
-        # 年数总和法 — convert months to years for the formula
-        total_years = int(math.ceil(useful_life_months / 12))
-        year_sum = total_years * (total_years + 1) // 2
-        current_year = (month_number - 1) // 12 + 1
-        remaining_years = total_years - current_year + 1
-        yearly_depr = (purchase_amount - salvage_value) * D(str(remaining_years)) / D(str(year_sum))
-        return yearly_depr / 12
-
-    return D("0")
-
-
-class _History(NamedTuple):
-    charges: int
-    latest_month: int
-    charged_this_period: bool
-    legacy_months: int | None
-
-
-async def _depreciation_history(
-    db: AsyncSession, period: Period, asset_ids: list[_uuid.UUID] | None = None,
-) -> dict[_uuid.UUID, _History]:
-    charge = FixedAssetDepreciation
-    query = (
-        select(
-            charge.asset_id,
-            func.count(charge.id),
-            func.max(Period.year * 12 + Period.month),
-            func.count(charge.id).filter(charge.period_id == period.id),
-            func.max(charge.confirmed_legacy_months),
-        )
-        .join(Period, Period.id == charge.period_id)
-        .group_by(charge.asset_id)
-    )
-    if asset_ids is not None:
-        query = query.where(charge.asset_id.in_(asset_ids))
-    return {
-        aid: _History(count, latest, bool(charged), months)
-        for aid, count, latest, charged, months in await db.execute(query)
-    }
-
-
-def _depreciation_status(asset: FixedAsset, period: Period, history: _History | None) -> str:
-    if history and history.charged_this_period:
-        return "recorded"
-    if period.status != "open":
-        return "closed"
-    if history and history.latest_month > period.year * 12 + period.month:
-        return "later_recorded"
-    if (asset.purchase_date.year, asset.purchase_date.month) > (period.year, period.month):
-        return "before_purchase"
-    if asset.status != "in_use":
-        return "inactive"
-    if asset.net_value <= asset.salvage_value:
-        return "fully_depreciated"
-    if history is None and asset.accumulated_depreciation > 0:
-        return "legacy_review"
-    return "available"
 
 
 def _month_end(period: Period) -> date:
     return date(period.year, period.month, monthrange(period.year, period.month)[1])
 
 
-def _status_at(end: date):
-    # An undated legacy disposal stays visible as such. Never invent a date.
-    return case(
-        (FixedAssetDisposal.disposal_date > end, "in_use"),
-        else_=FixedAsset.status,
+async def _calendar_start(db: AsyncSession) -> int:
+    return await db.scalar(select(func.min(Period.year * 12 + Period.month)))
+
+
+def _needs_legacy_months(asset: FixedAsset) -> bool:
+    # Older clients could confirm a straight-line opening by balance alone.
+    # This remains exact only for a whole number of unrounded monthly charges.
+    basis = asset.purchase_amount - asset.salvage_value
+    if asset.depreciation_method != "straight" or basis <= 0:
+        return True
+    return bool(
+        basis * 100 % asset.useful_life_months
+        or asset.accumulated_depreciation % (basis / asset.useful_life_months)
     )
 
 
-def _charge_summary(period: Period):
-    charge = FixedAssetDepreciation
-    later = Period.year * 12 + Period.month > period.year * 12 + period.month
-    return (
-        select(
-            charge.asset_id,
-            func.sum(charge.amount).filter(later).label("future"),
-            func.max(charge.confirmed_legacy_accumulated).filter(later).label("legacy"),
-        )
-        .join(Period, Period.id == charge.period_id)
-        .group_by(charge.asset_id)
-        .subquery()
-    )
+def _depreciation_status(
+    asset: FixedAsset, period: Period, history: ChargeHistory, calendar_start: int,
+    *, disposed_later: bool = False,
+) -> str:
+    target = month_index(period)
+    if target in history.months:
+        return "recorded"
+    if period.status != "open":
+        return "closed"
+    if history.legacy_start and target < history.legacy_start:
+        return "later_recorded"
+    if month_index(asset.purchase_date) > target:
+        return "before_purchase"
+    if asset.status != "in_use" and not disposed_later:
+        return "inactive"
+    if asset.net_value <= asset.salvage_value:
+        return "fully_depreciated"
+    if not history.months and asset.accumulated_depreciation > 0:
+        return "legacy_review"
+    if history.elapsed >= asset.useful_life_months:
+        return "expired_review"
+    if history.next_due(asset.purchase_date, calendar_start) < target:
+        return "earlier_missing"
+    if history.latest_month > target:
+        return "catch_up_review"
+    if history.legacy_start and history.legacy_months is None and _needs_legacy_months(asset):
+        return "legacy_review"
+    return "available"
 
 
 def _card_response(
@@ -196,7 +143,7 @@ async def list_assets(
     end = _month_end(period) if period else None
     q = select(FixedAsset, FixedAssetDisposal).outerjoin(FixedAssetDisposal)
     if status:
-        q = q.where((_status_at(end) if end else FixedAsset.status) == status)
+        q = q.where((status_at(end) if end else FixedAsset.status) == status)
     if dept_id:
         q = q.where(FixedAsset.dept_id == dept_id)
     if category:
@@ -204,18 +151,24 @@ async def list_assets(
 
     total = await db.scalar(select(func.count()).select_from(q.subquery())) or 0
     if period:
-        charges = _charge_summary(period)
+        charges = charge_summary(period)
         q = q.outerjoin(charges, charges.c.asset_id == FixedAsset.id).add_columns(charges.c.future)
     rows = (await db.execute(
         q.order_by(FixedAsset.code).offset((page - 1) * page_size).limit(page_size)
     )).all()
-    history = await _depreciation_history(db, period, [row[0].id for row in rows]) if period else {}
+    history = await charge_histories(db, period, [row[0].id for row in rows]) if period else {}
+    calendar_start = await _calendar_start(db) if period else None
     cards = []
     for row in rows:
         item, event = row[:2]
         card = _card_response(item, event, end=end, future=row[2] if period else None)
         if period:
-            card.depreciation_status = _depreciation_status(item, period, history.get(item.id))
+            tracked = history.get(item.id, ChargeHistory())
+            card.depreciation_status = _depreciation_status(
+                item, period, tracked, calendar_start, disposed_later=bool(event and event.disposal_date > end),
+            )
+            if card.depreciation_status == "earlier_missing":
+                card.missing_depreciation_month = month_label(tracked.next_due(item.purchase_date, calendar_start))
         cards.append(card)
 
     return PaginatedResponse(
@@ -333,7 +286,7 @@ async def update_asset(
         asset.monthly_depreciation = _calc_monthly_depreciation(
             asset.purchase_amount, asset.salvage_value, asset.useful_life_months,
             asset.depreciation_method, asset.accumulated_depreciation,
-        ).quantize(D("0.01"), rounding=ROUND_HALF_UP)
+        )
 
     await db.flush()
     return _card_response(asset)
@@ -345,7 +298,7 @@ async def update_asset(
 async def _depreciate(
     db: AsyncSession, period_id: _uuid.UUID, user_id: _uuid.UUID,
     asset_id: _uuid.UUID | None = None, confirmed_balance: D | None = None,
-    confirmed_months: int | None = None,
+    confirmed_months: int | None = None, confirm_catch_up: bool = False,
 ) -> list[DepreciateResponse]:
     """Lock the period first, then cards in a stable order across concurrent batches."""
     period = await db.scalar(
@@ -357,9 +310,22 @@ async def _depreciate(
     if period.status != "open":
         raise HTTPException(409, "会计期间已结账，无法计提折旧")
 
+    # A backfill also changes later cumulative balances. Take calendar locks
+    # in the same order as close, then recheck charges under the asset lock.
+    later = Period.year * 12 + Period.month > month_index(period)
+    later_statuses = await db.scalars(
+        select(Period.status).where(later).order_by(Period.year, Period.month)
+        .with_for_update(read=True)
+    )
+    if "closed" in later_statuses:
+        raise HTTPException(409, "后续期间已结账，不能修改历史折旧")
     batch = asset_id is None
+    disposed_later = exists().where(
+        FixedAssetDisposal.asset_id == FixedAsset.id,
+        FixedAssetDisposal.disposal_date > _month_end(period),
+    )
     cards = select(FixedAsset).where(
-        FixedAsset.status == "in_use" if batch else FixedAsset.id == asset_id
+        or_(FixedAsset.status == "in_use", disposed_later) if batch else FixedAsset.id == asset_id
     )
     assets = (await db.scalars(
         cards.order_by(FixedAsset.id).with_for_update().execution_options(populate_existing=True)
@@ -368,11 +334,30 @@ async def _depreciate(
         raise HTTPException(404, "资产不存在")
 
     # Read history only after waiting for any previous charge to commit.
-    histories = await _depreciation_history(db, period, None if asset_id is None else [asset_id])
+    histories = await charge_histories(db, period, None if batch else [asset_id])
+    calendar_start = await _calendar_start(db)
+    disposed_ids = [a.id for a in assets if a.status == "disposed"]
+    later_disposals = set(await db.scalars(
+        select(FixedAssetDisposal.asset_id).where(
+            FixedAssetDisposal.asset_id.in_(disposed_ids),
+            FixedAssetDisposal.disposal_date > _month_end(period),
+        )
+    )) if disposed_ids else set()
     responses: list[DepreciateResponse] = []
     for asset in assets:
-        history = histories.get(asset.id)
-        status = _depreciation_status(asset, period, history)
+        history = histories.get(asset.id, ChargeHistory())
+        status = _depreciation_status(
+            asset, period, history, calendar_start, disposed_later=asset.id in later_disposals,
+        )
+        if status == "earlier_missing":
+            due = month_label(history.next_due(asset.purchase_date, calendar_start))
+            raise HTTPException(409, f"资产 {asset.code} 缺少 {due} 折旧，请先按月补提。已结期间需先反结账")
+        if status == "expired_review":
+            raise HTTPException(409, f"资产 {asset.code} 已到使用期限仍有余额，请核对历史折旧")
+        if status == "catch_up_review" and not confirm_catch_up:
+            raise HTTPException(409, f"资产 {asset.code} 后续期间已有折旧，请单独核对并确认补提")
+        if confirm_catch_up and status != "catch_up_review":
+            raise HTTPException(409, "折旧记录已变更，请刷新后重新核对")
         if batch and status != "available":
             continue
         if status == "recorded":
@@ -389,38 +374,62 @@ async def _depreciate(
         if status == "legacy_review":
             if confirmed_balance != asset.accumulated_depreciation:
                 raise HTTPException(409, "旧卡片缺少分期记录，请先核对累计折旧并确认本期尚未计提")
-            if asset.depreciation_method == "sum_of_years" and confirmed_months is None:
-                raise HTTPException(409, "年数总和法需要核对历史已计提月数")
+            if _needs_legacy_months(asset) and confirmed_months is None:
+                raise HTTPException(409, "请核对旧卡片的历史已计提月数")
+            if confirmed_months is not None and confirmed_months <= len(history.months):
+                raise HTTPException(400, "已计提总月数须包含旧卡片期初和已记录月份")
             if confirmed_months is not None and confirmed_months >= asset.useful_life_months:
                 raise HTTPException(400, "已计提月数应小于使用月数")
+            if history.months and confirmed_months is not None:
+                # A pre-upgrade accelerated card could lack its opening term.
+                # Record the verified offset here, preserving prior rows.
+                confirmed_months -= len(history.months)
+                confirmed_balance = None
         elif confirmed_balance is not None or confirmed_months is not None:
             raise HTTPException(409, "卡片已有分期记录或无历史折旧，请刷新后重试")
 
-        # Do not infer past months by dividing a legacy balance by the latest charge.
-        months = history.charges + (history.legacy_months or 0) if history else (confirmed_months or 0)
-        monthly = _calc_monthly_depreciation(
+        # Preserve later recorded amounts on an explicitly confirmed backfill.
+        # Their running balances change only in the locked, open periods.
+        elapsed = history.elapsed + (confirmed_months or 0)
+        prior = sum(m < month_index(period) for m in history.months)
+        sequence = prior + (history.legacy_months or confirmed_months or 0) + 1
+        before = asset.accumulated_depreciation - history.future
+        remaining = asset.purchase_amount - asset.accumulated_depreciation - asset.salvage_value
+        amount = _calc_monthly_depreciation(
             asset.purchase_amount, asset.salvage_value, asset.useful_life_months,
-            asset.depreciation_method, asset.accumulated_depreciation, months + 1,
+            asset.depreciation_method, before, sequence,
         )
-        remaining = asset.net_value - asset.salvage_value
-        amount = min(monthly.quantize(D("0.01"), rounding=ROUND_HALF_UP), remaining)
+        if elapsed + 1 == asset.useful_life_months:
+            amount = remaining
+        amount = min(amount, remaining)
         if amount <= 0:
-            if batch:
-                continue
-            raise HTTPException(400, "本期无可计提折旧金额")
+            raise HTTPException(409, "折旧余额与历史不一致，请核对资产卡片")
 
         asset.accumulated_depreciation += amount
         asset.net_value = asset.purchase_amount - asset.accumulated_depreciation
-        asset.monthly_depreciation = amount
+        if confirm_catch_up:
+            subsequent = await db.scalars(
+                select(FixedAssetDepreciation)
+                .join(Period, Period.id == FixedAssetDepreciation.period_id)
+                .where(FixedAssetDepreciation.asset_id == asset.id, later)
+                .order_by(Period.year, Period.month)
+            )
+            for entry in subsequent:
+                entry.accumulated_depreciation += amount
+                entry.net_value -= amount
+        else:
+            asset.monthly_depreciation = amount
+        accumulated = before + amount
+        net = asset.purchase_amount - accumulated
         db.add(FixedAssetDepreciation(
             asset_id=asset.id, period_id=period.id, amount=amount,
-            accumulated_depreciation=asset.accumulated_depreciation, net_value=asset.net_value,
+            accumulated_depreciation=accumulated, net_value=net,
             recorded_by=user_id, confirmed_legacy_accumulated=confirmed_balance,
             confirmed_legacy_months=confirmed_months,
         ))
         responses.append(DepreciateResponse(
             asset_id=asset.id, asset_name=asset.name, monthly_depreciation=amount,
-            accumulated_depreciation=asset.accumulated_depreciation, net_value=asset.net_value,
+            accumulated_depreciation=accumulated, net_value=net,
         ))
 
     # The card and its charge commit together via get_db.
@@ -439,7 +448,7 @@ async def depreciate_asset(
     """Depreciate a single asset for one open period."""
     results = await _depreciate(
         db, body.period_id, current_user.id, asset_id,
-        body.confirmed_legacy_accumulated, body.confirmed_legacy_months,
+        body.confirmed_legacy_accumulated, body.confirmed_legacy_months, body.confirm_catch_up,
     )
     return results[0]
 
@@ -484,7 +493,7 @@ async def dispose_asset(
         raise HTTPException(409, "该资产已处置或已清理")
     if body.disposal_date < asset.purchase_date:
         raise HTTPException(400, "处置日期早于购置日期")
-    history = (await _depreciation_history(db, period, [asset.id])).get(asset.id)
+    history = (await charge_histories(db, period, [asset.id])).get(asset.id)
     if history and history.latest_month > period.year * 12 + period.month:
         raise HTTPException(409, "后续期间已有折旧，不能倒序处置")
 
@@ -521,12 +530,12 @@ async def asset_reports(
 
     # The card holds today's balance. Remove only documented later charges;
     # a legacy opening balance cannot be allocated to individual past months.
-    history = _charge_summary(period)
+    history = charge_summary(period)
     end = _month_end(period)
     assets = (await db.execute(
         select(
             FixedAsset, history.c.asset_id, history.c.future, history.c.legacy,
-            _status_at(end), FixedAssetDisposal.disposal_date,
+            status_at(end), FixedAssetDisposal.disposal_date,
         )
         .outerjoin(history, FixedAsset.id == history.c.asset_id)
         .outerjoin(FixedAssetDisposal, FixedAsset.id == FixedAssetDisposal.asset_id)

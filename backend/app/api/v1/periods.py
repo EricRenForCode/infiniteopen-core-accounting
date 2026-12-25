@@ -986,14 +986,19 @@ async def check_period_before_close(
     })
 
     # Count only eligible cards missing a durable record for this month.
-    from app.models.asset import FixedAsset, FixedAssetDepreciation
+    from app.models.asset import FixedAsset, FixedAssetDepreciation, FixedAssetDisposal
+    from app.services.asset_depreciation import charge_summary, status_at
 
     month_end = date(period.year, period.month, monthrange(period.year, period.month)[1])
+    charges = charge_summary(period)
     missing = (await db.execute(
-        select(FixedAsset.code, FixedAsset.name).where(
-            FixedAsset.status == "in_use",
+        select(FixedAsset.code, FixedAsset.name)
+        .outerjoin(FixedAssetDisposal, FixedAsset.id == FixedAssetDisposal.asset_id)
+        .outerjoin(charges, FixedAsset.id == charges.c.asset_id)
+        .where(
+            status_at(month_end) == "in_use",
             FixedAsset.purchase_date <= month_end,
-            FixedAsset.net_value > FixedAsset.salvage_value,
+            FixedAsset.net_value + func.coalesce(charges.c.future, 0) > FixedAsset.salvage_value,
             ~exists().where(
                 FixedAssetDepreciation.period_id == period.id,
                 FixedAssetDepreciation.asset_id == FixedAsset.id,
@@ -1001,7 +1006,7 @@ async def check_period_before_close(
         ).order_by(FixedAsset.code)
     )).all()
     if missing:
-        s3, d3 = "warn", f"{len(missing)} 项在用固定资产缺少本期折旧记录，请核对"
+        s3, d3 = "warn", f"{len(missing)} 项在用固定资产缺少本期折旧记录，后续计提前须补提，已结月份须先反结账"
     else:
         s3, d3 = "pass", "无待核对的本期折旧记录"
     checks.append({

@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictBool, model_validator
 from uuid import UUID
 
 
@@ -185,6 +185,7 @@ class FixedAssetResponse(BaseModel):
     dept_id: Optional[UUID] = None
     created_at: datetime
     depreciation_status: Optional[str] = None
+    missing_depreciation_month: Optional[str] = None
     disposal_date: Optional[date] = None
     disposal_amount: Optional[Decimal] = None
     disposal_period_id: Optional[UUID] = None
@@ -195,6 +196,7 @@ class FixedAssetResponse(BaseModel):
 class DepreciateRequest(BaseModel):
     """POST /fixed-assets/{id}/depreciate request."""
     period_id: UUID
+    confirm_catch_up: StrictBool = False
     confirmed_legacy_accumulated: Optional[Decimal] = Field(
         None, gt=0, max_digits=18, decimal_places=2,
         description="旧卡片首次计提前核对的原累计折旧金额，确认本期尚未计提",
