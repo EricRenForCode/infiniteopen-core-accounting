@@ -435,7 +435,6 @@ async def test_post_voucher_not_audited(
 # ── Reverse ───────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(reason="Multi-flush + refresh interaction with SQLite", strict=False)
 async def test_reverse_voucher_success(
     client: AsyncClient,
     auth_headers: dict,
@@ -446,12 +445,14 @@ async def test_reverse_voucher_success(
         f"/api/v1/vouchers/{posted_voucher.id}/reverse",
         headers=auth_headers,
     )
-    assert resp.status_code in (200, 201)
+    assert resp.status_code == 201, resp.text
     data = resp.json()
-    # Reversal response may have different shape depending on transaction state
-    if resp.status_code == 201:
-        assert data.get("reversal_type") == "full"
-        assert data.get("reversed_voucher_id") == str(posted_voucher.id)
+    assert data["reversal_type"] == "full"
+    assert data["reversed_voucher_id"] == str(posted_voucher.id)
+    assert data["status"] == "draft"
+    for original, reversal in zip(posted_voucher.entries, data["entries"], strict=True):
+        assert Decimal(reversal["debit_amount"]) == original.credit_amount
+        assert Decimal(reversal["credit_amount"]) == original.debit_amount
 
 
 @pytest.mark.asyncio

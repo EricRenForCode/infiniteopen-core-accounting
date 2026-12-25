@@ -265,8 +265,7 @@ async def aux_ledger(
         .where(
             getattr(EntryAuxiliary, fk_column) == aux_id,
             Voucher.period_id == period_id,
-            Voucher.status == "posted",
-            Voucher.deleted_at.is_(None),
+            Voucher.in_ledger(),
         )
         .order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
     )
@@ -348,8 +347,7 @@ async def aux_aging(
         .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
         .where(
             getattr(EntryAuxiliary, fk_column) == aux_id,
-            Voucher.status == "posted",
-            Voucher.deleted_at.is_(None),
+            Voucher.in_ledger(),
         )
         .order_by(Voucher.date)
     )
