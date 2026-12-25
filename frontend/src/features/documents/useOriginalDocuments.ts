@@ -223,6 +223,7 @@ export function useCreateVoucherDraft() {
 }
 
 export function useLinkVoucher() {
+  const client = useQueryClient()
   const invalidate = useInvalidateDocuments()
   return useMutation({
     mutationFn: async ({ id, voucherId }: { id: string; voucherId: string }) => {
@@ -231,7 +232,11 @@ export function useLinkVoucher() {
       })
       return data
     },
-    onSuccess: (_data, { id }) => invalidate(id),
+    onSuccess: (_data, { id, voucherId }) => {
+      invalidate(id)
+      void client.invalidateQueries({ queryKey: ['voucher', voucherId] })
+      void client.invalidateQueries({ queryKey: ['vouchers'] })
+    },
   })
 }
 
@@ -250,6 +255,7 @@ export function useDeleteDocument() {
 export function voucherDocumentOptions(voucherId: string) {
   return queryOptions<PaginatedDocuments>({
     queryKey: ['original-documents', 'voucher', voucherId],
+    staleTime: 0,
     queryFn: async ({ signal }) => {
       // Never treat a partial first page as the entire review packet.
       const load = async (page: number) => {

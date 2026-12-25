@@ -15,10 +15,10 @@ export function BalanceBar({ totalDebit, totalCredit, documentTotal, className }
   return (
     <div className={cn('text-sm', className)}>
       <div className="flex flex-wrap items-center justify-between gap-3 py-3 px-4 bg-gray-50 rounded-md border">
-        <span>借方合计　<strong className="font-mono">{yuan(totalDebit)}</strong></span>
-        <span>贷方合计　<strong className="font-mono">{yuan(totalCredit)}</strong></span>
+        <span>借方合计 <strong className="font-mono">{yuan(totalDebit)}</strong></span>
+        <span>贷方合计 <strong className="font-mono">{yuan(totalCredit)}</strong></span>
         <span className={empty ? 'text-muted-foreground' : diff ? 'text-red-700' : 'text-green-700'}>
-          {empty ? '待录入金额' : diff ? '借贷不平' : '借贷平衡'}　差额{' '}
+          {empty ? '待录入金额' : diff ? '借贷不平' : '借贷平衡'} · 差额{' '}
           <strong className="font-mono">{yuan(diff < 0n ? -diff : diff)}</strong>
         </span>
       </div>

@@ -39,6 +39,7 @@ export interface Voucher {
   attachments: number
   status: VoucherStatusType
   reversed_voucher_id?: string | null
+  linked_document_ids?: string[]
   rejections: VoucherRejection[]
   creator_id: string
   creator_name: string | null

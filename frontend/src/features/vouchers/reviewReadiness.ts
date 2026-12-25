@@ -45,3 +45,16 @@ export function reviewIssues(voucher: Voucher): string[] {
   if (validAmounts && difference !== 0n) issues.push('借贷金额不平衡')
   return issues
 }
+
+// A manually entered voucher can have electronic originals linked later.
+// Its paper attachment count is not an inventory of those links.
+export function expectsDocuments(voucher: Voucher) {
+  return voucher.source === 'document' || !!voucher.linked_document_ids?.length
+}
+
+export function hasReviewDocuments(voucher: Voucher, items?: { id: string }[]) {
+  if (!items) return false
+  if (expectsDocuments(voucher) && !items.length) return false
+  const ids = new Set(items.map(doc => doc.id))
+  return voucher.linked_document_ids?.every(id => ids.has(id)) ?? true
+}

@@ -129,6 +129,7 @@ def _voucher_to_response(v: Voucher) -> VoucherResponse:
         deleted_at=v.deleted_at,
         created_at=v.created_at,
         updated_at=v.updated_at,
+        linked_document_ids=[doc.id for doc in v.original_documents],
         rejections=v.rejections,
         entries=[_entry_to_response(e) for e in (v.entries or [])],
     )
@@ -139,6 +140,7 @@ def _voucher_load_options():
     entries = selectinload(Voucher.entries)
     auxiliaries = entries.selectinload(VoucherEntry.auxiliaries)
     return (
+        selectinload(Voucher.original_documents).load_only(OriginalDocument.id),
         selectinload(Voucher.rejections),
         selectinload(Voucher.creator).load_only(User.display_name),
         selectinload(Voucher.auditor).load_only(User.display_name),

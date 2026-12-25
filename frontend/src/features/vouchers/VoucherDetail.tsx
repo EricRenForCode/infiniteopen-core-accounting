@@ -1,6 +1,6 @@
 import { fen, yuan } from '@/lib/money'
 import { auxiliaryName } from './auxiliary'
-import { reviewIssues } from './reviewReadiness'
+import { hasReviewDocuments, reviewIssues } from './reviewReadiness'
 import { useState } from 'react'
 import { Link, useParams, useNavigate } from '@tanstack/react-router'
 import {
@@ -20,6 +20,11 @@ import { BalanceBar } from '@/components/BalanceBar'
 import { Skeleton } from '@/components/Skeleton'
 import { ArrowLeft, CheckCircle, XCircle, Undo2, ChevronDown, ChevronRight, Paperclip, FileText } from 'lucide-react'
 import type { VoucherEntry } from '@/features/vouchers/useVouchers'
+
+const sourceLabels: Record<string, string> = {
+  manual: '手工录入', document: '原始凭证', ai: 'AI 制单',
+  template: '模板生成', import: '导入', reversal: '冲销',
+}
 
 function formatDate(iso: string): string {
   return iso?.slice(0, 10) || '日期缺失'
@@ -208,7 +213,7 @@ export default function VoucherDetail() {
   const refreshing = isFetching || docs.isFetching
   if (docs.isError || (!docs.isLoading && !linkedDocuments?.items)) {
     issues.push('关联原始凭证加载失败')
-  } else if (!docs.isLoading && voucher.source === 'document' && !linkedDocuments?.items.length) {
+  } else if (!docs.isLoading && !hasReviewDocuments(voucher, linkedDocuments?.items)) {
     issues.push('缺少关联的原始凭证')
   }
   const canApprove = !refreshing && !docs.isLoading && !issues.length
@@ -300,7 +305,7 @@ export default function VoucherDetail() {
           </div>
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-0.5">来源</label>
-            <span className="text-sm font-medium capitalize">{voucher.source || '—'}</span>
+            <span className="text-sm font-medium">{sourceLabels[voucher.source] || voucher.source || '—'}</span>
           </div>
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-0.5">记账时间</label>

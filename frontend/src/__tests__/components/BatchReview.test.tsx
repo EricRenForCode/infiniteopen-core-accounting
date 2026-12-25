@@ -15,7 +15,7 @@ vi.mock('@tanstack/react-router', () => ({
 function row(id: string, status = 'submitted') {
   return {
     id, voucher_no: 'JZ-' + id, date: '2026-06-15', period_id: 'june', attachments: 0, status,
-    creator_id: 'u1', creator_name: '陈会计', source: 'manual',
+    linked_document_ids: [] as string[], creator_id: 'u1', creator_name: '陈会计', source: 'manual',
     entries: ['管理费用', '库存现金'].map((name, i) => ({
       id: String(i), row_number: i + 1, account: { id: name, name, code: i ? '1001' : '6602' },
       account_id: name, auxiliaries: [], summary: '办公费' + id,
@@ -118,4 +118,20 @@ it('cannot confirm a document voucher with missing electronic originals', async 
   fireEvent.click(screen.getByText('批量审核'))
   expect(await screen.findByText(/原单缺失或加载失败/)).toBeVisible()
   expect(screen.getByText('确认审核')).toBeDisabled()
+})
+
+it('checks later-linked originals on manual vouchers even with no paper attachments', async () => {
+  await show([{ ...row('001'), linked_document_ids: ['invoice'] }])
+  const file = { id: 'invoice', voucher_id: '001', file_name: '办公用品.pdf', total_amount: '1000.05' }
+  vi.mocked(api.get)
+    .mockResolvedValueOnce({ data: { total: 1, items: [{ ...file, id: 'wrong' }] } })
+    .mockResolvedValueOnce({ data: { total: 1, items: [file] } })
+  fireEvent.click(screen.getAllByRole('checkbox')[1])
+  fireEvent.click(screen.getByText('批量审核'))
+  const retry = await screen.findByText(/原单缺失或加载失败/)
+  expect(screen.getByText('确认审核')).toBeDisabled()
+  fireEvent.click(retry)
+  await waitFor(() => expect(screen.getByText('确认审核')).toBeEnabled())
+  expect(screen.getByText(/办公用品.pdf/)).toHaveTextContent('1,000.05')
+  expect(api.post).not.toHaveBeenCalled()
 })

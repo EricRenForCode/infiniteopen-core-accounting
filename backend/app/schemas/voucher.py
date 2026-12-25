@@ -146,6 +146,7 @@ class VoucherResponse(BaseModel):
     deleted_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
+    linked_document_ids: List[UUID] = Field(default_factory=list)
     rejections: List[RejectionResponse] = Field(default_factory=list)
     entries: List[VoucherEntryResponse] = Field(default_factory=list)
 
