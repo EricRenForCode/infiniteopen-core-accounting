@@ -18,7 +18,7 @@ async def test_date_range_carries_earlier_movements_on_both_sides(
         })
         assert result.status_code == 201, result.text
         url = f"/api/v1/vouchers/{result.json()['id']}"
-        for action, headers in (("audit", auth_headers_user2), ("post", auth_headers)):
+        for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
             response = await client.post(f"{url}/{action}", headers=headers)
             assert response.status_code == 200, response.text
 

@@ -194,17 +194,20 @@ async def test_create_voucher_nonexistent_account(
 @pytest.mark.asyncio
 async def test_audit_voucher_success(
     client: AsyncClient,
+    auth_headers: dict,
     auth_headers_user2: dict,
     draft_voucher: Voucher,
 ):
     """Audit a balanced draft voucher by a different user — should succeed."""
+    submitted = await client.post(f"/api/v1/vouchers/{draft_voucher.id}/submit", headers=auth_headers)
+    assert submitted.status_code == 200, submitted.text
     resp = await client.post(
         f"/api/v1/vouchers/{draft_voucher.id}/audit",
         headers=auth_headers_user2,
     )
     assert resp.status_code in (200, 201)
     data = resp.json()
-    assert data.get("status") in ("audited", "draft", None)
+    assert data["status"] == "audited"
     assert data.get("auditor_id") is not None or data.get("error")
 
 
@@ -215,6 +218,8 @@ async def test_audit_voucher_creator_cannot_audit_own(
     draft_voucher: Voucher,
 ):
     """Creator cannot audit their own voucher — should return 403."""
+    submitted = await client.post(f"/api/v1/vouchers/{draft_voucher.id}/submit", headers=auth_headers)
+    assert submitted.status_code == 200, submitted.text
     resp = await client.post(
         f"/api/v1/vouchers/{draft_voucher.id}/audit",
         headers=auth_headers,
@@ -234,13 +239,13 @@ async def test_audit_voucher_unbalanced(
     test_user,
 ):
     """Audit an unbalanced voucher should return 409."""
-    # Create unbalanced voucher
+    # Simulate a submitted voucher affected by legacy bad data
     voucher = Voucher(
         id=uuid.uuid4(),
         voucher_no=f"JZ-2026-06-999",
         date=date(2026, 6, 15),
         period_id=test_period.id,
-        status="draft",
+        status="submitted",
         creator_id=test_user.id,
         source="manual",
     )

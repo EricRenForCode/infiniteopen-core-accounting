@@ -105,6 +105,7 @@ async def test_transition_responses_keep_auxiliary_details(
     url = f"/api/v1/vouchers/{audited_voucher.id}"
     for action, headers, state in (
         ("unaudit", auth_headers, "draft"),
+        ("submit", auth_headers, "submitted"),
         ("audit", auth_headers_user2, "audited"),
         ("post", auth_headers, "posted"),
     ):

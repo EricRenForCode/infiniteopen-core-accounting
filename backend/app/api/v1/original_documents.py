@@ -524,7 +524,7 @@ async def create_voucher_draft(
         "voucher_no": voucher.voucher_no,
         "period_id": str(period.id),
         "voucher_date": voucher_date.isoformat(),
-        "message": "凭证草稿已生成，请前往凭证详情核对",
+        "message": "凭证草稿已生成，请核对后提交审核",
     }
 
 

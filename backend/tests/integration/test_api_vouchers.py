@@ -207,9 +207,10 @@ async def test_audit_voucher_full_flow(
     test_cash_account: Account,
     test_expense_account: Account,
 ):
-    """Full audit flow: create→audit (by user2)→post→verify."""
-    # 1. Create voucher as user1
+    """Full audit flow: create+submit→audit (by user2)→post→verify."""
+    # 1. Create and submit as user1
     create_resp = await client.post("/api/v1/vouchers", json={
+        "submit_for_review": True,
         "date": "2026-06-15",
         "period_id": str(test_period.id),
         "attachments": 0,
@@ -233,6 +234,7 @@ async def test_audit_voucher_full_flow(
         ],
     }, headers=auth_headers)
     assert create_resp.status_code == 201
+    assert create_resp.json()["status"] == "submitted"
     voucher_id = create_resp.json()["id"]
 
     # 2. Audit by user2 (different user)

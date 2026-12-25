@@ -70,7 +70,7 @@ async def test_mixed_import_rejects_wrong_month_and_incomplete_vouchers_before_p
     url = f"{URL}/{voucher.id}"
     await async_session.commit()
 
-    for action, headers in (("audit", auth_headers_user2), ("post", auth_headers)):
+    for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
         response = await client.post(f"{url}/{action}", headers=headers)
         assert response.status_code == 200, response.text
     balances = (await async_session.scalars(select(AccountBalance))).all()
@@ -178,6 +178,8 @@ async def test_import_requires_enabled_leaf_accounts_and_all_required_archives(
     assert voucher.voucher_no == "ok"
     url = f"{URL}/{voucher.id}"
     await async_session.commit()
+    submitted = await client.post(f"{url}/submit", headers=auth_headers)
+    assert submitted.status_code == 200, submitted.text
     audited = await client.post(f"{url}/audit", headers=auth_headers_user2)
     assert audited.status_code == 200, audited.text
     refs = audited.json()["entries"][0]["auxiliaries"]
@@ -197,6 +199,7 @@ async def test_historical_defects_block_both_transitions_without_side_effects(
 ):
     voucher = draft_voucher
     voucher.source = "import"
+    voucher.status = "submitted"
     if action == "post":
         voucher.status = "audited"
         voucher.auditor_id = test_user2.id

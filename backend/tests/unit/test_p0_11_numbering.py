@@ -153,7 +153,7 @@ async def test_create_reverse_document_and_two_templates_use_the_same_sequence(
     document = await _document(async_session, test_user, date(2026, 5, 20))
     manual = await _create(client, auth_headers, test_period, test_accounts)
     assert manual["voucher_no"] == stem + "999"
-    for action, headers in [("audit", auth_headers_user2), ("post", auth_headers)]:
+    for action, headers in [("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)]:
         response = await client.post(f"{VOUCHERS}/{manual['id']}/{action}", headers=headers)
         assert response.status_code == 200, response.text
     reverse = await client.post(f"{VOUCHERS}/{manual['id']}/reverse", headers=auth_headers)

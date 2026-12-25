@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import api from '@/lib/api'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import type { Period } from '@/types/period'
@@ -13,13 +13,7 @@ import { BatchReviewDialog, type Batch } from './BatchReviewDialog'
 import { useUserStore } from '@/stores/userStore'
 import { fen, yuan } from '@/lib/money'
 import { reviewIssues } from './reviewReadiness'
-
-const STATUS_MAP: Record<string, { label: string; color: 'default' | 'success' | 'warning' | 'info' }> = {
-  draft: { label: '草稿', color: 'default' },
-  audited: { label: '已审核', color: 'info' },
-  posted: { label: '已记账', color: 'success' },
-  reversed: { label: '已冲销', color: 'warning' },
-}
+import { VoucherStatusLabels } from '@/lib/constants'
 
 function formatDate(iso: string) {
   return iso?.slice(0, 10) || '日期缺失'
@@ -47,7 +41,10 @@ function VoucherResults({ period }: { period: Period }) {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [keyword, setKeyword] = useState('')
-  const [statusFilter, setStatusFilter] = useState('')
+  const search = useSearch({ strict: false }) as { status?: string }
+  const [statusFilter, setStatusFilter] = useState(() =>
+    search.status && Object.hasOwn(VoucherStatusLabels, search.status) ? search.status : '',
+  )
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [sort, setSort] = useState('date')
@@ -60,6 +57,7 @@ function VoucherResults({ period }: { period: Period }) {
   }
 
   const { data, isLoading, isError, isFetching, refetch } = useQuery({
+    staleTime: 0,
     queryKey: ['vouchers', periodId, page, pageSize, keyword, statusFilter, dateFrom, dateTo, sort, sortOrder],
     queryFn: async () => {
       const params: Record<string, string | number> = { page, page_size: pageSize, sort, order: sortOrder }
@@ -89,7 +87,7 @@ function VoucherResults({ period }: { period: Period }) {
 
   const hasFilters = allPeriods || keyword || statusFilter || dateFrom || dateTo
   function actionFor(row: VoucherItem) {
-    if (row.status === 'draft' && can('voucher:audit') && row.creator_id !== user?.id) return 'audit'
+    if (row.status === 'submitted' && user?.id && can('voucher:audit') && row.creator_id !== user?.id) return 'audit'
     if (row.status === 'audited' && can('voucher:post')) return 'post'
     return null
   }
@@ -169,10 +167,7 @@ function VoucherResults({ period }: { period: Period }) {
       key: 'status',
       header: '状态',
       width: '100px',
-      cell: (item) => {
-        const cfg = STATUS_MAP[item.status] || { label: item.status, color: 'default' as const }
-        return <StatusBadge status={item.status} label={cfg.label} />
-      },
+      cell: (item) => <StatusBadge status={item.status} label={VoucherStatusLabels[item.status] ?? item.status} />,
     },
     {
       key: 'attachments',
@@ -271,6 +266,8 @@ function VoucherResults({ period }: { period: Period }) {
           >
             <option value="">全部</option>
             <option value="draft">草稿</option>
+            <option value="submitted">待审核</option>
+            <option value="rejected">已退回</option>
             <option value="audited">已审核</option>
             <option value="posted">已记账</option>
             <option value="reversed">已冲销</option>

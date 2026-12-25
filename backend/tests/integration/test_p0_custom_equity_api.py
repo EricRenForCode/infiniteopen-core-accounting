@@ -47,7 +47,7 @@ async def test_custom_equity_survives_close_and_export(
     })
     assert created.status_code == 201, created.text
     voucher = f"/api/v1/vouchers/{created.json()['id']}"
-    for action, headers in (("audit", auth_headers_user2), ("post", auth_headers)):
+    for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
         result = await client.post(f"{voucher}/{action}", headers=headers)
         assert result.status_code == 200, result.text
 

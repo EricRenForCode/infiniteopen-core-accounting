@@ -2,6 +2,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
   FileText,
+  FileSearch,
+  FilePenLine,
   FileClock,
   BookCheck,
   Files,
@@ -17,6 +19,8 @@ import { useUserStore } from '@/stores/userStore'
 
 interface VoucherCounts {
   draft: number
+  submitted: number
+  rejected: number
   audited: number
   posted: number
   reversed: number
@@ -92,6 +96,8 @@ function relativeTime(iso: string | null): string {
 
 const STAT_CARDS = [
   { key: 'draft', label: '草稿凭证', icon: FileText, color: 'text-gray-500', bg: 'bg-gray-100' },
+  { key: 'submitted', label: '待审核', icon: FileSearch, color: 'text-amber-600', bg: 'bg-amber-100' },
+  { key: 'rejected', label: '已退回', icon: FilePenLine, color: 'text-rose-600', bg: 'bg-rose-100' },
   { key: 'audited', label: '待记账（已审核）', icon: FileClock, color: 'text-amber-600', bg: 'bg-amber-100' },
   { key: 'posted', label: '已记账', icon: BookCheck, color: 'text-green-600', bg: 'bg-green-100' },
   { key: 'total', label: '本期凭证合计', icon: Files, color: 'text-accent', bg: 'bg-accent/10' },
@@ -157,9 +163,14 @@ export default function DashboardPage() {
       </div>
 
       {/* Stat cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {STAT_CARDS.map(({ key, label, icon: Icon, color, bg }) => (
-          <div key={key} className="rounded-lg border bg-card p-4 flex items-center gap-4">
+          <Link
+            key={key}
+            to="/vouchers"
+            search={key === 'total' ? {} : { status: key }}
+            className="rounded-lg border bg-card p-4 flex items-center gap-4 hover:border-accent"
+          >
             <div className={`rounded-lg p-2.5 ${bg}`}>
               <Icon size={22} className={color} />
             </div>
@@ -169,7 +180,7 @@ export default function DashboardPage() {
                 {isLoading ? '—' : (counts?.[key] ?? 0)}
               </p>
             </div>
-          </div>
+          </Link>
         ))}
       </div>
 

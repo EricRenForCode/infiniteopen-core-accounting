@@ -47,6 +47,7 @@ async def test_mutation_returns_review_data(client, auth_headers, draft_voucher)
 async def test_incomplete_review_records_cannot_be_approved(
     client, auth_headers_user2, async_session, test_user, draft_voucher, missing,
 ):
+    draft_voucher.status = "submitted"
     if missing == "creator":
         test_user.display_name = "   "
     elif missing == "account":

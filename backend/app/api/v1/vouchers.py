@@ -1,11 +1,13 @@
-"""Voucher routes (§3.3) — 12 endpoints for full voucher lifecycle.
+"""Voucher routes (§3.3) — full voucher lifecycle.
 
 GET    /vouchers          — list with filtering
 POST   /vouchers          — create voucher
 GET    /vouchers/{id}     — detail with entries + auxiliaries
-PUT    /vouchers/{id}     — update (draft only)
-DELETE /vouchers/{id}     — soft delete (draft only)
-POST   /vouchers/{id}/audit   — audit
+PUT    /vouchers/{id}     — update (draft or rejected)
+DELETE /vouchers/{id}     — soft delete (draft or rejected)
+POST   /vouchers/{id}/submit  — submit for review
+POST   /vouchers/{id}/reject  — return for corrections
+POST   /vouchers/{id}/audit   — approve
 POST   /vouchers/{id}/unaudit — unaudit
 POST   /vouchers/{id}/post    — post to ledger
 POST   /vouchers/{id}/reverse — reverse voucher
@@ -27,7 +29,7 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
 from app.models.user import User
-from app.models.voucher import Voucher, VoucherEntry
+from app.models.voucher import Voucher, VoucherEntry, VoucherRejection
 from app.models.period import Period
 from app.models.account import Account
 from app.models.auxiliary import EntryAuxiliary
@@ -36,6 +38,7 @@ from app.schemas.common import PaginatedResponse
 from app.schemas.voucher import (
     CreateVoucherRequest,
     ExportVoucherRequest,
+    RejectVoucherRequest,
     UpdateVoucherRequest,
     VoucherEntryResponse,
     VoucherEntrySchema,
@@ -126,6 +129,7 @@ def _voucher_to_response(v: Voucher) -> VoucherResponse:
         deleted_at=v.deleted_at,
         created_at=v.created_at,
         updated_at=v.updated_at,
+        rejections=v.rejections,
         entries=[_entry_to_response(e) for e in (v.entries or [])],
     )
 
@@ -135,6 +139,7 @@ def _voucher_load_options():
     entries = selectinload(Voucher.entries)
     auxiliaries = entries.selectinload(VoucherEntry.auxiliaries)
     return (
+        selectinload(Voucher.rejections),
         selectinload(Voucher.creator).load_only(User.display_name),
         selectinload(Voucher.auditor).load_only(User.display_name),
         entries.selectinload(VoucherEntry.account),
@@ -158,6 +163,14 @@ async def _reload_voucher_full(db: AsyncSession, voucher_id) -> Voucher:
         .execution_options(populate_existing=True)
     )
     return result.unique().scalar_one()
+
+
+async def _commit_review_change(db: AsyncSession, voucher: Voucher) -> VoucherResponse:
+    """Read back the locked result and let commit failures surface before sending success."""
+    await db.flush()
+    result = _voucher_to_response(await _reload_voucher_full(db, voucher.id))
+    await db.commit()
+    return result
 
 
 async def _lock_voucher_for_transition(
@@ -284,7 +297,7 @@ async def create_voucher(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:create")),
 ) -> VoucherResponse:
-    """Create a new voucher (draft status)."""
+    """Save a draft or submit immediately, without a second write request."""
     period = await lock_period_for_write(db, body.period_id)
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
@@ -296,13 +309,30 @@ async def create_voucher(
         date=body.date,
         period_id=period.id,
         attachments=body.attachments,
-        status="draft",
+        status="submitted" if body.submit_for_review else "draft",
         creator_id=current_user.id,
-        source="manual",
+        source="document" if body.original_document_id is not None else "manual",
         entries=[_new_entry(entry) for entry in body.entries],
     )
     await save_numbered_voucher(db, period, voucher)
-    return _voucher_to_response(await _reload_voucher_full(db, voucher.id))
+    if body.original_document_id is not None:
+        # Do not send a voucher for review if its supporting document failed
+        # to attach. Keep the same voucher -> document lock order as deletion.
+        doc = await db.scalar(
+            select(OriginalDocument).where(OriginalDocument.id == body.original_document_id)
+            .execution_options(populate_existing=True).with_for_update()
+        )
+        if doc is None:
+            raise HTTPException(status_code=404, detail="原始凭证不存在")
+        if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
+            raise HTTPException(status_code=409, detail="该原始凭证已关联记账凭证或已归档")
+        if doc.issue_date != body.issue_date:
+            raise HTTPException(status_code=409, detail="票据日期已变更，请刷新并核对后重试")
+        if doc.issue_date != body.date and not body.confirm_date_change:
+            raise HTTPException(status_code=409, detail="凭证日期与票据日期不同，请核对并确认后重试")
+        doc.voucher_id = voucher.id
+        doc.status = "voucher_created"
+    return await _commit_review_change(db, voucher)
 
 
 @router.get("/{voucher_id}", response_model=VoucherResponse)
@@ -324,6 +354,15 @@ async def get_voucher(
     return _voucher_to_response(voucher)
 
 
+def _require_editable(voucher: Voucher, period: Period, user: User) -> None:
+    if voucher.creator_id != user.id:
+        raise HTTPException(status_code=403, detail="只能修改或提交自己创建的凭证")
+    if voucher.status not in ("draft", "rejected") or voucher.posted_at is not None:
+        raise HTTPException(status_code=409, detail="仅草稿和已退回的凭证可以修改或提交")
+    if period.status != "open":
+        raise HTTPException(status_code=409, detail="会计期间已结账，无法修改或提交凭证")
+
+
 @router.put("/{voucher_id}", response_model=VoucherResponse)
 async def update_voucher(
     voucher_id: UUID,
@@ -334,12 +373,7 @@ async def update_voucher(
 ) -> VoucherResponse:
     """Validate the complete resulting draft before replacing any entries."""
     voucher, period = await _lock_voucher_for_transition(db, voucher_id)
-    if voucher.status != "draft":
-        raise HTTPException(status_code=409, detail=f"凭证状态为 {voucher.status}，不可编辑")
-    if voucher.creator_id != current_user.id:
-        raise HTTPException(status_code=403, detail="只能编辑自己创建的凭证")
-    if period.status != "open":
-        raise HTTPException(status_code=409, detail="会计期间已结账，无法编辑凭证")
+    _require_editable(voucher, period, current_user)
 
     if voucher.reversed_voucher_id is not None and body.entries is not None:
         raise HTTPException(status_code=409, detail="全额冲销分录不可修改，请删除草稿后重新冲销")
@@ -348,6 +382,7 @@ async def update_voucher(
     entries = body.entries if body.entries is not None else voucher.entries
     await _validate_draft(db, period, voucher_date, entries)
     voucher.date = voucher_date
+    voucher.status = "submitted" if body.submit_for_review else "draft"
     if body.attachments is not None:
         voucher.attachments = body.attachments
     if body.entries is not None:
@@ -355,8 +390,7 @@ async def update_voucher(
         # delete-orphan cascades remove replaced auxiliaries before their entries.
         voucher.entries = [_new_entry(entry) for entry in body.entries]
 
-    await db.flush()
-    return _voucher_to_response(await _reload_voucher_full(db, voucher.id))
+    return await _commit_review_change(db, voucher)
 
 
 @router.delete("/{voucher_id}")
@@ -366,26 +400,20 @@ async def delete_voucher(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:delete:draft")),
 ) -> dict:
-    """Soft-delete a draft voucher and release its source documents for review.
+    """Soft-delete a draft or rejected voucher and release its source documents for review.
 
     Permission: voucher:delete:draft
     §7.1 constraint: posted vouchers are immutable — reject delete attempts.
     """
-    # 1. Load voucher
-    result = await db.execute(
-        select(Voucher)
-        .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
-        .with_for_update()
-    )
-    voucher = result.scalar_one_or_none()
-    if not voucher:
-        raise HTTPException(status_code=404, detail="凭证不存在")
+    voucher, period = await _lock_voucher_for_transition(db, voucher_id)
+    if voucher.status not in ("draft", "rejected") or voucher.posted_at is not None:
+        raise HTTPException(status_code=409, detail="仅草稿和已退回的凭证可以删除")
+    if period.status != "open":
+        raise HTTPException(status_code=409, detail="会计期间已结账，无法删除凭证")
 
-    # 2. Assert draft status only
-    if voucher.status != "draft":
-        raise HTTPException(status_code=409, detail=f"凭证状态为 {voucher.status}，不可删除")
+    if voucher.creator_id != current_user.id:
+        raise HTTPException(status_code=403, detail="只能删除自己创建的凭证")
 
-    # 3. Soft delete
     voucher.deleted_at = datetime.now(timezone.utc)
     await db.execute(
         update(OriginalDocument)
@@ -397,6 +425,52 @@ async def delete_voucher(
     return {"message": "凭证已删除"}
 
 
+@router.post("/{voucher_id}/submit", response_model=VoucherResponse)
+async def submit_voucher(
+    voucher_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: bool = Depends(require_permission("voucher:create")),
+) -> VoucherResponse:
+    """Submit an existing draft, including imported and reversal vouchers."""
+    voucher, period = await _lock_voucher_for_transition(db, voucher_id)
+    _require_editable(voucher, period, current_user)
+    await _validate_locked_voucher(db, voucher, period)
+    voucher.status = "submitted"
+    return await _commit_review_change(db, voucher)
+
+
+def _require_reviewable(voucher: Voucher, period: Period, reviewer: User) -> None:
+    if voucher.status != "submitted" or voucher.posted_at is not None:
+        raise HTTPException(status_code=409, detail="只能审核或退回待审核状态的凭证")
+    if voucher.creator_id == reviewer.id:
+        raise HTTPException(status_code=403, detail="制单人不可审核或退回自己的凭证")
+    if period.status != "open":
+        raise HTTPException(status_code=409, detail="会计期间已结账，无法审核或退回凭证")
+
+
+@router.post("/{voucher_id}/reject", response_model=VoucherResponse)
+async def reject_voucher(
+    voucher_id: UUID,
+    body: RejectVoucherRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: bool = Depends(require_permission("voucher:audit")),
+) -> VoucherResponse:
+    """Return to the maker and persist feedback in the same transaction."""
+    voucher, period = await _lock_voucher_for_transition(db, voucher_id)
+    _require_reviewable(voucher, period, current_user)
+    voucher.status = "rejected"
+    db.add(VoucherRejection(
+        voucher_id=voucher.id,
+        reviewer_id=current_user.id,
+        reviewer_name=current_user.display_name or current_user.username,
+        rejected_at=datetime.now(timezone.utc),
+        reason=body.reason,
+    ))
+    return await _commit_review_change(db, voucher)
+
+
 @router.post("/{voucher_id}/audit", response_model=VoucherResponse)
 async def audit_voucher(
     voucher_id: UUID,
@@ -404,32 +478,10 @@ async def audit_voucher(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:audit")),
 ) -> VoucherResponse:
-    """Audit a draft voucher (status: draft → audited).
-
-    Logic (§7.1 pre-condition):
-    1. Verify voucher exists and status=draft
-    2. Verify auditor is not the creator
-    3. Verify period, date, entries, accounts and auxiliaries
-    4. Set status='audited', auditor_id=current_user.id
-    5. Return voucher
-    """
+    """Approve a submitted voucher after checking the latest chart and entries."""
     voucher, period = await _lock_voucher_for_transition(db, voucher_id)
+    _require_reviewable(voucher, period, current_user)
 
-    # 2. Assert status is draft
-    if voucher.status != "draft":
-        raise HTTPException(status_code=409, detail="只能审核草稿状态的凭证")
-
-    # 3. CRITICAL: Creator cannot audit their own voucher
-    if voucher.creator_id == current_user.id:
-        raise HTTPException(
-            status_code=403, detail="制单人不可审核自己的凭证"
-        )
-
-    # 4. Assert period is open
-    if period.status != "open":
-        raise HTTPException(status_code=409, detail="会计期间已结账，无法审核凭证")
-
-    # 5. Recheck imported and historical drafts against the current chart.
     await _validate_locked_voucher(db, voucher, period)
 
     creator_name = await db.scalar(select(User.display_name).where(User.id == voucher.creator_id))
@@ -440,13 +492,9 @@ async def audit_voucher(
     ):
         raise HTTPException(status_code=409, detail="原始凭证关联缺失，请先核对附件")
 
-    # 6. Set status and auditor
     voucher.status = "audited"
     voucher.auditor_id = current_user.id
-    await db.commit()
-    voucher = await _reload_voucher_full(db, voucher.id)
-
-    return _voucher_to_response(voucher)
+    return await _commit_review_change(db, voucher)
 
 
 @router.post("/{voucher_id}/unaudit", response_model=VoucherResponse)
@@ -460,7 +508,9 @@ async def unaudit_voucher(
 
     Only allowed if voucher has not been posted.
     """
-    voucher, _ = await _lock_voucher_for_transition(db, voucher_id)
+    voucher, period = await _lock_voucher_for_transition(db, voucher_id)
+    if period.status != "open":
+        raise HTTPException(status_code=409, detail="会计期间已结账，无法反审核凭证")
 
     # 2. Assert status is audited
     if voucher.status != "audited":
@@ -473,10 +523,7 @@ async def unaudit_voucher(
     # 4. Revert status and clear auditor
     voucher.status = "draft"
     voucher.auditor_id = None
-    await db.commit()
-    voucher = await _reload_voucher_full(db, voucher.id)
-
-    return _voucher_to_response(voucher)
+    return await _commit_review_change(db, voucher)
 
 
 @router.post("/{voucher_id}/post", response_model=VoucherResponse)
@@ -627,7 +674,7 @@ async def _lock_reversal_original(
     if reversal is None:
         if active:
             raise HTTPException(status_code=409, detail="该凭证已有冲销凭证")
-        if original.status == "reversed" and not any(v.status == "draft" for v in linked):
+        if original.status == "reversed" and not any(v.status in ("draft", "rejected") for v in linked):
             raise HTTPException(status_code=409, detail="该凭证已被冲销")
         return original
 
@@ -979,7 +1026,8 @@ async def export_vouchers(
     # Data rows
     row_num = 2
     status_labels = {
-        'draft': '草稿', 'audited': '已审核', 'posted': '已记账', 'reversed': '已冲销',
+        'draft': '草稿', 'submitted': '待审核', 'rejected': '已退回',
+        'audited': '已审核', 'posted': '已记账', 'reversed': '已冲销',
     }
 
     for voucher in vouchers:

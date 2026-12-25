@@ -289,12 +289,22 @@ class _CloseChecks:
     period_issue: str | None
     trial_issue: str | None
     drafts: int
+    submitted: int
+    rejected: int
     audited: int
 
     @property
+    def unaudited(self) -> int:
+        return self.drafts + self.submitted + self.rejected
+
+    @property
+    def review_breakdown(self) -> str:
+        return f"草稿 {self.drafts} 条，待审核 {self.submitted} 条，已退回 {self.rejected} 条"
+
+    @property
     def unposted_issue(self) -> str | None:
-        if self.drafts or self.audited:
-            return f"{self.drafts + self.audited} 条未记账凭证（草稿 {self.drafts} 条，已审核 {self.audited} 条）"
+        if self.unaudited or self.audited:
+            return f"{self.unaudited + self.audited} 条未记账凭证（{self.review_breakdown}，已审核 {self.audited} 条）"
         return None
 
 
@@ -307,7 +317,7 @@ async def _prepare_close(
         select(Voucher.status, func.count(Voucher.id))
         .where(
             Voucher.period_id == period.id,
-            Voucher.status.in_(("draft", "audited")),
+            Voucher.status.in_(("draft", "submitted", "rejected", "audited")),
             Voucher.deleted_at.is_(None),
         )
         .group_by(Voucher.status)
@@ -316,6 +326,7 @@ async def _prepare_close(
     return _CloseChecks(
         chain=chain, period_issue=issue, trial_issue=trial["issue"],
         drafts=counts.get("draft", 0), audited=counts.get("audited", 0),
+        submitted=counts.get("submitted", 0), rejected=counts.get("rejected", 0),
     )
 
 
@@ -945,8 +956,8 @@ async def check_period_before_close(
     })
     checks.append({
         "id": 2, "name": "未审核凭证",
-        "status": "warn" if review.drafts else "pass",
-        "detail": f"{review.drafts} 条草稿凭证",
+        "status": "warn" if review.unaudited else "pass",
+        "detail": review.review_breakdown,
     })
 
     # Count only eligible cards missing a durable record for this month.

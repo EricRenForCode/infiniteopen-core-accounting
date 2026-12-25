@@ -24,7 +24,7 @@ async def test_cash_only_voucher_is_excluded_without_netting_external_flows(
         })
         assert create.status_code == 201, create.text
         path = f"/api/v1/vouchers/{create.json()['id']}"
-        for action, headers in (("audit", auth_headers_user2), ("post", auth_headers)):
+        for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
             response = await client.post(f"{path}/{action}", headers=headers)
             assert response.status_code == 200, response.text
 

@@ -25,7 +25,7 @@ async def _execute(client, headers, period_id, *templates):
 
 
 async def _approve(client, maker, reviewer, vid):
-    for action, headers in [("audit", reviewer), ("post", maker)]:
+    for action, headers in [("submit", maker), ("audit", reviewer), ("post", maker)]:
         response = await client.post(f"/api/v1/vouchers/{vid}/{action}", headers=headers)
         assert response.status_code == 200, response.text
 

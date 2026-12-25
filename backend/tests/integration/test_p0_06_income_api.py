@@ -37,6 +37,8 @@ async def _post(client, maker, reviewer, period, lines):
 
 async def _audit_and_post(client, maker, reviewer, voucher_id):
     url = f"/api/v1/vouchers/{voucher_id}"
+    submitted = await client.post(f"{url}/submit", headers=maker)
+    assert submitted.status_code == 200, submitted.text
     audited = await client.post(f"{url}/audit", headers=reviewer)
     assert audited.status_code == 200, audited.text
     posted = await client.post(f"{url}/post", headers=maker)

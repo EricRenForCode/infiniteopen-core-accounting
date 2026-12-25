@@ -1,4 +1,5 @@
-import { auxiliaryInput, type AuxiliaryInput } from './auxiliary'
+import { auxiliaryEntity, auxiliaryInput } from './auxiliary'
+import { useVoucherSaved, voucherError, type CreateVoucherRequest, type Voucher, type VoucherEntry } from './useVouchers'
 import { useState, useEffect, useCallback, Fragment } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -29,6 +30,8 @@ interface EntryRow {
   debitAmount: string
   creditAmount: string
   auxiliaries: AuxiliaryRef[]
+  quantity?: string | null
+  price?: string | null
 }
 
 function generateRowId(): string {
@@ -49,15 +52,46 @@ function emptyRow(): EntryRow {
   }
 }
 
-export default function VoucherForm() {
+function existingRow(entry: VoucherEntry): EntryRow {
+  return {
+    id: entry.id,
+    accountId: entry.account_id,
+    accountCode: entry.account?.code,
+    accountName: entry.account?.name,
+    auxTypes: Array.from(new Set([...(entry.account?.aux_types ?? []), ...entry.auxiliaries.map((a) => a.aux_type)])),
+    summary: entry.summary,
+    debitAmount: Number(entry.debit_amount) ? entry.debit_amount : '',
+    creditAmount: Number(entry.credit_amount) ? entry.credit_amount : '',
+    quantity: entry.quantity,
+    price: entry.price,
+    auxiliaries: entry.auxiliaries.map((aux) => {
+      const entity = auxiliaryEntity(aux)
+      return {
+        aux_type: aux.aux_type,
+        aux_entity_id: entity?.id ?? '',
+        aux_entity_name: entity?.name ?? '',
+      }
+    }),
+  }
+}
+
+interface VoucherFormProps {
+  editing?: Voucher
+  onClose?: () => void
+}
+
+export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const search = useSearch({ strict: false }) as { templateId?: string; documentId?: string }
-  const { currentPeriod, isLoading: periodLoading, isError: periodError } = useCurrentPeriod()
-  const [editedDate, setDate] = useState<string | null>(null)
+  const routeSearch = useSearch({ strict: false }) as { templateId?: string; documentId?: string }
+  const search = editing ? undefined : routeSearch
+  const { currentPeriod: workingPeriod, periods, isLoading: periodLoading, isError: periodError } = useCurrentPeriod()
+  // Editing never moves the original voucher to the month selected in the header.
+  const currentPeriod = editing ? periods.find(p => p.id === editing.period_id) : workingPeriod
+  const [editedDate, setDate] = useState<string | null>(editing?.date ?? null)
   const [sourceIssueDate, setSourceIssueDate] = useState<string | null>(null)
-  const [attachments, setAttachments] = useState(0)
-  const [entries, setEntries] = useState<EntryRow[]>([emptyRow(), emptyRow()])
+  const [attachments, setAttachments] = useState(editing?.attachments ?? 0)
+  const [entries, setEntries] = useState<EntryRow[]>(() => editing?.entries.map(existingRow) ?? [emptyRow(), emptyRow()])
   const [error, setError] = useState('')
   const [lastSummary, setLastSummary] = useState('')
   const [sourceDocumentName, setSourceDocumentName] = useState('')
@@ -166,42 +200,28 @@ export default function VoucherForm() {
   const totalCredit = entries.reduce((sum, e) => sum + fen(e.creditAmount), 0n)
   const isBalanced = entries.length >= 2 && totalDebit === totalCredit && totalDebit > 0n
 
-  // Create voucher mutation
+  const voucherSaved = useVoucherSaved()
   const createMutation = useMutation({
-    mutationFn: async (data: {
-      date: string
-      period_id: string
-      attachments: number
-      entries: Array<{
-        row_number: number
-        account_id: string
-        summary: string
-        debit_amount: string
-        credit_amount: string
-        auxiliaries: AuxiliaryInput[]
-      }>
-    }) => {
-      const { data: result } = await api.post('/vouchers', data)
-      return result
+    mutationFn: async (body: CreateVoucherRequest) => {
+      if (!editing) return (await api.post<Voucher>('/vouchers', body)).data
+      const { date, attachments, entries, submit_for_review } = body
+      return (await api.put<Voucher>('/vouchers/' + editing.id, {
+        date, attachments, submit_for_review,
+        // Full reversals are immutable except for the date and attachments.
+        entries: editing.reversed_voucher_id ? undefined : entries,
+      })).data
     },
-    onSuccess: async (result: { id: string }) => {
-      // Link the source original document to the new voucher (best-effort)
+    onSuccess: (result) => {
+      voucherSaved(result)
       if (search?.documentId) {
-        try {
-          await api.post(`/original-documents/${search.documentId}/link-voucher`, {
-            voucher_id: result.id,
-          })
-          queryClient.invalidateQueries({ queryKey: ['original-documents'] })
-        } catch {
-          /* 凭证已创建成功；关联失败可在原始凭证页手动关联 */
-        }
+        queryClient.invalidateQueries({ queryKey: ['original-documents'] })
+        queryClient.invalidateQueries({ queryKey: ['original-document', search.documentId] })
       }
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
-      navigate({ to: '/vouchers', params: {} })
+      if (editing) onClose?.()
+      else navigate({ to: '/vouchers/$voucherId', params: { voucherId: result.id } })
     },
-    onError: (err: unknown) => {
-      const data = (err as { response?: { data?: { error?: { message?: string }; detail?: unknown } } })?.response?.data
-      setError(data?.error?.message || (typeof data?.detail === 'string' ? data.detail : '创建凭证失败'))
+    onError: (err, body) => {
+      setError(voucherError(err, body.submit_for_review ? '提交审核失败，请重试。' : '保存草稿失败，请重试。'))
     },
   })
 
@@ -250,7 +270,7 @@ export default function VoucherForm() {
               accountCode: account.code,
               accountName: account.name,
               auxTypes: account.aux_types || [],
-              auxiliaries: [], // Reset auxiliaries when account changes
+              auxiliaries: e.accountId === account.id ? e.auxiliaries : [],
             }
           : e,
       ),
@@ -275,7 +295,7 @@ export default function VoucherForm() {
     })
   }, [])
 
-  const handleSubmit = (_saveAsDraft: boolean) => {
+  const handleSubmit = (saveAsDraft: boolean) => {
     if (!currentPeriod || dateError || createMutation.isPending || sourcePending) return
     setError('')
 
@@ -320,6 +340,10 @@ export default function VoucherForm() {
     const body = {
       date,
       period_id: currentPeriod.id,
+      submit_for_review: !saveAsDraft,
+      original_document_id: search?.documentId,
+      issue_date: search?.documentId ? sourceIssueDate : undefined,
+      confirm_date_change: search?.documentId ? date !== sourceIssueDate : undefined,
       attachments,
       entries: entries.map((e, i) => ({
         row_number: i + 1,
@@ -327,6 +351,8 @@ export default function VoucherForm() {
         summary: e.summary.trim(),
         debit_amount: yuan(fen(e.debitAmount), false),
         credit_amount: yuan(fen(e.creditAmount), false),
+        quantity: e.quantity,
+        price: e.price,
         auxiliaries: e.auxiliaries.map((a) =>
           auxiliaryInput(a.aux_type as AuxTypeValue, a.aux_entity_id),
         ),
@@ -347,14 +373,14 @@ export default function VoucherForm() {
         handleSubmit(true)
       }
       // Ctrl+N to add row
-      if ((e.ctrlKey || e.metaKey) && e.key === 'n') {
+      if (!editing?.reversed_voucher_id && !createMutation.isPending && (e.ctrlKey || e.metaKey) && e.key === 'n') {
         e.preventDefault()
         addRow()
       }
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [entries, date, attachments, currentPeriod, isBalanced, dateError, sourceIssueDate, sourcePending, createMutation.isPending])
+  }, [entries, date, attachments, currentPeriod, isBalanced, dateError, sourceIssueDate, sourcePending, createMutation.isPending, editing, search?.documentId])
 
   if (periodLoading) {
     return (
@@ -368,16 +394,22 @@ export default function VoucherForm() {
 
   return (
     <div className="p-6 max-w-4xl mx-auto">
-      <h2 className="text-2xl font-bold mb-1">录入凭证</h2>
+      <h2 className="text-2xl font-bold mb-1">{editing ? '修改凭证 ' + editing.voucher_no : '录入凭证'}</h2>
       <p className="text-sm text-muted-foreground mb-6">
         {currentPeriod
-          ? `当前期间: ${currentPeriod.year}年${currentPeriod.month}月`
+          ? `凭证所属期间 ${currentPeriod.year}年${currentPeriod.month}月`
           : '⚠️ 当前没有打开的会计期间'}
         {sourceDocumentName && ` · 来自原始凭证「${sourceDocumentName}」 · 票据日期 ${sourceIssueDate ?? '未填写'}`}
       </p>
 
+      {editing?.rejections?.[0] && (
+        <p className="mb-4 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 whitespace-pre-wrap break-words">
+          上次退回意见 · {editing.rejections[0].reviewer_name}　{editing.rejections[0].reason}
+        </p>
+      )}
+
       {error && (
-        <div className="mb-4 rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-600">
+        <div role="alert" className="mb-4 rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-600">
           {error}
         </div>
       )}
@@ -389,6 +421,7 @@ export default function VoucherForm() {
             <label className="block text-xs font-medium text-muted-foreground mb-1">凭证日期</label>
             <input
               type="date"
+              disabled={createMutation.isPending}
               value={date}
               onChange={(e) => setDate(e.target.value)}
               className="rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
@@ -404,6 +437,7 @@ export default function VoucherForm() {
             <label className="block text-xs font-medium text-muted-foreground mb-1">附单据数</label>
             <input
               type="number"
+              disabled={createMutation.isPending}
               min={0}
               value={attachments}
               onChange={(e) => setAttachments(parseInt(e.target.value) || 0)}
@@ -430,7 +464,10 @@ export default function VoucherForm() {
       </div>
 
       {/* Entry table */}
-      <div className="rounded-lg border bg-card mb-4 overflow-hidden">
+      {editing?.reversed_voucher_id && (
+        <p className="mb-2 text-sm text-muted-foreground">全额冲销分录不可修改，可调整凭证日期和附单据数。</p>
+      )}
+      <fieldset disabled={!!editing?.reversed_voucher_id || createMutation.isPending} className="min-w-0 rounded-lg border bg-card mb-4 overflow-hidden">
         <div className="overflow-auto max-h-[45vh]">
           <table className="w-full">
             <thead className="sticky top-0 z-10 [&_th]:bg-gray-50">
@@ -454,7 +491,7 @@ export default function VoucherForm() {
                       <AccountPicker
                         value={entry.accountId}
                         onChange={(account) => handleAccountSelect(entry.id, account)}
-                        placeholder="选择科目..."
+                        placeholder={entry.accountName ? [entry.accountCode, entry.accountName].join(' ') : '选择科目...'}
                       />
                     </td>
                     <td className="px-1 py-1">
@@ -465,6 +502,9 @@ export default function VoucherForm() {
                         placeholder={lastSummary || '请输入摘要'}
                         className="w-full rounded border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent"
                       />
+                      {(entry.quantity != null || entry.price != null) && (
+                        <p className="text-xs text-muted-foreground">数量 {entry.quantity ?? '—'}　单价 {entry.price ?? '—'}</p>
+                      )}
                     </td>
                     <td className="px-1 py-1">
                       <AmountInput
@@ -573,7 +613,7 @@ export default function VoucherForm() {
             添加分录行
           </button>
         </div>
-      </div>
+      </fieldset>
 
       {/* Balance bar */}
       <div className="mb-4">
@@ -584,7 +624,8 @@ export default function VoucherForm() {
       <div className="flex items-center justify-between">
         <button
           type="button"
-          onClick={() => navigate({ to: '/vouchers' })}
+          disabled={createMutation.isPending}
+          onClick={() => onClose ? onClose() : navigate({ to: '/vouchers' })}
           className="rounded-md border px-4 py-2 text-sm text-muted-foreground hover:bg-gray-50"
         >
           取消
@@ -596,7 +637,7 @@ export default function VoucherForm() {
             disabled={createMutation.isPending || !!dateError || sourcePending}
             className="rounded-md border border-accent px-6 py-2 text-sm text-accent font-medium hover:bg-accent/5 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {createMutation.isPending ? '保存中...' : '保存草稿'}
+            {createMutation.isPending && !createMutation.variables?.submit_for_review ? '保存中...' : '保存草稿'}
           </button>
           <button
             type="button"
@@ -604,7 +645,7 @@ export default function VoucherForm() {
             disabled={createMutation.isPending || !isBalanced || !!dateError || sourcePending}
             className="rounded-md bg-accent px-6 py-2 text-sm text-white font-medium hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {createMutation.isPending ? '提交中...' : '提交审核'}
+            {createMutation.isPending && createMutation.variables?.submit_for_review ? '提交中...' : editing?.rejections?.length ? '重新提交审核' : '提交审核'}
           </button>
         </div>
       </div>
