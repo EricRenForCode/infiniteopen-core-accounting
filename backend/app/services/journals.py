@@ -7,14 +7,15 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import AppException
 from app.models.account import Account
 from app.models.cashier import BankJournal, CashJournal
 from app.models.period import Period
 from app.models.voucher import Voucher, VoucherEntry
-from app.schemas.cashier import BankJournalRow, CashJournalRow, JournalEntryInput
+from app.schemas.cashier import BankJournalImportRow, BankJournalRow, CashJournalRow, JournalEntryInput
 
 Journal = CashJournal | BankJournal
 
@@ -62,6 +63,45 @@ async def _resolve_links(
         available[key] -= 1
         links.append((voucher_id, by_id[voucher_id]))
     return links
+
+
+def _check_bank_duplicates(
+    existing: Sequence[BankJournal], rows: Sequence[JournalEntryInput], known_serials: set[str],
+) -> None:
+    """Serial numbers identify a transaction per account, independently of period.
+
+    If one side lacks a serial, a similar movement is only a candidate. Bind
+    approval to the count seen, so retrying even a confirmed row is not silent.
+    """
+    def signature(row: BankJournal | JournalEntryInput):
+        return row.date, row.debit, row.credit, row.summary.strip(), (row.counterparty or "").strip()
+
+    seen = known_serials.copy()
+    all_rows = Counter(signature(item) for item in existing)
+    unnumbered = Counter(signature(item) for item in existing if not (item.serial_no or "").strip())
+    for i, row in enumerate(rows, 1):
+        serial = (row.serial_no or "").strip()
+        if serial and serial in seen:
+            raise AppException(
+                409, "BANK_SERIAL_CONFLICT",
+                f"第{i}行流水号 {serial} 在本账户或本批中已存在，请核对并移除重复行。整批未导入。",
+                {"row": i, "serial_no": serial},
+            )
+        key = signature(row)
+        matches = unnumbered[key] if serial else all_rows[key]
+        confirmed = row.confirmed_matches if isinstance(row, BankJournalImportRow) else None
+        if matches and confirmed != matches:
+            raise AppException(
+                409, "BANK_REVIEW_REQUIRED",
+                f"第{i}行与本账户或本批中的 {matches} 笔流水日期、金额、摘要和对方相同，"
+                "且有流水缺少流水号。整批未导入，请核对是否属于不同交易。",
+                {"row": i, "matches": matches},
+            )
+        all_rows[key] += 1
+        if serial:
+            seen.add(serial)
+        else:
+            unnumbered[key] += 1
 
 
 async def _prior_balance(db: AsyncSession, model: type[Journal], account_id: UUID, start: date):
@@ -118,6 +158,17 @@ async def write_journal(
         .order_by(model.date, model.created_at, model.id)
     )).all()
     links = await _resolve_links(db, period_id, account_id, rows, existing)
+    if model is BankJournal:
+        # The account lock serializes imports even across different periods.
+        # Check before touching any running balances, including later months.
+        serials = {row.serial_no for row in rows if row.serial_no}
+        known = set()
+        if serials:
+            serial = func.trim(BankJournal.serial_no)
+            known = set(await db.scalars(
+                select(serial).where(BankJournal.account_id == account_id, serial.in_(serials))
+            ))
+        _check_bank_duplicates(existing, rows, known)
 
     # Preserve the opening of seeded statements. Backdated and unordered rows
     # must affect later balances without ever writing to AccountBalance.

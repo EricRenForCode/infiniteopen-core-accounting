@@ -66,3 +66,30 @@ it('clears a reconciliation result when switching periods', async () => {
   fireEvent.change(screen.getByLabelText('会计期间'), { target: { value: 'may' } })
   expect(screen.queryByText('差额（企业减银行）')).not.toBeInTheDocument()
 })
+
+it('confirms only the reviewed ambiguous bank row and never overrides a serial conflict', async () => {
+  const post = vi.spyOn(api, 'post').mockRejectedValueOnce({
+    isAxiosError: true, response: { data: { error: {
+      code: 'BANK_REVIEW_REQUIRED', detail: { row: 2, matches: 1 }, message: '第2行疑似重复',
+    } } },
+  }).mockRejectedValueOnce({
+    isAxiosError: true, response: { data: { error: {
+      code: 'BANK_SERIAL_CONFLICT', message: '流水号已存在',
+    } } },
+  })
+  open(BankJournal)
+  fireEvent.click(screen.getByRole('button', { name: '导入流水' }))
+  const row = { date: '2026-06-09', summary: '收款', debit: '500.00' }
+  const input = screen.getByLabelText('流水 JSON')
+  fireEvent.change(input, { target: { value: JSON.stringify([row, row]) } })
+  fireEvent.click(screen.getByRole('button', { name: '确认导入' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('第2行疑似重复')
+  fireEvent.click(screen.getByRole('button', { name: /已核实第2行为不同交易/ }))
+  expect(await screen.findByText('流水号已存在')).toBeInTheDocument()
+  expect(post).toHaveBeenLastCalledWith('/bank-journals/import', {
+    account_id: 'funds', period_id: 'june', rows: [row, { ...row, confirmed_matches: 1 }],
+  })
+  expect(screen.queryByRole('button', { name: /已核实/ })).not.toBeInTheDocument()
+  fireEvent.change(input, { target: { value: JSON.stringify([row]) } })
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})

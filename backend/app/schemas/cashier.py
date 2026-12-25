@@ -82,6 +82,9 @@ class BankJournalCreate(JournalEntryInput):
 class BankJournalImportRow(JournalEntryInput):
     """Single row in bank statement import."""
 
+    # Only valid for the number of similar movements reviewed by the operator.
+    confirmed_matches: int | None = Field(default=None, ge=1, strict=True)
+
 
 class BankJournalImportRequest(BaseModel):
     """POST /bank-journals/import request body."""
