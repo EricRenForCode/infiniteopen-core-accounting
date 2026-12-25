@@ -91,9 +91,21 @@ async def write_journal(
         if (row.date.year, row.date.month) != (period.year, period.month):
             raise HTTPException(400, f"第{index}行日期 {row.date} 不在所选会计期间内")
 
+    # An earlier receipt changes all later running balances in the same
+    # journal. Acquire the later months in calendar order, like period close.
+    delta = sum((row.debit - row.credit for row in rows), Decimal("0"))
+    later = []
+    if delta:
+        later = (await db.scalars(
+            select(Period)
+            .where(Period.year * 12 + Period.month > period.year * 12 + period.month)
+            .order_by(Period.year, Period.month)
+            .with_for_update()
+        )).all()
+
     result = (await db.execute(
         select(Account, Account.children.any()).where(Account.id == account_id)
-        .with_for_update(read=True, of=Account).execution_options(populate_existing=True)
+        .with_for_update(of=Account).execution_options(populate_existing=True)
     )).one_or_none()
     if not result:
         raise HTTPException(404, "科目不存在")
@@ -129,6 +141,17 @@ async def write_journal(
         if abs(balance) >= Decimal("1e16"):
             raise HTTPException(400, "日记账余额超出金额范围")
         movement.balance = balance
+    if later:
+        states = {p.id: p.status for p in later}
+        following = await db.scalars(
+            select(model).where(model.account_id == account_id, model.period_id.in_(states.keys()))
+        )
+        for movement in following:
+            if states[movement.period_id] != "open":
+                raise HTTPException(409, "补录会改写已结账期间的日记账余额")
+            if abs(movement.balance + delta) >= Decimal("1e16"):
+                raise HTTPException(400, "后续日记账余额超出金额范围")
+            movement.balance += delta
     db.add_all(pending)
     await db.flush()
     return [

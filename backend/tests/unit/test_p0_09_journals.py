@@ -262,3 +262,33 @@ async def test_migration_refuses_destructive_downgrade(
         async with engine.begin() as connection:
             await connection.run_sync(downgrade)
     assert await async_session.scalar(select(func.count()).select_from(CashJournal)) == 1
+
+
+@pytest.mark.parametrize("closed", [False, True])
+async def test_earlier_journal_entry_preserves_later_activity(
+    client, async_session, auth_headers, test_period, test_cash_account, closed,
+):
+    from app.models.period import Period
+
+    july = Period(year=2026, month=7, status="open")
+    async_session.add(july)
+    await async_session.commit()
+
+    async def record(period, day, amount):
+        return await client.post(
+            CASH, params=scope(test_cash_account, period), headers=auth_headers,
+            json=movement(account_id=str(test_cash_account.id), date=day, debit=amount),
+        )
+
+    assert (await record(july, "2026-07-01", 30)).status_code == 201
+    if closed:
+        july.status = "closed"
+        await async_session.commit()
+    response = await record(test_period, "2026-06-10", 100)
+    assert response.status_code == (409 if closed else 201), response.text
+    result = await client.get(CASH, params=scope(test_cash_account, july), headers=auth_headers)
+    data = result.json()
+    assert Decimal(data["opening_balance"]) == (0 if closed else 100)
+    assert Decimal(data["closing_balance"]) == (30 if closed else 130)
+    assert Decimal(data["rows"][0]["debit"]) == 30
+    assert await async_session.scalar(select(func.count()).select_from(CashJournal)) == (1 if closed else 2)
