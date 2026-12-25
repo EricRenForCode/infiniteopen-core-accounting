@@ -1134,11 +1134,10 @@ async def cash_flow(
 
     template = {"name": "一般企业", "id": "default"}
 
-    # Read status, flags and movements in one snapshot. Reuse the same set for
-    # both detailed cash entries and deciding which vouchers are internal.
     from sqlalchemy import case
-    from sqlalchemy.orm import aliased
+    from app.services.cash_flow import CashFlowError, Line, Posting, SECTIONS, cash_items
 
+    # Closing freezes each account's cash flag, including non-cash accounts.
     cash_flag = case(
         (Period.status == "closed", AccountBalance.is_cash_at_close),
         else_=AccountModel.is_cash.is_(True),
@@ -1164,65 +1163,48 @@ async def cash_flow(
             cash_ids.add(account_id)
             net_cash_flow += debit - credit
 
-    # An internal transfer has no non-cash line on the same voucher.
-    other = aliased(VoucherEntry)
-    external_line = (
-        select(other.id)
-        .where(other.voucher_id == Voucher.id, other.account_id.not_in(cash_ids))
-        .exists()
-    )
-    entry_result = await db.execute(
-        select(VoucherEntry, Voucher)
-        .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
+    # Fetch both sides of relevant vouchers and their posted originals in a
+    # single query. UNION terminates even if an imported reversal link cycles.
+    related = (
+        select(Voucher.id, Voucher.reversed_voucher_id)
         .where(
-            Voucher.period_id == period_id,
-            Voucher.in_ledger(),
-            VoucherEntry.account_id.in_(cash_ids),
-            external_line,
+            Voucher.period_id == period_id, Voucher.in_ledger(),
+            Voucher.entries.any(VoucherEntry.account_id.in_(cash_ids)),
         )
-        .order_by(Voucher.date, Voucher.voucher_no)
+        .cte("cash_vouchers", recursive=True)
     )
+    related = related.union(
+        select(Voucher.id, Voucher.reversed_voucher_id)
+        .join(related, Voucher.id == related.c.reversed_voucher_id)
+        .where(Voucher.in_ledger())
+    )
+    entries = await db.execute(
+        select(
+            Voucher.id, Voucher.voucher_no, Voucher.period_id, Voucher.reversed_voucher_id,
+            AccountModel.code, AccountModel.type, cash_flag,
+            VoucherEntry.debit_amount - VoucherEntry.credit_amount,
+        )
+        .select_from(Voucher)
+        .join(related, related.c.id == Voucher.id)
+        .join(VoucherEntry, VoucherEntry.voucher_id == Voucher.id)
+        .join(AccountModel, AccountModel.id == VoucherEntry.account_id)
+        .join(Period, Period.id == Voucher.period_id)
+        .outerjoin(AccountBalance, (AccountBalance.account_id == AccountModel.id)
+                   & (AccountBalance.period_id == Voucher.period_id))
+        .order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
+    )
+    postings: dict[UUID, Posting] = {}
+    for vid, number, pid, reversal_of, code, kind, is_cash, amount in entries:
+        if is_cash is None:
+            raise HTTPException(status_code=409, detail=f"已结账科目 {code} 缺少现金分类快照，请核对")
+        if vid not in postings:
+            postings[vid] = Posting(number, pid, reversal_of)
+        postings[vid].lines.append(Line(code, kind, is_cash, amount))
+    try:
+        items = cash_items(postings, period_id, net_cash_flow)
+    except CashFlowError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    # 5. Categorize entries using summary keywords and account patterns
-    operating_in = Decimal("0")
-    operating_out = Decimal("0")
-    investing_in = Decimal("0")
-    investing_out = Decimal("0")
-    financing_in = Decimal("0")
-    financing_out = Decimal("0")
-
-    for entry, voucher in entry_result:
-        summary = (entry.summary or "").lower()
-        debit = entry.debit_amount or Decimal("0")
-        credit = entry.credit_amount or Decimal("0")
-
-        # Determine category from summary keywords
-        # Investing: 固定资产, 无形资产, 投资, 资产购置, 资产出售
-        # Financing: 借款, 贷款, 分红, 股利, 资本, 发行股票, 偿还借款
-        # Operating: everything else (sales, purchases, salaries, taxes, etc.)
-        invest_keywords = [
-            "固定资产", "无形资产", "投资", "资产购置", "资产出售",
-            "设备", "房产", "土地", "在建工程", "处置",
-        ]
-        finance_keywords = [
-            "借款", "贷款", "分红", "股利", "资本", "发行",
-            "偿还借款", "偿还贷款", "利息支出", "融资",
-        ]
-
-        is_investing = any(kw in summary for kw in invest_keywords)
-        is_financing = any(kw in summary for kw in finance_keywords)
-
-        if is_investing:
-            investing_in += debit
-            investing_out += credit
-        elif is_financing:
-            financing_in += debit
-            financing_out += credit
-        else:
-            operating_in += debit
-            operating_out += credit
-
-    # 6. Build statement sections
     def _make_section(
         label: str, items: list[tuple[str, Decimal]]
     ) -> StatementSection:
@@ -1242,48 +1224,18 @@ async def cash_flow(
             },
         )
 
-    sections = [
-        _make_section(
-            "一、经营活动产生的现金流量",
-            [
-                ("销售商品、提供劳务收到的现金", operating_in),
-                ("购买商品、接受劳务支付的现金", -operating_out),
-            ],
-        ),
-        _make_section(
-            "二、投资活动产生的现金流量",
-            [
-                ("收回投资收到的现金", investing_in),
-                ("购建固定资产、无形资产支付的现金", -investing_out),
-            ],
-        ),
-        _make_section(
-            "三、筹资活动产生的现金流量",
-            [
-                ("取得借款收到的现金", financing_in),
-                ("偿还债务支付的现金", -financing_out),
-            ],
-        ),
-    ]
-
-    totals = {
-        "operating": {
-            "closing": str(operating_in - operating_out),
-            "opening": "0",
-        },
-        "investing": {
-            "closing": str(investing_in - investing_out),
-            "opening": "0",
-        },
-        "financing": {
-            "closing": str(financing_in - financing_out),
-            "opening": "0",
-        },
-        "net_increase": {
-            "closing": str(net_cash_flow),
-            "opening": "0",
-        },
-    }
+    sections = []
+    totals = {}
+    for key, title in SECTIONS.items():
+        rows = [
+            (name, amount) for (category, name), amount in items.items()
+            if category == key and (key != "unclassified" or amount)
+        ]
+        if rows:
+            section = _make_section(title, rows)
+            sections.append(section)
+            totals[key] = section.subtotal
+    totals["net_increase"] = {"closing": str(net_cash_flow), "opening": "0"}
 
     return CashFlowStatementResponse(
         period={"year": period.year, "month": period.month},

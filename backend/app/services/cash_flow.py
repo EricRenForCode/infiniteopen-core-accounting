@@ -1,0 +1,127 @@
+"""Allocate posted cash movements from immutable counterpart codes and reversal links."""
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import NamedTuple
+from uuid import UUID
+
+
+# Keep the standard six rows in their original order on empty statements.
+OPERATING = ("operating", "销售商品、提供劳务收到的现金", "购买商品、接受劳务支付的现金")
+INVESTING = ("investing", "收回投资收到的现金", "购建固定资产、无形资产支付的现金")
+FINANCING = ("financing", "取得借款收到的现金", "偿还债务支付的现金")
+SECTIONS = {
+    "operating": "一、经营活动产生的现金流量",
+    "investing": "二、投资活动产生的现金流量",
+    "financing": "三、筹资活动产生的现金流量",
+    "unclassified": "四、待核对收付（涉及多个项目，请核对凭证中的付款或收款分配）",
+}
+Item = tuple[str, str]  # Section, row
+ZERO = Decimal("0")
+
+
+class CashFlowError(ValueError):
+    """The ledger and the attributed cash flows cannot be reconciled."""
+
+
+class Line(NamedTuple):
+    code: str
+    kind: str
+    cash: bool
+    amount: Decimal  # Debit minus credit
+
+
+@dataclass
+class Posting:
+    number: str
+    period_id: UUID
+    reversal_of: UUID | None = None
+    lines: list[Line] = field(default_factory=list)
+
+
+def _item(line: Line) -> Item:
+    """Classify the non-cash side. A credit funds a receipt, a debit a payment."""
+    receipt = line.amount < 0
+    code = line.code[:4]
+    if line.kind == "liability" and code in {"2001", "2501", "2502"}:
+        return FINANCING[0], FINANCING[1] if receipt else FINANCING[2]
+    if line.kind == "equity" and code in {"4001", "4002"}:
+        return "financing", "吸收投资收到的现金" if receipt else "退还投资支付的现金"
+    if not receipt and (
+        (line.kind == "liability" and code in {"2231", "2232"})
+        or (line.kind == "equity" and code == "4104")
+    ):
+        return "financing", "分配股利、利润或偿付利息支付的现金"
+    if line.kind == "asset" and code in {"1601", "1604", "1605", "1606", "1701"}:
+        return "investing", "处置固定资产、无形资产收到的现金" if receipt else INVESTING[2]
+    if line.kind == "asset" and code in {"1101", "1501", "1502", "1503", "1511", "1521"}:
+        return "investing", INVESTING[1] if receipt else "投资支付的现金"
+    if line.kind == "revenue" and code == "6111":
+        return "investing", "取得投资收益收到的现金" if receipt else "投资支付的现金"
+    return OPERATING[0], OPERATING[1] if receipt else OPERATING[2]
+
+
+def allocate(posting: Posting) -> dict[Item, Decimal]:
+    """Match each direction separately so genuine receipts and payments survive."""
+    if sum(line.amount for line in posting.lines) != 0:
+        raise CashFlowError(f"凭证 {posting.number} 借贷不平，请核对分录")
+    result: dict[Item, Decimal] = {}
+    for sign in (1, -1):
+        # The common excess on the cash sides is internal. The common excess
+        # on the non-cash sides represents an accrual or other non-cash offset.
+        cash = ZERO
+        counterpart: dict[Item, Decimal] = defaultdict(Decimal)
+        for line in posting.lines:
+            value = sign * line.amount
+            if line.cash and value > 0:
+                cash += value
+            elif not line.cash and value < 0:
+                counterpart[_item(line)] += -value
+        gross = sum(counterpart.values(), ZERO)
+        if not cash or not gross:
+            continue
+        if cash >= gross:
+            for item, amount in counterpart.items():
+                result[item] = sign * amount
+        elif len(counterpart) == 1:
+            result[next(iter(counterpart))] = sign * cash
+        else:
+            # When only part of several different projects was paid in cash,
+            # this schema has no allocation link. Never manufacture a split.
+            side = "收款" if sign > 0 else "付款"
+            result["unclassified", f"待核对{side}（凭证 {posting.number}）"] = sign * cash
+    return result
+
+
+def cash_items(
+    postings: dict[UUID, Posting], period_id: UUID, net_cash: Decimal,
+) -> dict[Item, Decimal]:
+    items: dict[Item, Decimal] = defaultdict(Decimal)
+    for section, receipt, payment in (OPERATING, INVESTING, FINANCING):
+        items[section, receipt] = items[section, payment] = ZERO
+
+    for vid, posting in postings.items():
+        if posting.period_id != period_id:
+            continue
+        # Only the current posting contributes. An earlier period's original
+        # determines the row, but is never itself added or retroactively removed.
+        sign = 1
+        visited = {vid}
+        original = posting
+        while original.reversal_of is not None:
+            source = postings.get(original.reversal_of)
+            if source is None or original.reversal_of in visited:
+                raise CashFlowError(f"凭证 {posting.number} 冲销关系不完整，请核对原凭证")
+            swapped = Counter(line._replace(amount=-line.amount) for line in source.lines)
+            if swapped != Counter(original.lines):
+                raise CashFlowError(f"凭证 {posting.number} 冲销分录或现金分类与原凭证不符，请核对")
+            visited.add(original.reversal_of)
+            original = source
+            sign *= -1
+        for item, amount in allocate(original).items():
+            items[item] += sign * amount
+
+    if sum(items.values(), ZERO) != net_cash:
+        raise CashFlowError("现金流量明细与现金科目发生额不一致，请核对余额及已记账凭证")
+    return items
