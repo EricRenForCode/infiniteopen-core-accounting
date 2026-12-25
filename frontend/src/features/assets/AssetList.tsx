@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { periodDates } from '@/lib/periodDates'
 import { Plus, Pencil, TrendingDown, Ban } from 'lucide-react'
 
 import type { FixedAsset } from '@/types/asset'
@@ -16,6 +17,18 @@ interface ChargeRequest {
   period_id: string
   confirmed_legacy_accumulated?: string
   confirmed_legacy_months?: number
+}
+
+interface Disposal {
+  asset: FixedAsset
+  periodId: string
+  date: string
+  amount: string
+}
+
+function assetError(e: unknown, fallback: string) {
+  const data = (e as { response?: { data?: { error?: { message?: string }; detail?: string } } })?.response?.data
+  return data?.error?.message || (typeof data?.detail === 'string' ? data.detail : fallback)
 }
 
 interface PaginatedAssets {
@@ -43,6 +56,7 @@ export default function AssetList() {
   const [status, setStatus] = useState('')
   const [category, setCategory] = useState('')
   const [showForm, setShowForm] = useState(false)
+  const [disposal, setDisposal] = useState<Disposal | null>(null)
   const [editing, setEditing] = useState<FixedAsset | null>(null)
 
   // Form fields
@@ -69,24 +83,29 @@ export default function AssetList() {
     },
   })
 
+  const refreshAssets = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['fixed-assets'] }),
+    queryClient.invalidateQueries({ queryKey: ['asset-reports'] }),
+    queryClient.invalidateQueries({ queryKey: ['period-check'] }),
+  ])
+
   const createMut = useMutation({
     mutationFn: (body: unknown) => api.post('/fixed-assets', body),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['fixed-assets'] }); resetForm() },
-    onError: (e: unknown) => setFormError((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail || '创建失败'),
+    onSuccess: () => { resetForm(); return refreshAssets() },
+    onError: (e: unknown) => setFormError(assetError(e, '创建失败')),
   })
 
   const updateMut = useMutation({
     mutationFn: ({ id, body }: { id: string; body: unknown }) => api.put(`/fixed-assets/${id}`, body),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['fixed-assets'] }); resetForm() },
-    onError: (e: unknown) => setFormError((e as {response?:{data?:{detail?:string}}})?.response?.data?.detail || '更新失败'),
+    onSuccess: () => { resetForm(); return refreshAssets() },
+    onError: (e: unknown) => setFormError(assetError(e, '更新失败')),
   })
 
   const depreciateMut = useMutation({
     mutationFn: ({ id, body }: { id: string; body: ChargeRequest }) =>
       api.post('/fixed-assets/' + id + '/depreciate', body),
     onSettled: () => Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['fixed-assets'] }),
-      queryClient.invalidateQueries({ queryKey: ['asset-reports'] }),
+      refreshAssets(),
       queryClient.invalidateQueries({ queryKey: ['periods'] }),
     ]),
   })
@@ -121,10 +140,24 @@ export default function AssetList() {
   }
 
   const disposeMut = useMutation({
-    mutationFn: ({ id, periodId }: { id: string; periodId: string }) =>
-      api.post(`/fixed-assets/${id}/dispose`, { period_id: periodId, disposal_date: new Date().toISOString().slice(0, 10), disposal_amount: 0 }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['fixed-assets'] }),
+    mutationFn: ({ asset, periodId, date, amount }: Disposal) =>
+      api.post('/fixed-assets/' + asset.id + '/dispose', {
+        period_id: periodId, disposal_date: date, disposal_amount: amount,
+      }),
+    onSuccess: () => { setDisposal(null); return refreshAssets() },
   })
+
+  function beginDisposal(asset: FixedAsset) {
+    if (period?.status !== 'open') return
+    const { defaultDate } = periodDates(period)
+    disposeMut.reset()
+    setDisposal({
+      asset, periodId: period.id,
+      date: asset.purchase_date > defaultDate ? asset.purchase_date : defaultDate, amount: '',
+    })
+  }
+
+  const bounds = period && periodDates(period)
 
   function resetForm() { setShowForm(false); setEditing(null); setFormCode(''); setFormName(''); setFormCategory(''); setFormDate(''); setFormAmount(''); setFormSalvage('0'); setFormMonths('60'); setFormMethod('straight'); setFormDept(''); setFormError('') }
 
@@ -141,8 +174,8 @@ export default function AssetList() {
     setFormError('')
     const body = {
       code: formCode.trim(), name: formName.trim(), category: formCategory.trim(),
-      purchase_date: formDate, purchase_amount: parseFloat(formAmount),
-      salvage_value: parseFloat(formSalvage), useful_life_months: parseInt(formMonths),
+      purchase_date: formDate, purchase_amount: formAmount,
+      salvage_value: formSalvage, useful_life_months: parseInt(formMonths),
       depreciation_method: formMethod, dept_id: formDept || null,
     }
     if (editing) updateMut.mutate({ id: editing.id, body })
@@ -165,7 +198,7 @@ export default function AssetList() {
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <label className="flex items-center gap-2 text-sm">
           折旧期间
-          <select value={period?.id ?? ''} disabled={depreciateMut.isPending}
+          <select value={period?.id ?? ''} disabled={depreciateMut.isPending || !!disposal}
             onChange={e => { selectPeriod(e.target.value); depreciateMut.reset() }}
             className="rounded-md border px-3 py-1.5">
             {periods.length === 0 && <option value="">暂无期间</option>}
@@ -188,6 +221,43 @@ export default function AssetList() {
       {periodError && <p role="alert" className="mb-4 text-sm text-red-600">加载会计期间失败，暂时不能计提折旧。</p>}
       {depreciateMut.isError && (
         <p role="alert" className="mb-4 text-sm text-red-600">{chargeError || '计提折旧失败，请刷新后重试。'}</p>
+      )}
+      {disposal && period && bounds && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
+          <form role="dialog" aria-modal="true" aria-label="资产处置"
+            className="w-full max-w-md space-y-4 rounded-lg bg-white p-6 shadow-xl"
+            onSubmit={e => {
+              e.preventDefault()
+              if (period.status === 'open' && disposal.periodId === period.id && !disposeMut.isPending) {
+                disposeMut.mutate(disposal)
+              }
+            }}>
+            <h3 className="text-lg font-bold">处置资产 · {disposal.asset.name}</h3>
+            <p className="text-sm text-muted-foreground">
+              {period.year}年{period.month}月 · 当前净值 {fmt(disposal.asset.net_value)} 元。处置仅登记资产卡片，需另行制单。
+            </p>
+            <label className="block text-sm">处置日期
+              <input type="date" required value={disposal.date}
+                min={disposal.asset.purchase_date > bounds.min ? disposal.asset.purchase_date : bounds.min}
+                max={bounds.max} onChange={e => setDisposal({ ...disposal, date: e.target.value })}
+                className="mt-1 block w-full rounded-md border px-3 py-2" />
+            </label>
+            <label className="block text-sm">处置价款（元）
+              <input type="number" required min="0" step="0.01" value={disposal.amount}
+                onChange={e => setDisposal({ ...disposal, amount: e.target.value })}
+                className="mt-1 block w-full rounded-md border px-3 py-2" />
+            </label>
+            {disposeMut.isError && (
+              <p role="alert" className="text-sm text-red-600">{assetError(disposeMut.error, '处置失败，请核实日期和价款。')}</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={disposeMut.isPending} onClick={() => setDisposal(null)}
+                className="rounded-md border px-4 py-2 text-sm">取消</button>
+              <button type="submit" disabled={disposeMut.isPending || period.status !== 'open' || disposal.periodId !== period.id}
+                className="rounded-md bg-red-700 px-4 py-2 text-sm text-white disabled:opacity-50">确认处置</button>
+            </div>
+          </form>
+        </div>
       )}
       {/* Form Modal */}
       {showForm && (
@@ -213,7 +283,7 @@ export default function AssetList() {
                 </div>
                 <div>
                   <label className="block text-sm font-medium mb-1">购置日期</label>
-                  <input type="date" value={formDate} onChange={(e) => setFormDate(e.target.value)} className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent" required />
+                  <input type="date" disabled={!!editing} value={formDate} onChange={(e) => setFormDate(e.target.value)} className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent" required />
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-3">
@@ -287,6 +357,9 @@ export default function AssetList() {
                     <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_LABELS[a.status]?.color || 'bg-gray-100'}`}>
                       {STATUS_LABELS[a.status]?.label || a.status}
                     </span>
+                    {a.disposal_date && (
+                      <div className="text-xs text-muted-foreground">{a.disposal_date} · {fmt(a.disposal_amount ?? '0')} 元</div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right">
                     <div className="flex items-center justify-end gap-1">
@@ -301,12 +374,16 @@ export default function AssetList() {
                             <TrendingDown size={14} />
                             {a.depreciation_status ? DEPRECIATION_LABELS[a.depreciation_status] : '计提折旧'}
                           </button>
-                          <button onClick={() => { const pid = prompt('请输入期间ID:'); if (pid && confirm(`确定清理"${a.name}"吗？`)) disposeMut.mutate({ id: a.id, periodId: pid }) }} className="p-1.5 rounded hover:bg-red-50" title="清理">
+                          <button onClick={() => beginDisposal(a)} aria-label={'处置' + a.name}
+                            disabled={periodError || period?.status !== 'open' || disposeMut.isPending
+                              || ['before_purchase', 'inactive', 'later_recorded'].includes(a.depreciation_status ?? '')}
+                            className="rounded p-1.5 hover:bg-red-50 disabled:opacity-40" title="处置">
                             <Ban size={14} className="text-red-500" />
                           </button>
                         </>
                       )}
-                      <button onClick={() => openEdit(a)} className="p-1.5 rounded hover:bg-gray-100" title="编辑">
+                      <button onClick={() => openEdit(a)} disabled={a.status !== 'in_use'}
+                        className="p-1.5 rounded hover:bg-gray-100 disabled:opacity-40" title="编辑">
                         <Pencil size={14} className="text-muted-foreground" />
                       </button>
                     </div>

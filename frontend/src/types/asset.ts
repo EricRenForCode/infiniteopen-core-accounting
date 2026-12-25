@@ -12,6 +12,9 @@ export interface FixedAsset {
   depreciation_method: DepreciationMethodValue
   depreciation_status?: 'available' | 'recorded' | 'legacy_review' | 'later_recorded'
     | 'closed' | 'before_purchase' | 'inactive' | 'fully_depreciated' | null
+  disposal_date?: string | null
+  disposal_amount?: string | null
+  disposal_period_id?: string | null
   monthly_depreciation: string
   accumulated_depreciation: string
   net_value: string

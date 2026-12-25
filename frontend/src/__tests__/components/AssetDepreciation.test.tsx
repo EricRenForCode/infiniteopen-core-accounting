@@ -89,3 +89,21 @@ it('prevents double submission while a charge is pending', async () => {
   finish()
   await waitFor(() => expect(button).toBeEnabled())
 })
+
+it('uses the selected open month and the entered date and proceeds for disposal', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {} })
+  renderCard('recorded')
+  const button = await screen.findByRole('button', { name: '处置设备' })
+  fireEvent.click(button)
+  const date = screen.getByLabelText('处置日期')
+  expect(date).toHaveAttribute('max', '2026-06-30')
+  fireEvent.change(date, { target: { value: '2026-06-23' } })
+  fireEvent.change(screen.getByLabelText('处置价款（元）'), { target: { value: '700.27' } })
+  fireEvent.click(screen.getByRole('button', { name: '确认处置' }))
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/fixed-assets/asset-id/dispose', {
+    period_id: 'jun', disposal_date: '2026-06-23', disposal_amount: '700.27',
+  }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  fireEvent.change(screen.getByRole('combobox', { name: '折旧期间' }), { target: { value: 'may' } })
+  expect(await screen.findByRole('button', { name: '处置设备' })).toBeDisabled()
+})

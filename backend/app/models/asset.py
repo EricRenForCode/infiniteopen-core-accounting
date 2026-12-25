@@ -111,3 +111,24 @@ class FixedAssetDepreciation(Base, UUIDPrimaryKeyMixin):
         CheckConstraint("amount > 0", name="ck_fixed_asset_depreciation_positive"),
         Index("idx_fixed_asset_depreciations_period", "period_id"),
     )
+
+
+class FixedAssetDisposal(Base):
+    """One terminal event per asset. Pre-migration disposals have no event."""
+
+    __tablename__ = "fixed_asset_disposals"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("fixed_assets.id"), primary_key=True
+    )
+    period_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("periods.id"))
+    disposal_date: Mapped[date] = mapped_column(Date)
+    disposal_amount: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    recorded_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (
+        CheckConstraint("disposal_amount >= 0", name="ck_asset_disposal_nonnegative"),
+    )
