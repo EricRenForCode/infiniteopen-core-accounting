@@ -3,7 +3,7 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from uuid import UUID
 
 
@@ -55,7 +55,8 @@ class OpeningBalancesResponse(BaseModel):
     """GET /periods/{id}/opening-balances response."""
 
     period: PeriodSchema
-    editable: bool  # false once the period has posted activity / is closed
+    editable: bool
+    readonly_reason: Optional[str] = None
     rows: List[OpeningBalanceRow]
     total_debit: Decimal
     total_credit: Decimal
@@ -65,15 +66,19 @@ class OpeningBalancesResponse(BaseModel):
 class OpeningBalanceEntry(BaseModel):
     """One row in a PUT /periods/{id}/opening-balances request."""
 
+    model_config = ConfigDict(extra="forbid")
+
     account_id: UUID
-    opening_debit: Decimal = Field(default=Decimal("0"), ge=0)
-    opening_credit: Decimal = Field(default=Decimal("0"), ge=0)
+    opening_debit: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
+    opening_credit: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
 
 
 class OpeningBalancesUpdate(BaseModel):
-    """PUT /periods/{id}/opening-balances request body."""
+    """Full replacement. Omitted accounts are zero. Send an explicit [] to clear."""
 
-    entries: List[OpeningBalanceEntry] = Field(default_factory=list)
+    model_config = ConfigDict(extra="forbid")
+
+    entries: List[OpeningBalanceEntry]
 
 
 class CarryForwardRequest(BaseModel):

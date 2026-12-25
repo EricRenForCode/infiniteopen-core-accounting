@@ -101,31 +101,23 @@ async def test_close_period_success(
     async_session,
     test_period: Period,
     test_cash_account: Account,
-    test_expense_account: Account,
+    test_liability_account: Account,
 ):
-    """Close a clean period with only balanced posted vouchers — should succeed."""
-    # First, create an account balance with some values to carry forward
-    balance = AccountBalance(
-        id=uuid.uuid4(),
-        period_id=test_period.id,
-        account_id=test_cash_account.id,
-        opening_debit=Decimal("10000.00"),
-        opening_credit=Decimal("0"),
-        current_debit=Decimal("5000.00"),
-        current_credit=Decimal("2000.00"),
-        closing_debit=Decimal("13000.00"),
-        closing_credit=Decimal("0"),
-    )
-    async_session.add(balance)
+    """A balanced opening with no pending vouchers can be closed."""
+    async_session.add_all([
+        AccountBalance(
+            period_id=test_period.id, account_id=test_cash_account.id,
+            opening_debit=10000, closing_debit=10000,
+        ),
+        AccountBalance(
+            period_id=test_period.id, account_id=test_liability_account.id,
+            opening_credit=10000, closing_credit=10000,
+        ),
+    ])
     await async_session.commit()
-
-    resp = await client.post(
-        f"/api/v1/periods/{test_period.id}/close",
-        headers=auth_headers,
-    )
-    # May fail due to unposted drafts in other fixtures,
-    # or succeed if the period is clean enough
-    assert resp.status_code in (200, 409)
+    resp = await client.post(f"/api/v1/periods/{test_period.id}/close", headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "closed"
 
 
 @pytest.mark.asyncio
@@ -176,13 +168,17 @@ async def test_reopen_period(
     assert data["status"] == "open"
 
 
-async def _close_with_cash_balance(client, headers, db, cash, month):
+async def _close_with_cash_balance(client, headers, db, cash, payable, month):
     period = Period(id=uuid.uuid4(), year=2026, month=month, status="open")
     db.add_all([
         period,
         AccountBalance(
             period_id=period.id, account_id=cash.id,
             opening_debit=6000, closing_debit=6000,
+        ),
+        AccountBalance(
+            period_id=period.id, account_id=payable.id,
+            opening_credit=6000, closing_credit=6000,
         ),
     ])
     await db.commit()
@@ -194,9 +190,11 @@ async def _close_with_cash_balance(client, headers, db, cash, month):
 
 @pytest.mark.asyncio
 async def test_reopen_preserves_next_month_posting(
-    client, auth_headers, async_session, test_cash_account, audited_voucher,
+    client, auth_headers, async_session, test_cash_account, test_liability_account, audited_voucher,
 ):
-    may = await _close_with_cash_balance(client, auth_headers, async_session, test_cash_account, 5)
+    may = await _close_with_cash_balance(
+        client, auth_headers, async_session, test_cash_account, test_liability_account, 5,
+    )
     closed_at, closed_by = may.closed_at, may.closed_by
     posted = await client.post(f"/api/v1/vouchers/{audited_voucher.id}/post", headers=auth_headers)
     assert posted.status_code == 200, posted.text
@@ -243,16 +241,18 @@ async def test_reopen_blocks_posted_history_even_without_movements(
     ("open", 10, -10),  # Signed adjustments can cancel in an aggregate sum.
 ])
 async def test_reopen_checks_january_before_deleting_balances(
-    client, auth_headers, async_session, test_cash_account, status, debit, credit,
+    client, auth_headers, async_session, test_cash_account, test_liability_account, status, debit, credit,
 ):
     december = await _close_with_cash_balance(
-        client, auth_headers, async_session, test_cash_account, 12,
+        client, auth_headers, async_session, test_cash_account, test_liability_account, 12,
     )
     january = await async_session.scalar(
         select(Period).where(Period.year == 2027, Period.month == 1)
     )
     cash = await async_session.scalar(
-        select(AccountBalance).where(AccountBalance.period_id == january.id)
+        select(AccountBalance).where(
+            AccountBalance.period_id == january.id, AccountBalance.account_id == test_cash_account.id,
+        )
     )
     january.status = status
     cash.apply_movement(Decimal(debit), Decimal(credit))
@@ -271,9 +271,11 @@ async def test_reopen_checks_january_before_deleting_balances(
 
 @pytest.mark.asyncio
 async def test_reopen_with_draft_removes_only_carried_openings(
-    client, auth_headers, async_session, test_cash_account, test_expense_account, draft_voucher,
+    client, auth_headers, async_session, test_cash_account, test_expense_account, test_liability_account, draft_voucher,
 ):
-    may = await _close_with_cash_balance(client, auth_headers, async_session, test_cash_account, 5)
+    may = await _close_with_cash_balance(
+        client, auth_headers, async_session, test_cash_account, test_liability_account, 5,
+    )
     async_session.add(AccountBalance(
         period_id=draft_voucher.period_id, account_id=test_expense_account.id,
         opening_debit=20, closing_debit=20,
