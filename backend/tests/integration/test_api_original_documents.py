@@ -336,6 +336,14 @@ async def test_link_existing_voucher(client, auth_headers, draft_voucher):
     assert body["voucher_id"] == str(draft_voucher.id)
     assert body["status"] == "voucher_created"
 
+    # Linking after manual creation leaves the source and paper count alone.
+    detail = (await client.get(f"/api/v1/vouchers/{draft_voucher.id}", headers=auth_headers)).json()
+    listing = (await client.get("/api/v1/vouchers", headers=auth_headers)).json()
+    item = next(v for v in listing["items"] if v["id"] == str(draft_voucher.id))
+    assert detail["source"] == item["source"] == "manual"
+    assert detail["attachments"] == draft_voucher.attachments
+    assert detail["linked_document_ids"] == item["linked_document_ids"] == [doc["id"]]
+
     # Reverse lookup via voucher_id filter (used by VoucherDetail page)
     listed = await client.get(
         "/api/v1/original-documents",

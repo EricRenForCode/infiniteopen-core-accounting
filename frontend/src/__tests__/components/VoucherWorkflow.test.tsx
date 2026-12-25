@@ -97,6 +97,20 @@ describe('凭证送审和退回', () => {
     }))
   })
 
+  it('快捷键按最新输入保存草稿，不会送审', async () => {
+    api.post.mockResolvedValue({ data: initial })
+    search.mockReturnValue({ documentId: 'doc1' })
+    openPage('maker', 'draft', true)
+    const summary = await screen.findByDisplayValue('交通费')
+    fireEvent.change(summary, { target: { value: '交通费 明细补录' } })
+    fireEvent.keyDown(window, { ctrlKey: true, key: 'Enter' })
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1))
+    expect(api.post).toHaveBeenCalledWith('/vouchers', expect.objectContaining({
+      submit_for_review: false,
+      entries: expect.arrayContaining([expect.objectContaining({ summary: '交通费 明细补录' })]),
+    }))
+  })
+
   it('审核人不能审批或修改未送审的草稿', async () => {
     openPage('reviewer')
     await screen.findByText('草稿')

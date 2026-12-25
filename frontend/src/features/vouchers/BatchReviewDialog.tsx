@@ -4,6 +4,7 @@ import { useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { fen, yuan } from '@/lib/money'
 import type { Voucher } from './useVouchers'
+import { expectsDocuments, hasReviewDocuments } from './reviewReadiness'
 import { auxiliaryName } from './auxiliary'
 
 export type Batch = { action: 'audit' | 'post'; rows: Voucher[] }
@@ -24,10 +25,10 @@ export function BatchReviewDialog({ batch: { rows, action }, valid, onClose }: P
   const dialog = useRef<HTMLDialogElement>(null)
   const client = useQueryClient()
   const verb = action === 'audit' ? '审核' : '记账'
-  const documentRows = rows.filter(row => row.source === 'document')
+  const documentRows = rows.filter(expectsDocuments)
   const packets = useQueries({ queries: documentRows.map(row => voucherDocumentOptions(row.id)) })
   const docsById = new Map(documentRows.map((row, i) => [row.id, packets[i]]))
-  const ready = valid && packets.every(p => p.isSuccess && !p.isFetching && p.data.items.length > 0)
+  const ready = valid && packets.every((p, i) => p.isSuccess && !p.isFetching && hasReviewDocuments(documentRows[i], p.data.items))
   const entries = rows.flatMap(row => row.entries)
   const debit = entries.reduce((s, e) => s + fen(e.debit_amount), 0n)
   const credit = entries.reduce((s, e) => s + fen(e.credit_amount), 0n)
@@ -59,7 +60,7 @@ export function BatchReviewDialog({ batch: { rows, action }, valid, onClose }: P
       <div className="flex max-h-[85vh] flex-col">
         <div className="border-b p-5">
           <h3 id="batch-heading" className="text-lg font-semibold">批量{verb}{results ? '结果' : '确认'} · {rows.length} 张凭证</h3>
-          <p className="mt-1 text-sm font-mono">借方合计 {yuan(debit)}　贷方合计 {yuan(credit)}　元</p>
+          <p className="mt-1 text-sm font-mono">借方合计 {yuan(debit)} 元 · 贷方合计 {yuan(credit)} 元</p>
           {results ? (
             <p role="status" className="mt-2 text-sm">
               已{verb} {results.filter(x => !x).length} 张，未成功 {results.filter(Boolean).length} 张
@@ -106,7 +107,7 @@ export function BatchReviewDialog({ batch: { rows, action }, valid, onClose }: P
         <div className="flex items-center justify-end gap-3 border-t p-4 text-sm">
           {!results && !isPending && packets.some(p => p.isFetching) &&
             <span className="mr-auto">正在核对关联原单…</span>}
-          {!results && !isPending && packets.map((p, i) => !p.isFetching && (p.isError || !p.data?.items.length) && (
+          {!results && !isPending && packets.map((p, i) => !p.isFetching && (p.isError || !hasReviewDocuments(documentRows[i], p.data?.items)) && (
             <button key={documentRows[i].id} className="text-red-700" onClick={() => p.refetch()}>
               {documentRows[i].voucher_no} 原单缺失或加载失败，重新加载
             </button>

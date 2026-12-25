@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from app.models.account import Account
     from app.models.user import User
     from app.models.period import Period
+    from app.models.original_document import OriginalDocument
     from app.models.auxiliary import EntryAuxiliary
 
 
@@ -95,6 +96,9 @@ class Voucher(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         back_populates="voucher",
         cascade="all, delete-orphan",
         order_by="VoucherEntry.row_number",
+    )
+    original_documents: Mapped[List["OriginalDocument"]] = relationship(
+        "OriginalDocument", viewonly=True, order_by="OriginalDocument.id",
     )
     rejections: Mapped[List["VoucherRejection"]] = relationship(
         "VoucherRejection", order_by="VoucherRejection.rejected_at.desc()",

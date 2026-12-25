@@ -1,6 +1,6 @@
 import { auxiliaryEntity, auxiliaryInput } from './auxiliary'
 import { useVoucherSaved, voucherError, type CreateVoucherRequest, type Voucher, type VoucherEntry } from './useVouchers'
-import { useState, useEffect, useCallback, Fragment } from 'react'
+import { useState, useEffect, useEffectEvent, useCallback, Fragment } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
@@ -365,12 +365,13 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
     createMutation.mutate(body)
   }
 
-  // Keyboard shortcut: Ctrl+Enter to save
+  // The shortcut always saves a draft using the latest form values.
+  const saveDraft = useEffectEvent(() => handleSubmit(true))
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault()
-        handleSubmit(true)
+        saveDraft()
       }
       // Ctrl+N to add row
       if (!editing?.reversed_voucher_id && !createMutation.isPending && (e.ctrlKey || e.metaKey) && e.key === 'n') {
@@ -380,7 +381,7 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [entries, date, attachments, currentPeriod, isBalanced, dateError, sourceIssueDate, sourcePending, createMutation.isPending, editing, search?.documentId])
+  }, [addRow, createMutation.isPending, editing?.reversed_voucher_id])
 
   if (periodLoading) {
     return (
@@ -404,7 +405,7 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
 
       {editing?.rejections?.[0] && (
         <p className="mb-4 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 whitespace-pre-wrap break-words">
-          上次退回意见 · {editing.rejections[0].reviewer_name}　{editing.rejections[0].reason}
+          上次退回意见 · {editing.rejections[0].reviewer_name} · {editing.rejections[0].reason}
         </p>
       )}
 
@@ -503,7 +504,7 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
                         className="w-full rounded border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent"
                       />
                       {(entry.quantity != null || entry.price != null) && (
-                        <p className="text-xs text-muted-foreground">数量 {entry.quantity ?? '—'}　单价 {entry.price ?? '—'}</p>
+                        <p className="text-xs text-muted-foreground">数量 {entry.quantity ?? '—'} · 单价 {entry.price ?? '—'}</p>
                       )}
                     </td>
                     <td className="px-1 py-1">
