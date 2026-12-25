@@ -12,6 +12,7 @@ SQLite limitations: no SELECT FOR UPDATE support (post/reverse tests xfail).
 
 import os
 import uuid
+from pathlib import Path
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import AsyncGenerator, Optional
@@ -50,25 +51,25 @@ def _compile_uuid_sqlite(type_, compiler, **kw):
 _orig_uuid_rp = PG_UUID.result_processor
 _orig_uuid_bp = PG_UUID.bind_processor
 
-def _sqlite_uuid_result_processor(dialect, coltype):
+def _sqlite_uuid_result_processor(self, dialect, coltype):
     if dialect.name == "sqlite":
         def process(value):
             if value is None: return None
             if isinstance(value, uuid.UUID): return value
             return uuid.UUID(value) if isinstance(value, str) else value
         return process
-    return _orig_uuid_rp(dialect, coltype)
+    return _orig_uuid_rp(self, dialect, coltype)
 
-def _sqlite_uuid_bind_processor(dialect):
+def _sqlite_uuid_bind_processor(self, dialect):
     if dialect.name == "sqlite":
         def process(value):
             if value is None: return None
             return str(value)
         return process
-    return _orig_uuid_bp(dialect)
+    return _orig_uuid_bp(self, dialect)
 
-PG_UUID.result_processor = staticmethod(_sqlite_uuid_result_processor)
-PG_UUID.bind_processor = staticmethod(_sqlite_uuid_bind_processor)
+PG_UUID.result_processor = _sqlite_uuid_result_processor
+PG_UUID.bind_processor = _sqlite_uuid_bind_processor
 
 
 # ── Imports ──────────────────────────────────────────────────
@@ -90,8 +91,46 @@ from app.models.system_param import SystemParam
 
 # ── Engine ───────────────────────────────────────────────────
 
+def _upgrade_test_schema(connection):
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    cfg.attributes["connection"] = connection
+    command.upgrade(cfg, "head")
+
+
 @pytest_asyncio.fixture
 async def engine():
+    # An explicit test URL opts into real locking, constraints and migrations.
+    # Never fall back to the application's DATABASE_URL.
+    url = os.environ.get("CA_TEST_POSTGRES_URL")
+    if url:
+        from sqlalchemy.engine import make_url
+        from sqlalchemy.schema import CreateSchema, DropSchema
+
+        target = make_url(url)
+        if target.drivername != "postgresql+asyncpg" or not (target.database or "").startswith("ca_test_"):
+            raise ValueError("CA_TEST_POSTGRES_URL requires a dedicated ca_test_* database (asyncpg)")
+        schema = "case_" + uuid.uuid4().hex
+        eng = create_async_engine(
+            target,
+            connect_args={"server_settings": {"search_path": schema, "lock_timeout": "10s"}},
+        )
+        try:
+            async with eng.begin() as conn:
+                await conn.execute(CreateSchema(schema))
+                await conn.run_sync(_upgrade_test_schema)
+            try:
+                yield eng
+            finally:
+                async with eng.begin() as conn:
+                    await conn.execute(DropSchema(schema, cascade=True))
+        finally:
+            await eng.dispose()
+        return
+
     # Fresh in-memory DB per test for isolation. StaticPool keeps a single
     # shared connection so seed sessions and API request sessions see the
     # same in-memory database.
@@ -302,7 +341,8 @@ async def test_quantity_account(async_session: AsyncSession) -> Account:
     if not acct:
         acct = Account(id=uuid.uuid4(), code="1405", name="库存商品", level=1,
                        type="asset", dc_type="D", is_quantity=True, is_enabled=True)
-        async_session.add(acct); await async_session.flush()
+        async_session.add(acct)
+        await async_session.commit()
     return acct
 
 @pytest_asyncio.fixture

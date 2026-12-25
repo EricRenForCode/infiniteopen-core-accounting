@@ -147,3 +147,15 @@ uv run pytest
 # Run with coverage
 uv run pytest --cov=app
 ```
+
+### 财务回归测试（PostgreSQL）
+
+在 `backend/` 下指定独立测试库运行。库名须以 `ca_test_` 开头，测试用户需要该库的建 schema 权限。
+
+```bash
+createdb ca_test_finance
+CA_TEST_POSTGRES_URL=postgresql+asyncpg://localhost/ca_test_finance \
+  uv run pytest -q -k 'test_p0_ or test_balance_posting'
+```
+
+每个用例创建独立 schema，执行 Alembic 迁移，结束后删除该 schema。未提供 `CA_TEST_POSTGRES_URL` 时，测试仍使用内存 SQLite。并发锁和数据库约束应在 PostgreSQL 上验证。
