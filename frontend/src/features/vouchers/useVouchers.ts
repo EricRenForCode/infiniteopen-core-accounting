@@ -1,3 +1,4 @@
+import type { AuxiliaryInput, AuxiliaryResult } from './auxiliary'
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import api from '@/lib/api'
 
@@ -24,12 +25,7 @@ export interface VoucherEntry {
   summary: string
   debit_amount: string
   credit_amount: string
-  auxiliaries: Array<{
-    id: string
-    aux_type: string
-    aux_entity_id: string
-    aux_entity_name: string
-  }>
+  auxiliaries: AuxiliaryResult[]
 }
 
 export interface Voucher {
@@ -68,7 +64,7 @@ export interface CreateVoucherRequest {
     summary: string
     debit_amount: string
     credit_amount: string
-    auxiliaries: Array<{ aux_type: string; aux_entity_id: string }>
+    auxiliaries: AuxiliaryInput[]
   }>
 }
 

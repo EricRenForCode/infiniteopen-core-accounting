@@ -1,3 +1,4 @@
+import type { AuxiliaryInput, AuxiliaryResult } from '@/features/vouchers/auxiliary'
 import type { VoucherStatusType, VoucherSourceType, ReversalTypeValue } from '@/lib/constants'
 
 export interface Voucher {
@@ -31,7 +32,7 @@ export interface VoucherEntry {
   credit_amount: string
   quantity?: string
   price?: string
-  auxiliaries?: AuxiliaryRef[]
+  auxiliaries?: AuxiliaryResult[]
 }
 
 export interface AccountBrief {
@@ -41,18 +42,6 @@ export interface AccountBrief {
   level: number
   type: string
   dc_type: string
-}
-
-export interface AuxiliaryRef {
-  aux_type: string
-  aux_entity_id: string
-  entity?: AuxEntityBrief
-}
-
-export interface AuxEntityBrief {
-  id: string
-  code: string
-  name: string
 }
 
 export interface VoucherListParams {
@@ -80,7 +69,7 @@ export interface CreateEntryRequest {
   summary: string
   debit_amount: string
   credit_amount: string
-  auxiliaries?: AuxiliaryRef[]
+  auxiliaries?: AuxiliaryInput[]
 }
 
 export interface VoucherTemplate {

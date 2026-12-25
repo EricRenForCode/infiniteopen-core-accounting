@@ -71,7 +71,6 @@ async def test_create_voucher_success(
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(reason="ValueError serialization bug in error handler", strict=False)
 async def test_create_voucher_unbalanced(
     client: AsyncClient,
     auth_headers: dict,
@@ -79,7 +78,7 @@ async def test_create_voucher_unbalanced(
     test_cash_account: Account,
     test_expense_account: Account,
 ):
-    """Unbalanced voucher is validated by schema model_validator (422 or error handler)."""
+    """An unbalanced voucher must fail request validation."""
     payload = {
         "date": "2026-06-15",
         "period_id": str(test_period.id),
@@ -104,9 +103,7 @@ async def test_create_voucher_unbalanced(
         ],
     }
     resp = await client.post("/api/v1/vouchers", json=payload, headers=auth_headers)
-    # The CreateVoucherRequest validator checks balance → 422
-    # If the error handler has a bug, it may return 500
-    assert resp.status_code in (201, 422, 500), f"Got {resp.status_code}: {resp.text}"
+    assert resp.status_code == 422, resp.text
 
 
 @pytest.mark.asyncio
@@ -567,7 +564,6 @@ async def test_list_vouchers_filter_by_status(
 # ── Update ────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(reason="DELETE + recreate entries causes transaction issue on SQLite", strict=False)
 async def test_update_draft_voucher(
     client: AsyncClient,
     auth_headers: dict,
@@ -605,7 +601,9 @@ async def test_update_draft_voucher(
     assert resp.status_code == 200
     data = resp.json()
     assert data["attachments"] == 5
-    assert len(data["entries"]) == 2
+    debit, credit = data["entries"]
+    assert debit["summary"] == credit["summary"] == "更新差旅费"
+    assert Decimal(debit["debit_amount"]) == Decimal(credit["credit_amount"]) == 3000
 
 
 @pytest.mark.asyncio

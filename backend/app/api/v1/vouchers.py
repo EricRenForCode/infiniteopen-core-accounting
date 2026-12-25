@@ -18,16 +18,16 @@ import math
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
 from app.models.user import User
-from app.models.voucher import Voucher, VoucherEntry, VoucherTemplate
+from app.models.voucher import Voucher, VoucherEntry
 from app.models.period import Period
 from app.models.account import Account
 from app.models.auxiliary import EntryAuxiliary
@@ -36,11 +36,20 @@ from app.schemas.common import PaginatedResponse
 from app.schemas.voucher import (
     CreateVoucherRequest,
     ExportVoucherRequest,
-    ImportVoucherRequest,
     UpdateVoucherRequest,
     VoucherEntryResponse,
+    VoucherEntrySchema,
     VoucherListParams,
     VoucherResponse,
+)
+from app.services.voucher_validation import (
+    AUXILIARIES,
+    VoucherValidationError,
+    load_accounts,
+    validate_date,
+    validate_entry,
+    validate_group,
+    validate_voucher,
 )
 
 router = APIRouter()
@@ -139,6 +148,7 @@ async def _reload_voucher_full(db: AsyncSession, voucher_id) -> Voucher:
             .selectinload(EntryAuxiliary.project),
         )
         .where(Voucher.id == voucher_id)
+        .execution_options(populate_existing=True)
     )
     return result.unique().scalar_one()
 
@@ -165,7 +175,7 @@ async def _lock_voucher_for_transition(
 
     voucher = await db.scalar(
         select(Voucher)
-        .options(selectinload(Voucher.entries).selectinload(VoucherEntry.account))
+        .options(selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries))
         .where(
             Voucher.id == voucher_id,
             Voucher.period_id == period.id,
@@ -177,6 +187,39 @@ async def _lock_voucher_for_transition(
     if voucher is None:
         raise HTTPException(status_code=404, detail="凭证不存在")
     return voucher, period
+
+
+async def _lock_period_for_write(db: AsyncSession, period_id: UUID) -> Period | None:
+    return await db.scalar(
+        select(Period).where(Period.id == period_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+
+
+async def _validate_draft(
+    db: AsyncSession, period: Period, voucher_date: date,
+    entries: list[VoucherEntrySchema] | list[VoucherEntry],
+) -> None:
+    try:
+        await validate_voucher(db, period, voucher_date, entries)
+    except VoucherValidationError as exc:
+        row = f"第{exc.row_number}行" if exc.row_number is not None else ""
+        raise HTTPException(status_code=404 if exc.missing_account else 400, detail=f"{row}{exc}") from exc
+
+
+def _new_entry(entry: VoucherEntrySchema) -> VoucherEntry:
+    return VoucherEntry(
+        **entry.model_dump(exclude={"auxiliaries"}),
+        auxiliaries=[EntryAuxiliary(**aux.model_dump()) for aux in entry.auxiliaries],
+    )
+
+
+async def _validate_locked_voucher(db: AsyncSession, voucher: Voucher, period: Period) -> None:
+    try:
+        await validate_voucher(db, period, voucher.date, voucher.entries)
+    except VoucherValidationError as exc:
+        row = f"第{exc.row_number}行" if exc.row_number is not None else ""
+        raise HTTPException(status_code=409, detail=f"凭证 {voucher.voucher_no} {row}{exc}") from exc
 
 
 async def _generate_voucher_no(
@@ -293,106 +336,26 @@ async def create_voucher(
     _: bool = Depends(require_permission("voucher:create")),
 ) -> VoucherResponse:
     """Create a new voucher (draft status)."""
-    from sqlalchemy.orm import selectinload
-
-    # 1. Validate period is open
-    period_result = await db.execute(
-        select(Period).where(Period.id == body.period_id)
-    )
-    period = period_result.scalar_one_or_none()
+    period = await _lock_period_for_write(db, body.period_id)
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
     if period.status != "open":
         raise HTTPException(status_code=409, detail="会计期间已结账，无法创建凭证")
 
-    # 2. Validate voucher date is within period
-    if body.date.year != period.year or body.date.month != period.month:
-        raise HTTPException(
-            status_code=400,
-            detail=f"凭证日期 {body.date} 不在期间 {period.year}-{period.month:02d} 范围内",
-        )
-
-    # 3. Validate all accounts exist and are enabled
-    account_ids = {e.account_id for e in body.entries}
-    acct_result = await db.execute(
-        select(Account).where(Account.id.in_(account_ids))
-    )
-    accounts = {a.id: a for a in acct_result.scalars().all()}
-    missing = account_ids - set(accounts.keys())
-    if missing:
-        raise HTTPException(status_code=404, detail=f"科目不存在: {missing}")
-    for aid, acct in accounts.items():
-        if not acct.is_enabled:
-            raise HTTPException(status_code=400, detail=f"科目 {acct.code} {acct.name} 已禁用")
-
-    # 4. Generate voucher_no
-    voucher_no = await _generate_voucher_no(db, period)
-
-    # 5. Create voucher
+    await _validate_draft(db, period, body.date, body.entries)
     voucher = Voucher(
-        voucher_no=voucher_no,
+        voucher_no=await _generate_voucher_no(db, period),
         date=body.date,
-        period_id=body.period_id,
+        period_id=period.id,
         attachments=body.attachments,
         status="draft",
         creator_id=current_user.id,
         source="manual",
+        entries=[_new_entry(entry) for entry in body.entries],
     )
     db.add(voucher)
-    await db.flush()  # get voucher.id
-
-    # 6. Create entries + auxiliaries
-    for entry_data in body.entries:
-        entry = VoucherEntry(
-            voucher_id=voucher.id,
-            row_number=entry_data.row_number,
-            account_id=entry_data.account_id,
-            summary=entry_data.summary,
-            debit_amount=entry_data.debit_amount,
-            credit_amount=entry_data.credit_amount,
-            quantity=entry_data.quantity,
-            price=entry_data.price,
-        )
-        db.add(entry)
-        await db.flush()
-
-        for aux_data in entry_data.auxiliaries:
-            aux = EntryAuxiliary(
-                entry_id=entry.id,
-                aux_type=aux_data.aux_type,
-                department_id=aux_data.department_id,
-                individual_id=aux_data.individual_id,
-                counterparty_id=aux_data.counterparty_id,
-                project_id=aux_data.project_id,
-            )
-            db.add(aux)
-
     await db.flush()
-
-    # 7. Reload with relationships
-    result = await db.execute(
-        select(Voucher)
-        .options(
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.account),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.department),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.individual),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.counterparty),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.project),
-        )
-        .where(Voucher.id == voucher.id)
-    )
-    voucher = result.unique().scalar_one()
-
-    return _voucher_to_response(voucher)
+    return _voucher_to_response(await _reload_voucher_full(db, voucher.id))
 
 
 @router.get("/{voucher_id}", response_model=VoucherResponse)
@@ -439,109 +402,31 @@ async def update_voucher(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:create")),
 ) -> VoucherResponse:
-    """Update voucher (only if status=draft).
-
-    Permission: voucher:edit:own (own vouchers) or voucher:edit:any (all).
-    §7.1 constraint: posted vouchers are immutable — reject edit attempts.
-    """
-    from sqlalchemy.orm import selectinload
-
-    # 1. Load voucher
-    result = await db.execute(
-        select(Voucher)
-        .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    voucher = result.scalar_one_or_none()
-    if not voucher:
-        raise HTTPException(status_code=404, detail="凭证不存在")
-
-    # 2. Assert draft status (posted/audited vouchers are immutable)
+    """Validate the complete resulting draft before replacing any entries."""
+    voucher, period = await _lock_voucher_for_transition(db, voucher_id)
     if voucher.status != "draft":
         raise HTTPException(status_code=409, detail=f"凭证状态为 {voucher.status}，不可编辑")
-
-    # 3. Permission check: creator can edit own, or need voucher:edit:any
     if voucher.creator_id != current_user.id:
-        # Editing someone else's voucher — require voucher:edit:any
-        from app.core.security import require_permission
-        # If we got here with voucher:create permission, check edit:any separately
-        # For now, reject non-creator edits (voucher:edit:any check done via dependency)
         raise HTTPException(status_code=403, detail="只能编辑自己创建的凭证")
+    if period.status != "open":
+        raise HTTPException(status_code=409, detail="会计期间已结账，无法编辑凭证")
 
-    if voucher.reversed_voucher_id is not None:
-        if body.entries is not None:
-            raise HTTPException(status_code=409, detail="全额冲销分录不可修改，请删除草稿后重新冲销")
-        if body.date:
-            period = await db.get(Period, voucher.period_id)
-            if (body.date.year, body.date.month) != (period.year, period.month):
-                raise HTTPException(status_code=400, detail="冲销日期必须在原凭证期间内")
+    if voucher.reversed_voucher_id is not None and body.entries is not None:
+        raise HTTPException(status_code=409, detail="全额冲销分录不可修改，请删除草稿后重新冲销")
 
-    # 4. Update fields
-    if body.date:
-        voucher.date = body.date
+    voucher_date = body.date or voucher.date
+    entries = body.entries if body.entries is not None else voucher.entries
+    await _validate_draft(db, period, voucher_date, entries)
+    voucher.date = voucher_date
     if body.attachments is not None:
         voucher.attachments = body.attachments
-
-    # 5. If entries provided: delete old, recreate from body
-    if body.entries:
-        # Delete old entries
-        for old_entry in list(voucher.entries):
-            await db.delete(old_entry)
-        await db.flush()
-
-        # Create new entries
-        for entry_data in body.entries:
-            entry = VoucherEntry(
-                voucher_id=voucher.id,
-                row_number=entry_data.row_number,
-                account_id=entry_data.account_id,
-                summary=entry_data.summary,
-                debit_amount=entry_data.debit_amount,
-                credit_amount=entry_data.credit_amount,
-                quantity=entry_data.quantity,
-                price=entry_data.price,
-            )
-            db.add(entry)
-            await db.flush()
-
-            for aux_data in entry_data.auxiliaries:
-                aux = EntryAuxiliary(
-                    entry_id=entry.id,
-                    aux_type=aux_data.aux_type,
-                    department_id=aux_data.department_id,
-                    individual_id=aux_data.individual_id,
-                    counterparty_id=aux_data.counterparty_id,
-                    project_id=aux_data.project_id,
-                )
-                db.add(aux)
+    if body.entries is not None:
+        # Both collections were eager-loaded under the voucher lock. ORM
+        # delete-orphan cascades remove replaced auxiliaries before their entries.
+        voucher.entries = [_new_entry(entry) for entry in body.entries]
 
     await db.flush()
-
-    # 6. Reload with relationships
-    result = await db.execute(
-        select(Voucher)
-        .options(
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.account),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.department),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.individual),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.counterparty),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.project),
-        )
-        .where(Voucher.id == voucher_id)
-    )
-    voucher = result.unique().scalar_one()
-
-    return _voucher_to_response(voucher)
+    return _voucher_to_response(await _reload_voucher_full(db, voucher.id))
 
 
 @router.delete("/{voucher_id}")
@@ -593,8 +478,8 @@ async def audit_voucher(
 
     Logic (§7.1 pre-condition):
     1. Verify voucher exists and status=draft
-    2. Verify voucher is balanced (total debit == total credit)
-    3. Verify period is open
+    2. Verify auditor is not the creator
+    3. Verify period, date, entries, accounts and auxiliaries
     4. Set status='audited', auditor_id=current_user.id
     5. Return voucher
     """
@@ -614,18 +499,8 @@ async def audit_voucher(
     if period.status != "open":
         raise HTTPException(status_code=409, detail="会计期间已结账，无法审核凭证")
 
-    # 5. Verify balance: sum(debit) == sum(credit)
-    total_debit = sum(
-        (e.debit_amount for e in voucher.entries), Decimal("0")
-    )
-    total_credit = sum(
-        (e.credit_amount for e in voucher.entries), Decimal("0")
-    )
-    if total_debit != total_credit:
-        raise HTTPException(
-            status_code=409,
-            detail=f"凭证借贷不平衡：借方合计 {total_debit}，贷方合计 {total_credit}",
-        )
+    # 5. Recheck imported and historical drafts against the current chart.
+    await _validate_locked_voucher(db, voucher, period)
 
     # 6. Set status and auditor
     voucher.status = "audited"
@@ -676,10 +551,10 @@ async def post_voucher(
     """Post a voucher to the ledger (status: audited → posted).
 
     §7.1 — Core accounting operation executed within the request transaction:
-    1. Lock the period, then the voucher, and load its entries + accounts
+    1. Lock the period, then the voucher, and load its entries + auxiliaries
     2. Verify voucher.status == 'audited'
     3. Reject vouchers that already have a posting timestamp
-    4. Verify period is open
+    4. Verify period, date, entries, accounts and auxiliaries
     5. Set voucher.status = 'posted', voucher.posted_at = NOW()
     6. Aggregate entries by account_id (reduce row-lock contention)
     7. For each account: upsert AccountBalance with SELECT FOR UPDATE
@@ -705,6 +580,8 @@ async def post_voucher(
     if period.status != "open":
         raise HTTPException(status_code=409, detail="会计期间已结账，无法记账")
 
+    # Validate before mutating either side of the reversal or any balances.
+    await _validate_locked_voucher(db, voucher, period)
     if voucher.reversed_voucher_id is not None:
         original = await _lock_reversal_original(db, period, voucher.reversed_voucher_id, voucher)
         original.status = "reversed"
@@ -717,11 +594,6 @@ async def post_voucher(
     # 6. Aggregate entries by account_id (reduce row-lock count)
     account_totals: dict[UUID, dict[str, Decimal]] = {}
     for entry in voucher.entries:
-        acct = entry.account
-        if not acct:
-            raise HTTPException(
-                status_code=500, detail=f"分录科目不存在: entry {entry.id}"
-            )
         key = entry.account_id
         if key not in account_totals:
             account_totals[key] = {
@@ -925,6 +797,94 @@ async def print_voucher(
     )
 
 
+def _read_import_groups(content: bytes) -> dict[str, list[tuple[int, dict[str, str]]]]:
+    """Group before validation so even a malformed first/last row rejects its voucher."""
+    import io
+    from contextlib import closing
+    from openpyxl import load_workbook
+
+    required = ("voucher_no", "date", "account_code", "summary", "debit_amount", "credit_amount")
+    optional = [attr + "_code" for attr, _ in AUXILIARIES.values()]
+    groups = {}
+    try:
+        with closing(load_workbook(io.BytesIO(content), read_only=True)) as wb:
+            # Some spreadsheet writers omit dimensions or report a truncated
+            # range. Always read through the end, including trailing bad rows.
+            sheet = wb.active
+            sheet.reset_dimensions()
+            rows = sheet.iter_rows()
+            headers = [str(c.value or "").strip().lower() for c in next(rows, ())]
+            columns = {}
+            for name in (*required, *optional):
+                if name not in headers:
+                    if name in required:
+                        raise HTTPException(status_code=400, detail=f"缺少必需列: {name}")
+                    continue
+                if headers.count(name) != 1:
+                    raise HTTPException(status_code=400, detail=f"重复列: {name}")
+                columns[name] = headers.index(name)
+
+            for index, cells in enumerate(rows, start=2):
+                row = {}
+                for name, col in columns.items():
+                    if col >= len(cells):
+                        row[name] = ""
+                        continue
+                    cell = cells[col]
+                    value = cell.value
+                    if cell.data_type in ("e", "f"):
+                        # A formula without a cached value must never become a blank zero.
+                        row["invalid_column"] = name
+                    if name == "date" and isinstance(value, datetime):
+                        value = value.date()
+                    row[name] = "" if value is None else str(value).strip()
+                if any(row.values()):
+                    groups.setdefault(row["voucher_no"], []).append((index, row))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="无法解析 Excel 文件") from exc
+
+    if not groups:
+        raise HTTPException(status_code=400, detail="Excel 文件至少需要表头和数据行")
+    return groups
+
+
+def _import_date(value: str) -> date:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d" if "-" in value else "%Y%m%d").date()
+    except ValueError as exc:
+        raise VoucherValidationError(f"日期格式错误: {value}") from exc
+
+
+def _import_entry(
+    number: int, row: dict[str, str], accounts: dict[str, tuple[Account, bool]],
+    archives: dict[str, dict[str, UUID]],
+) -> VoucherEntrySchema:
+    code = row["account_code"]
+    if code not in accounts:
+        raise VoucherValidationError(f"科目代码不存在: {code}")
+    account, is_parent = accounts[code]
+    auxiliaries = []
+    for kind, (attr, _) in AUXILIARIES.items():
+        archive_code = row.get(attr + "_code")
+        if not archive_code:
+            continue
+        archive_id = archives[kind].get(archive_code)
+        if archive_id is None:
+            raise VoucherValidationError(f"{kind}辅助核算档案不存在或已禁用: {archive_code}")
+        auxiliaries.append({"aux_type": kind, attr + "_id": archive_id})
+
+    return validate_entry({
+        "row_number": number,
+        "account_id": account.id,
+        "summary": row["summary"],
+        "debit_amount": row["debit_amount"] or "0",
+        "credit_amount": row["credit_amount"] or "0",
+        "auxiliaries": auxiliaries,
+    }, account, is_parent)
+
+
 @router.post("/import")
 async def import_vouchers(
     file: UploadFile,
@@ -933,180 +893,87 @@ async def import_vouchers(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:create")),
 ) -> dict:
-    """Import vouchers from Excel file.
+    """Import complete drafts grouped by voucher_no.
 
-    Expected Excel columns:
-      voucher_no | date | account_code | summary | debit_amount | credit_amount
-
-    Rows with the same voucher_no are grouped into a single voucher.
+    Required: voucher_no, date, account_code, summary, debit_amount, credit_amount.
+    Auxiliary archive codes: department_code, individual_code, counterparty_code,
+    project_code. Supply all types required by each account.
     """
-    import io
-    from datetime import date as dt_date
-    from openpyxl import load_workbook
-    from decimal import Decimal, InvalidOperation
+    from sqlalchemy.exc import DataError, IntegrityError
 
-    # 1. Read Excel
-    content = await file.read()
-    try:
-        wb = load_workbook(io.BytesIO(content), data_only=True)
-        ws = wb.active
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"无法解析 Excel 文件: {str(e)}")
+    groups = _read_import_groups(await file.read())
+    # Serialize with close and other imports before checking the period's status.
+    period = await _lock_period_for_write(db, period_id)
+    if period is None or period.status != "open":
+        message = "会计期间不存在" if period is None else "会计期间已结账，无法导入凭证"
+        return {
+            "imported": 0, "skipped": len(groups),
+            "errors": [{"voucher_no": no, "row": rows[0][0], "error": message}
+                       for no, rows in groups.items()],
+        }
 
-    # 2. Parse header row
-    rows = list(ws.iter_rows(min_row=1, values_only=True))
-    if len(rows) < 2:
-        raise HTTPException(status_code=400, detail="Excel 文件至少需要表头和数据行")
+    # Resolve codes once per workbook. Hold shared locks through draft creation.
+    def codes(column: str) -> set[str]:
+        return {row[column] for rows in groups.values() for _, row in rows if row.get(column)}
 
-    headers = [str(h).lower().strip() if h else '' for h in rows[0]]
-    expected = ['voucher_no', 'date', 'account_code', 'summary', 'debit_amount', 'credit_amount']
-    col_map = {}
-    for exp in expected:
-        if exp in headers:
-            col_map[exp] = headers.index(exp)
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail=f"缺少必需列: {exp}。期望列: {', '.join(expected)}",
-            )
-
-    # 3. Pre-load accounts by code
-    acct_result = await db.execute(
-        select(Account).where(Account.is_enabled == True)
-    )
-    accounts_by_code: dict[str, Account] = {
-        a.code: a for a in acct_result.scalars().all()
+    accounts = {
+        account.code: (account, is_parent)
+        for account, is_parent in await load_accounts(db, Account.code.in_(codes("account_code")))
     }
+    archives = {}
+    for kind, (attr, model) in AUXILIARIES.items():
+        requested = codes(attr + "_code")
+        if requested:
+            archives[kind] = dict((await db.execute(
+                select(model.code, model.id)
+                .where(model.code.in_(requested), model.is_enabled.is_(True))
+                .order_by(model.id).with_for_update(read=True)
+            )).all())
 
-    # 4. Parse rows, group by voucher_no
-    errors: list[dict] = []
-    voucher_groups: dict[str, list[dict]] = {}
-
-    for row_idx, row in enumerate(rows[1:], start=2):
-        try:
-            voucher_no = str(row[col_map['voucher_no']] or '').strip()
-            if not voucher_no:
-                errors.append({"row": row_idx, "error": "凭证号为空"})
-                continue
-
-            date_str = str(row[col_map['date']] or '').strip()
-            try:
-                from datetime import datetime
-                if '-' in date_str:
-                    voucher_date = datetime.strptime(date_str, '%Y-%m-%d').date()
-                else:
-                    voucher_date = datetime.strptime(date_str, '%Y%m%d').date()
-            except ValueError:
-                errors.append({"row": row_idx, "error": f"日期格式错误: {date_str}"})
-                continue
-
-            account_code = str(row[col_map['account_code']] or '').strip()
-            if account_code not in accounts_by_code:
-                errors.append({"row": row_idx, "error": f"科目代码不存在: {account_code}"})
-                continue
-
-            summary = str(row[col_map['summary']] or '').strip()
-            if not summary:
-                errors.append({"row": row_idx, "error": "摘要为空"})
-                continue
-
-            try:
-                debit = Decimal(str(row[col_map['debit_amount']] or 0))
-                credit = Decimal(str(row[col_map['credit_amount']] or 0))
-            except (InvalidOperation, ValueError):
-                errors.append({"row": row_idx, "error": "金额格式错误"})
-                continue
-
-            if debit == 0 and credit == 0:
-                errors.append({"row": row_idx, "error": "借贷金额均为0"})
-                continue
-
-            if debit > 0 and credit > 0:
-                errors.append({"row": row_idx, "error": "借贷金额互斥（不能同时大于0）"})
-                continue
-
-            entry = {
-                "row": row_idx,
-                "voucher_no": voucher_no,
-                "date": voucher_date,
-                "account_code": account_code,
-                "summary": summary,
-                "debit": debit,
-                "credit": credit,
-            }
-
-            if voucher_no not in voucher_groups:
-                voucher_groups[voucher_no] = []
-            voucher_groups[voucher_no].append(entry)
-
-        except Exception as e:
-            errors.append({"row": row_idx, "error": str(e)})
-
-    # 5. Validate and create vouchers
     imported = 0
-    for voucher_no, entries_data in voucher_groups.items():
-        # Check: all entries have same date
-        dates = {e['date'] for e in entries_data}
-        if len(dates) > 1:
-            errors.append({"voucher_no": voucher_no, "error": "同一凭证号下有不同日期"})
-            continue
-        voucher_date = dates.pop()
+    errors = []
+    for voucher_no, rows in groups.items():
+        voucher_date = None
+        entries = []
+        for number, (index, row) in enumerate(rows, start=1):
+            try:
+                if not voucher_no or len(voucher_no) > 20:
+                    raise VoucherValidationError("凭证号应为1至20个字符")
+                if "invalid_column" in row:
+                    raise VoucherValidationError(f"列 {row['invalid_column']} 包含公式或错误值，请填入实际值")
+                line_date = _import_date(row["date"])
+                validate_date(period, line_date)
+                if voucher_date is not None and voucher_date != line_date:
+                    raise VoucherValidationError("同一凭证号下有不同日期")
+                voucher_date = line_date
+                entries.append(_import_entry(number, row, accounts, archives))
+            except VoucherValidationError as exc:
+                errors.append({"voucher_no": voucher_no, "row": index, "error": str(exc)})
 
-        # Validate balance
-        total_debit = sum(e['debit'] for e in entries_data)
-        total_credit = sum(e['credit'] for e in entries_data)
-        if abs(total_debit - total_credit) > Decimal('0.01'):
-            errors.append({
-                "voucher_no": voucher_no,
-                "error": f"借贷不平衡：借{total_debit} 贷{total_credit}",
-            })
+        if len(entries) != len(rows):
             continue
 
-        # Create voucher
         try:
-            period_result = await db.execute(
-                select(Period).where(Period.id == period_id)
-            )
-            period = period_result.scalar_one_or_none()
-            if not period or period.status != "open":
-                errors.append({"voucher_no": voucher_no, "error": "会计期间未开启"})
-                continue
-
-            voucher = Voucher(
-                voucher_no=voucher_no,
-                date=voucher_date,
-                period_id=period_id,
-                attachments=0,
-                status="draft",
-                creator_id=current_user.id,
-                source="import",
-            )
-            db.add(voucher)
-            await db.flush()
-
-            for i, ed in enumerate(entries_data, start=1):
-                account = accounts_by_code[ed['account_code']]
-                entry = VoucherEntry(
-                    voucher_id=voucher.id,
-                    row_number=i,
-                    account_id=account.id,
-                    summary=ed['summary'],
-                    debit_amount=ed['debit'],
-                    credit_amount=ed['credit'],
+            validate_group(period, voucher_date, entries)
+            # A database error (including a concurrent duplicate number) must
+            # roll back the entire draft without aborting unrelated vouchers.
+            async with db.begin_nested():
+                voucher = Voucher(
+                    voucher_no=voucher_no, date=voucher_date, period_id=period_id,
+                    source="import", status="draft", creator_id=current_user.id,
+                    entries=[_new_entry(entry) for entry in entries],
                 )
-                db.add(entry)
-
-            await db.flush()
+                db.add(voucher)
+                await db.flush()
             imported += 1
+        except VoucherValidationError as exc:
+            errors.append({"voucher_no": voucher_no, "row": rows[0][0], "error": str(exc)})
+        except (DataError, IntegrityError):
+            existing = await db.scalar(select(Voucher.id).where(Voucher.voucher_no == voucher_no))
+            message = "凭证号已存在" if existing else "写入失败，已撤销整张凭证"
+            errors.append({"voucher_no": voucher_no, "row": rows[0][0], "error": message})
 
-        except Exception as e:
-            errors.append({"voucher_no": voucher_no, "error": f"创建失败: {str(e)}"})
-
-    return {
-        "imported": imported,
-        "skipped": len(voucher_groups) - imported,
-        "errors": errors,
-    }
+    return {"imported": imported, "skipped": len(groups) - imported, "errors": errors}
 
 
 @router.get("/export")

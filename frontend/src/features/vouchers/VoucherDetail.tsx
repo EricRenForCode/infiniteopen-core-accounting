@@ -1,3 +1,4 @@
+import { auxiliaryName } from './auxiliary'
 import { useState } from 'react'
 import { Link, useParams, useNavigate } from '@tanstack/react-router'
 import { useVoucher, useAuditVoucher, useUnauditVoucher } from '@/features/vouchers/useVouchers'
@@ -73,7 +74,7 @@ function EntryRow({ entry }: { entry: VoucherEntry }) {
               {entry.auxiliaries.map((aux) => (
                 <span key={aux.id} className="inline-flex items-center gap-1 rounded border px-2 py-1 bg-white">
                   <span className="text-muted-foreground font-medium">{aux.aux_type}</span>
-                  <span>{aux.aux_entity_name || aux.aux_entity_id}</span>
+                  <span>{auxiliaryName(aux)}</span>
                 </span>
               ))}
             </div>
