@@ -14,7 +14,7 @@ import type {
 function fmt(n: number | string): string {
   const val = typeof n === 'string' ? parseFloat(n) : n
   if (isNaN(val)) return ''
-  return Math.abs(val).toLocaleString('zh-CN', {
+  return val.toLocaleString('zh-CN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })
@@ -51,12 +51,10 @@ function SectionBlock({
                   )}
                 </td>
                 <td className="py-1.5 pr-3 text-right tabular-nums w-28">
-                  {neg ? `-${fmt(item.closing)}` : fmt(item.closing) || '—'}
+                  {fmt(item.closing) || '—'}
                 </td>
                 <td className="py-1.5 pr-2 text-right tabular-nums w-28 text-muted-foreground">
-                  {neg
-                    ? `-${fmt(item.opening)}`
-                    : fmt(item.opening) || '—'}
+                  {fmt(item.opening) || '—'}
                 </td>
               </tr>
             )

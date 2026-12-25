@@ -832,7 +832,7 @@ async def balance_sheet(
     # 3. Default template definition — standard Chinese balance sheet structure
     #    Each section has a side (assets/liabilities/equity) and items.
     #    Each item has code_prefixes for matching accounts.
-    #    is_contra=True means the balance should be inverted (e.g., 累计折旧).
+    # Credit balances like accumulated depreciation already reduce net assets.
     template = {"name": "一般企业", "id": "default"}
 
     template_definition = [
@@ -841,22 +841,22 @@ async def balance_sheet(
             "label": "流动资产",
             "side": "assets",
             "items": [
-                {"name": "货币资金", "prefixes": ["1001", "1002", "1012"], "contra": False},
-                {"name": "应收账款", "prefixes": ["1122"], "contra": False},
-                {"name": "预付账款", "prefixes": ["1123"], "contra": False},
-                {"name": "其他应收款", "prefixes": ["1221"], "contra": False},
-                {"name": "存货", "prefixes": ["1403", "1405", "1406", "1407", "1408"], "contra": False},
-                {"name": "其他流动资产", "prefixes": [], "contra": False, "catch_all": "asset_current"},
+                {"name": "货币资金", "prefixes": ["1001", "1002", "1012"]},
+                {"name": "应收账款", "prefixes": ["1122"]},
+                {"name": "预付账款", "prefixes": ["1123"]},
+                {"name": "其他应收款", "prefixes": ["1221"]},
+                {"name": "存货", "prefixes": ["1403", "1405", "1406", "1407", "1408"]},
+                {"name": "其他流动资产", "prefixes": [], "catch_all": "asset_current"},
             ],
         },
         {
             "label": "非流动资产",
             "side": "assets",
             "items": [
-                {"name": "固定资产", "prefixes": ["1601"], "contra": False},
-                {"name": "累计折旧", "prefixes": ["1602"], "contra": True},
-                {"name": "无形资产", "prefixes": ["1701"], "contra": False},
-                {"name": "其他非流动资产", "prefixes": [], "contra": False, "catch_all": "asset_noncurrent"},
+                {"name": "固定资产", "prefixes": ["1601"]},
+                {"name": "累计折旧", "prefixes": ["1602"]},
+                {"name": "无形资产", "prefixes": ["1701"]},
+                {"name": "其他非流动资产", "prefixes": [], "catch_all": "asset_noncurrent"},
             ],
         },
         # ── Liabilities ──
@@ -864,20 +864,20 @@ async def balance_sheet(
             "label": "流动负债",
             "side": "liabilities",
             "items": [
-                {"name": "短期借款", "prefixes": ["2001"], "contra": False},
-                {"name": "应付账款", "prefixes": ["2202"], "contra": False},
-                {"name": "应付职工薪酬", "prefixes": ["2211"], "contra": False},
-                {"name": "应交税费", "prefixes": ["2221"], "contra": False},
-                {"name": "其他应付款", "prefixes": ["2241"], "contra": False},
-                {"name": "其他流动负债", "prefixes": [], "contra": False, "catch_all": "liability_current"},
+                {"name": "短期借款", "prefixes": ["2001"]},
+                {"name": "应付账款", "prefixes": ["2202"]},
+                {"name": "应付职工薪酬", "prefixes": ["2211"]},
+                {"name": "应交税费", "prefixes": ["2221"]},
+                {"name": "其他应付款", "prefixes": ["2241"]},
+                {"name": "其他流动负债", "prefixes": [], "catch_all": "liability_current"},
             ],
         },
         {
             "label": "非流动负债",
             "side": "liabilities",
             "items": [
-                {"name": "长期借款", "prefixes": ["2501"], "contra": False},
-                {"name": "其他非流动负债", "prefixes": [], "contra": False, "catch_all": "liability_noncurrent"},
+                {"name": "长期借款", "prefixes": ["2501"]},
+                {"name": "其他非流动负债", "prefixes": [], "catch_all": "liability_noncurrent"},
             ],
         },
         # ── Equity ──
@@ -885,16 +885,16 @@ async def balance_sheet(
             "label": "所有者权益",
             "side": "equity",
             "items": [
-                {"name": "实收资本", "prefixes": ["4001"], "contra": False},
-                {"name": "资本公积", "prefixes": ["4002"], "contra": False},
-                {"name": "盈余公积", "prefixes": ["4101"], "contra": False},
-                {"name": "未分配利润", "prefixes": ["4103", "4104"], "contra": False},
+                {"name": "实收资本", "prefixes": ["4001"]},
+                {"name": "资本公积", "prefixes": ["4002"]},
+                {"name": "盈余公积", "prefixes": ["4101"]},
+                {"name": "未分配利润", "prefixes": ["4103", "4104"]},
             ],
         },
     ]
 
     # 4. Helper: get net balance for a given side
-    def _get_net(acct: AccountModel, bal: AccountBalance | None, side: str, is_contra: bool = False) -> dict:
+    def _get_net(acct: AccountModel, bal: AccountBalance | None, side: str) -> dict:
         """Return {opening, closing} as net amounts from the perspective of the balance sheet side."""
         if bal is None:
             return {"opening": Decimal("0"), "closing": Decimal("0")}
@@ -907,10 +907,6 @@ async def balance_sheet(
             # Liabilities & Equity: credit is positive
             closing = bal.closing_credit - bal.closing_debit
             opening = bal.opening_credit - bal.opening_debit
-
-        if is_contra:
-            closing = -closing
-            opening = -opening
 
         return {"opening": opening, "closing": closing}
 
@@ -929,7 +925,6 @@ async def balance_sheet(
 
             prefixes = item_def.get("prefixes", [])
             catch_all = item_def.get("catch_all")
-            is_contra = item_def.get("contra", False)
 
             if prefixes:
                 # Match accounts by code prefix
@@ -937,7 +932,7 @@ async def balance_sheet(
                     if aid in assigned_ids:
                         continue
                     if any(acct.code.startswith(p) for p in prefixes):
-                        net = _get_net(acct, bal, tmpl_section["side"], is_contra)
+                        net = _get_net(acct, bal, tmpl_section["side"])
                         item_opening += net["opening"]
                         item_closing += net["closing"]
                         assigned_ids.add(aid)
@@ -971,7 +966,7 @@ async def balance_sheet(
                             continue
                         if catch_all == "liability_noncurrent" and acct_code_int < 2500:
                             continue
-                        net = _get_net(acct, bal, tmpl_section["side"], is_contra)
+                        net = _get_net(acct, bal, tmpl_section["side"])
                         item_opening += net["opening"]
                         item_closing += net["closing"]
                         assigned_ids.add(aid)
@@ -1000,35 +995,19 @@ async def balance_sheet(
             totals_liab_eq["opening"] += section_subtotal["opening"]
             totals_liab_eq["closing"] += section_subtotal["closing"]
 
-    # 6. Revenue/Expense accounts roll into 未分配利润 (retained earnings)
-    #    Find the 未分配利润 item and add net profit/loss
-    net_profit = Decimal("0")
+    # Include untransferred profit/loss on both dates. Once transferred,
+    # the amount is already in 4103/4104 and the income accounts net to zero.
+    equity = result_sections[-1]
+    retained = next(item for item in equity.items if item.name == "未分配利润")
     for aid, (acct, bal) in balance_by_id.items():
-        if aid in assigned_ids:
+        if aid in assigned_ids or acct.type not in ("revenue", "expense") or bal is None:
             continue
-        if acct.type in ("revenue", "expense"):
-            if bal is None:
-                continue
-            # Revenue: credit > debit → profit; Expense: debit > credit → loss
-            if acct.dc_type == "C":
-                net_profit += bal.closing_credit - bal.closing_debit
-            else:
-                net_profit -= bal.closing_debit - bal.closing_credit
-            assigned_ids.add(aid)
-
-    # Add net profit to 未分配利润 (last item in last section)
-    if result_sections:
-        last_section = result_sections[-1]
-        for item in last_section.items:
-            if item.name == "未分配利润":
-                item.closing += net_profit
-                # Update subtotal
-                subtotal = last_section.subtotal
-                subtotal["closing"] = str(
-                    Decimal(subtotal["closing"]) + net_profit
-                )
-                totals_liab_eq["closing"] += net_profit
-                break
+        profit = _get_net(acct, bal, "equity")
+        retained.opening += profit["opening"]
+        retained.closing += profit["closing"]
+        for key, amount in profit.items():
+            equity.subtotal[key] = str(Decimal(equity.subtotal[key]) + amount)
+            totals_liab_eq[key] += amount
 
     # 7. Return response
     return BalanceSheetResponse(
