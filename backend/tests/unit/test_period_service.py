@@ -117,7 +117,7 @@ async def test_close_period_success(
         closing_credit=Decimal("0"),
     )
     async_session.add(balance)
-    await async_session.flush()
+    await async_session.commit()
 
     resp = await client.post(
         f"/api/v1/periods/{test_period.id}/close",
@@ -142,7 +142,7 @@ async def test_close_period_must_be_open(
         status="closed",
     )
     async_session.add(closed_period)
-    await async_session.flush()
+    await async_session.commit()
 
     resp = await client.post(
         f"/api/v1/periods/{closed_period.id}/close",
@@ -165,7 +165,7 @@ async def test_reopen_period(
         status="closed",
     )
     async_session.add(closed_period)
-    await async_session.flush()
+    await async_session.commit()
 
     resp = await client.post(
         f"/api/v1/periods/{closed_period.id}/reopen",
