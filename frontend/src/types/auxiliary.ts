@@ -15,33 +15,44 @@ export interface AuxLedgerRow {
   debit: string
   credit: string
   balance: string
-  direction: 'D' | 'C'
+  account_balance: string
 }
 
-export interface AuxLedgerResponse {
-  entity: AuxEntity
-  aux_type: string
-  period: { year: number; month: number }
+export interface AuxAccountBalance {
+  account_id: string
+  account_code: string
+  account_name: string
   opening_balance: string
-  rows: AuxLedgerRow[]
   closing_balance: string
 }
 
-export interface AgingItem {
-  entity_id: string
-  entity_name: string
-  total: string
-  current: string
-  days_30: string
-  days_60: string
-  days_90: string
-  days_180: string
-  days_365: string
-  over_365: string
+export interface AuxLedgerResponse {
+  entity: Pick<AuxEntity, 'id' | 'code' | 'name'>
+  aux_type: string
+  period_id: string
+  opening_balance: string
+  accounts: AuxAccountBalance[]
+  rows: AuxLedgerRow[]
+  total_debit: string
+  total_credit: string
+  closing_balance: string
+}
+
+export interface AgingBucket {
+  label: string
+  count: number
+  movement_amount: string
+  debit: string
+  credit: string
+  amount: string
 }
 
 export interface AgingResponse {
+  entity: Pick<AuxEntity, 'id' | 'code' | 'name'>
   aux_type: string
   as_of_date: string
-  items: AgingItem[]
+  basis: string
+  buckets: AgingBucket[]
+  total_count: number
+  total_amount: string
 }
