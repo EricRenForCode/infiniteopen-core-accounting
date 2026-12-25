@@ -1,3 +1,11 @@
+export interface ReportPeriod {
+  year: number
+  month: number
+  provisional?: boolean
+  warning?: string
+  pending_close?: { year: number; month: number }
+}
+
 export interface TrialBalanceRow {
   account: {
     id: string
@@ -13,7 +21,7 @@ export interface TrialBalanceRow {
 }
 
 export interface TrialBalanceResponse {
-  period: { year: number; month: number }
+  period: ReportPeriod
   rows: TrialBalanceRow[]
   summary: {
     total_opening_debit: string
@@ -104,7 +112,7 @@ export interface BalanceSheetSection {
 }
 
 export interface BalanceSheetResponse {
-  period: { year: number; month: number }
+  period: ReportPeriod
   template: { name: string; id: string }
   sections: BalanceSheetSection[]
   totals: {
@@ -114,7 +122,7 @@ export interface BalanceSheetResponse {
 }
 
 export interface IncomeStatementResponse {
-  period: { year: number; month: number }
+  period: ReportPeriod
   template: { name: string; id: string }
   sections: BalanceSheetSection[]
   totals: {
@@ -125,7 +133,7 @@ export interface IncomeStatementResponse {
 }
 
 export interface CashFlowStatementResponse {
-  period: { year: number; month: number }
+  period: ReportPeriod
   template: { name: string; id: string }
   sections: BalanceSheetSection[]
   totals: {

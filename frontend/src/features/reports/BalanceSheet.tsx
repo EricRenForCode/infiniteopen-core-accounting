@@ -191,6 +191,9 @@ export default function BalanceSheetPage() {
       {/* Header */}
       <div className="text-center mb-6">
         <h2 className="text-xl font-bold">资产负债表</h2>
+        {data?.period?.warning && (
+          <p role="status" className="mt-2 text-sm font-medium text-amber-800">{data.period.warning}</p>
+        )}
         <p className="text-sm text-muted-foreground mt-1">
           {data.period.year}年{data.period.month}月 | 模板：{data.template.name}
         </p>

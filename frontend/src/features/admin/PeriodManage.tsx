@@ -1,3 +1,4 @@
+import { invalidatePeriodReports } from '@/lib/invalidatePeriodReports'
 import { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { AxiosError } from 'axios'
@@ -125,6 +126,7 @@ export default function PeriodManage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['periods'] })
+      invalidatePeriodReports(queryClient)
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       handleCloseCreateDialog()
     },
@@ -141,6 +143,7 @@ export default function PeriodManage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['periods'] })
+      invalidatePeriodReports(queryClient)
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       queryClient.invalidateQueries({ queryKey: ['period-check'] })
       setCloseTarget(null)
@@ -159,6 +162,7 @@ export default function PeriodManage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['periods'] })
+      invalidatePeriodReports(queryClient)
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       handleCloseReopenDialog()
     },

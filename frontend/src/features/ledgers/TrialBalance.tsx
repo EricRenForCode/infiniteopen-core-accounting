@@ -1,3 +1,4 @@
+import type { ReportPeriod } from '@/types/report'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
@@ -23,7 +24,7 @@ interface TrialBalanceRow {
 }
 
 interface TrialBalanceData {
-  period: { year: number; month: number }
+  period: ReportPeriod
   rows: TrialBalanceRow[]
   summary: {
     total_opening_debit: number
@@ -139,6 +140,9 @@ export default function TrialBalance() {
       <div className="flex items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold">科目余额表</h2>
+          {data?.period?.warning && (
+            <p role="status" className="mt-2 text-sm font-medium text-amber-800">{data.period.warning}</p>
+          )}
           <p className="text-sm text-muted-foreground mt-1">
             {data?.period
               ? `${data.period.year}年${data.period.month}月`
