@@ -204,7 +204,7 @@ async def get_current_period(
 
 
 async def _close_order_issue(db: AsyncSession, period: Period) -> str | None:
-    """Preflight and close use the same calendar and continuity checks."""
+    """Preflight, closing and carry all require the same verified opening."""
     if period.status != "open":
         return "期间已结账"
 
@@ -792,19 +792,25 @@ async def execute_carry_forward(
 ) -> CarryForwardResponse:
     """Execute carry-forward for specified templates (§7.4).
 
-    1. Verify period is open
+    1. Verify the period is open and its opening balances are final
     2. For each template: calculate carry entries, auto-create voucher, auto-post
     3. Record carry_forward records
     """
     from app.models.account import Account as AccountModel
     from app.models.voucher import Voucher as VoucherModel, VoucherEntry as VoucherEntryModel
 
-    # 1. Verify period is open
+    # Use the same lock order as close/reopen. A pre-opened month may still
+    # include last month's untransferred balances until the prior close commits.
+    await _lock_calendar(db)
     period = await lock_period_for_write(db, body.period_id)
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
     if period.status != "open":
         raise HTTPException(status_code=409, detail="会计期间已结账，无法执行结转")
+
+    issue = await _close_order_issue(db, period)
+    if issue:
+        raise HTTPException(status_code=409, detail=issue)
 
     details: list[CarryForwardResult] = []
 
