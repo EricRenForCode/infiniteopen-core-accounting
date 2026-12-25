@@ -1011,7 +1011,8 @@ async def check_period_before_close(
     checks.append({"id": 5, "name": "异常科目余额", "status": s5, "detail": d5})
 
     # 6. Bank unreconciled items
-    s6, d6 = "pass", "银行对账状态正常"
+    from app.services.bank_reconciliation import bank_reconciliation_check
+    s6, d6 = await bank_reconciliation_check(db, period_id)
     checks.append({"id": 6, "name": "银行未达账", "status": s6, "detail": d6})
 
     # 7. Carry templates not executed
@@ -1042,7 +1043,7 @@ async def check_period_before_close(
     checks.append({"id": 8, "name": "税金计提", "status": s8, "detail": d8})
 
     # 9. Provisional entries
-    s9, d9 = "pass", "暂估清理状态正常"
+    s9, d9 = "warn", "尚未自动核对暂估清理，请人工核对暂估入账和冲回记录"
     checks.append({"id": 9, "name": "暂估清理", "status": s9, "detail": d9})
 
     # 10. Period status

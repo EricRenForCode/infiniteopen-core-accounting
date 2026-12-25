@@ -1,0 +1,68 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import CashJournal from '@/features/cashier/CashJournal'
+import BankJournal from '@/features/cashier/BankJournal'
+import BankReconcile from '@/features/cashier/BankReconcile'
+import api from '@/lib/api'
+
+afterEach(() => { vi.restoreAllMocks() })
+
+function open(Page: typeof CashJournal) {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+  client.setQueryData(['periods'], { periods: [
+    { id: 'june', year: 2026, month: 6, status: 'open' },
+    { id: 'may', year: 2026, month: 5, status: 'closed' },
+  ] })
+  client.setQueryData(['accounts', 'tree'], [
+    { id: 'funds', code: '100201', name: '银行存款', children: [], is_cash: true },
+  ])
+  vi.spyOn(api, 'get').mockResolvedValue({ data: {
+    rows: [{ id: '1', date: '2026-06-01', summary: '收款', debit: '1.00', credit: '0', balance: '1', voucher_no: null }],
+  } })
+  render(<QueryClientProvider client={client}><Page /></QueryClientProvider>)
+  fireEvent.click(screen.getByText('选择现金或银行科目'))
+  fireEvent.click(screen.getByText('银行存款'))
+  fireEvent.change(screen.getByLabelText('会计期间'), { target: { value: 'june' } })
+}
+
+it('shows unlinked cash rows and sends exact amounts with an optional voucher number', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {} })
+  open(CashJournal)
+  expect(await screen.findByText('未关联')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '录入' }))
+  fireEvent.change(screen.getByLabelText('摘要'), { target: { value: '付款' } })
+  fireEvent.change(screen.getByLabelText('贷方金额'), { target: { value: '13.35' } })
+  fireEvent.change(screen.getByLabelText('凭证号（可选）'), { target: { value: 'JZ-123' } })
+  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/cash-journals', expect.objectContaining({
+    account_id: 'funds', voucher_no: 'JZ-123', debit: '0', credit: '13.35',
+  }), { params: { period_id: 'june' } }))
+})
+
+it('blocks closed-period imports and submits valid bank JSON only', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { imported: 1 } })
+  open(BankJournal)
+  const period = screen.getByLabelText('会计期间')
+  fireEvent.change(period, { target: { value: 'may' } })
+  expect(screen.getByRole('button', { name: '导入流水' })).toBeDisabled()
+  fireEvent.change(period, { target: { value: 'june' } })
+  fireEvent.click(screen.getByRole('button', { name: '导入流水' }))
+  const rows = [{ date: '2026-06-03', summary: '收款', debit: '10.01' }]
+  fireEvent.change(screen.getByLabelText('流水 JSON'), { target: { value: JSON.stringify(rows) } })
+  fireEvent.click(screen.getByRole('button', { name: '确认导入' }))
+  expect(await screen.findByText('已导入 1 条流水')).toBeInTheDocument()
+  expect(post).toHaveBeenCalledWith('/bank-journals/import', { account_id: 'funds', period_id: 'june', rows })
+})
+
+it('clears a reconciliation result when switching periods', async () => {
+  vi.spyOn(api, 'post').mockResolvedValue({ data: {
+    matched: [], bank_only: [], voucher_only: [],
+    bank_balance: '0', voucher_balance: '500', reconciled_balance: '500',
+  } })
+  open(BankReconcile)
+  fireEvent.click(screen.getByRole('button', { name: '开始对账' }))
+  expect(await screen.findByText('差额（企业减银行）')).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('会计期间'), { target: { value: 'may' } })
+  expect(screen.queryByText('差额（企业减银行）')).not.toBeInTheDocument()
+})

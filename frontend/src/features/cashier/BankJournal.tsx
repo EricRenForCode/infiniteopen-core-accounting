@@ -3,138 +3,103 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { Upload } from 'lucide-react'
 
-interface BankRow {
-  id: string
-  date: string
-  voucher_no: string | null
-  summary: string
-  debit: number
-  credit: number
-  balance: number
-  counterparty: string | null
-  serial_no: string | null
-}
-
-interface BankData {
-  account: { id: string; code: string; name: string }
-  period: object
-  rows: BankRow[]
-  total_debit: number
-  total_credit: number
-  closing_balance: number
-}
-
-function fmt(n: number): string {
-  if (!n || n === 0) return ''
-  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
+import type { Period } from '@/types/period'
+import JournalFilters from './JournalFilters'
+import JournalTable from './JournalTable'
+import { journalError, type JournalData } from './journal'
 
 export default function BankJournal() {
   const queryClient = useQueryClient()
   const [accountId, setAccountId] = useState('')
-  const [periodId, setPeriodId] = useState('')
+  const [period, setPeriod] = useState<Period>()
+  const periodId = period?.id ?? ''
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
 
-  const { data, isLoading, isError } = useQuery<BankData>({
+  const { data, isLoading, isError } = useQuery<JournalData>({
     queryKey: ['bank-journals', accountId, periodId, dateFrom, dateTo],
     queryFn: async () => {
       const params: Record<string, string> = { account_id: accountId }
       if (periodId) params.period_id = periodId
       if (dateFrom) params.date_from = dateFrom
       if (dateTo) params.date_to = dateTo
-      const { data } = await api.get<BankData>('/bank-journals', { params })
+      const { data } = await api.get<JournalData>('/bank-journals', { params })
       return data
     },
     enabled: !!accountId,
   })
 
+  const [input, setInput] = useState<string | null>(null)
+  const [parseError, setParseError] = useState('')
   const importMut = useMutation({
-    mutationFn: (body: { account_id: string; period_id: string; rows: unknown[] }) =>
-      api.post('/bank-journals/import', body),
-    onSuccess: (resp) => {
+    mutationFn: (rows: unknown[]) => api.post('/bank-journals/import', {
+      account_id: accountId, period_id: periodId, rows,
+    }),
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['bank-journals'] })
-      alert(`导入成功: ${resp.data.imported} 条`)
+      queryClient.invalidateQueries({ queryKey: ['period-check', periodId] })
+      setInput(null)
     },
-    onError: () => alert('导入失败'),
   })
 
-  // Simulated import from a simple JSON textarea
   function handleImport() {
-    const json = prompt('请输入银行流水JSON（每行: {date, summary, debit, credit, counterparty, serial_no}）:')
-    if (!json) return
+    if (!input?.trim() || importMut.isPending) return
     try {
-      const rows = JSON.parse(json)
-      importMut.mutate({ account_id: accountId, period_id: periodId, rows: Array.isArray(rows) ? rows : [rows] })
+      const rows = JSON.parse(input)
+      setParseError('')
+      importMut.mutate(Array.isArray(rows) ? rows : [rows])
     } catch {
-      alert('JSON格式错误')
+      setParseError('请检查 JSON 格式')
     }
   }
 
   return (
     <div className="p-6 max-w-7xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-4 items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold">银行日记账</h2>
           <p className="text-sm text-muted-foreground mt-1">
             {data?.account && `${data.account.code} ${data.account.name}`}
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <input type="text" value={accountId} onChange={(e) => setAccountId(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm font-mono w-36 focus:outline-none focus:ring-2 focus:ring-accent" placeholder="科目ID" />
-          <input type="text" value={periodId} onChange={(e) => setPeriodId(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm font-mono w-36 focus:outline-none focus:ring-2 focus:ring-accent" placeholder="期间ID" />
-          <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm" />
-          <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm" />
-          <button onClick={handleImport} className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50">
+        <div className="flex flex-wrap items-center gap-3">
+          <JournalFilters accountId={accountId} onAccount={setAccountId} periodId={periodId} onPeriod={setPeriod} />
+          <input type="date" aria-label="开始日期" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm" />
+          <input type="date" aria-label="结束日期" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm" />
+          <button disabled={!accountId || period?.status !== 'open'} onClick={() => {
+            importMut.reset()
+            setParseError('')
+            setInput('')
+          }} className="disabled:opacity-50 flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50">
             <Upload size={14} />导入流水
           </button>
         </div>
       </div>
 
-      {isLoading && <div className="rounded-lg border bg-card p-12 text-center text-muted-foreground">加载中...</div>}
-      {isError && <div className="rounded-lg border bg-red-50 p-8 text-center"><p className="text-red-600 font-medium">加载失败</p></div>}
-      {!accountId && <div className="rounded-lg border bg-card p-12 text-center text-muted-foreground"><p className="text-lg">请输入科目ID查询银行日记账</p></div>}
-
-      {data && data.rows.length > 0 && (
-        <div className="rounded-lg border bg-card overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b bg-gray-50">
-                  <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">日期</th>
-                  <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">摘要</th>
-                  <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">对方单位</th>
-                  <th className="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">票据号</th>
-                  <th className="px-3 py-2.5 text-right text-xs font-medium text-muted-foreground">借方</th>
-                  <th className="px-3 py-2.5 text-right text-xs font-medium text-muted-foreground">贷方</th>
-                  <th className="px-3 py-2.5 text-right text-xs font-medium text-muted-foreground">余额</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.rows.map((r) => (
-                  <tr key={r.id} className="border-b hover:bg-gray-50/50">
-                    <td className="px-3 py-2 text-sm">{r.date}</td>
-                    <td className="px-3 py-2 text-sm">{r.summary}</td>
-                    <td className="px-3 py-2 text-sm text-muted-foreground">{r.counterparty || '-'}</td>
-                    <td className="px-3 py-2 text-sm font-mono text-xs text-muted-foreground">{r.serial_no || '-'}</td>
-                    <td className="px-3 py-2 text-right text-sm font-mono">{fmt(r.debit)}</td>
-                    <td className="px-3 py-2 text-right text-sm font-mono">{fmt(r.credit)}</td>
-                    <td className="px-3 py-2 text-right text-sm font-mono font-medium">{fmt(r.balance)}</td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t-2 bg-gray-100 font-bold">
-                  <td className="px-3 py-2 text-sm" colSpan={4}>合计</td>
-                  <td className="px-3 py-2 text-right text-sm font-mono">{fmt(data.total_debit)}</td>
-                  <td className="px-3 py-2 text-right text-sm font-mono">{fmt(data.total_credit)}</td>
-                  <td className="px-3 py-2 text-right text-sm font-mono">{fmt(data.closing_balance)}</td>
-                </tr>
-              </tfoot>
-            </table>
+      {accountId && period?.status !== 'open' && <p className="mb-4 text-sm text-muted-foreground">请选择未结账期间导入流水</p>}
+      {input !== null && (
+        <div role="dialog" aria-label="导入银行流水" className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
+          <div className="w-full max-w-lg space-y-4 rounded-lg bg-white p-6 shadow-xl">
+            <h3 className="text-lg font-bold">导入银行流水</h3>
+            <p className="text-sm">粘贴 JSON 数组，借贷金额只填一方。可选字段有 counterparty、serial_no 和 voucher_no。任一行有误时整批不导入。</p>
+            <textarea aria-label="流水 JSON" rows={7} value={input} onChange={(e) => setInput(e.target.value)}
+              placeholder={'[{"date":"YYYY-MM-DD","summary":"收款","debit":"100.00"}]'}
+              className="w-full rounded-md border px-3 py-2 font-mono text-sm" />
+            {(parseError || importMut.isError) && <p role="alert" className="text-sm text-red-600">{parseError || journalError(importMut.error)}</p>}
+            <div className="flex justify-end gap-3">
+              <button disabled={importMut.isPending} onClick={() => setInput(null)} className="rounded-md border px-4 py-2 text-sm">取消</button>
+              <button disabled={!input.trim() || importMut.isPending} onClick={handleImport} className="rounded-md bg-accent px-4 py-2 text-sm text-white disabled:opacity-50">确认导入</button>
+            </div>
           </div>
         </div>
       )}
+      {importMut.isSuccess && <p role="status" className="mb-4 text-sm text-green-700">已导入 {importMut.data.data.imported} 条流水</p>}
+
+      {isLoading && <div className="rounded-lg border bg-card p-12 text-center text-muted-foreground">加载中...</div>}
+      {isError && <div className="rounded-lg border bg-red-50 p-8 text-center"><p className="text-red-600 font-medium">加载失败</p></div>}
+      {!accountId && <div className="rounded-lg border bg-card p-12 text-center text-muted-foreground"><p className="text-lg">请选择科目查询银行日记账</p></div>}
+
+      {data && <JournalTable data={data} bank />}
     </div>
   )
 }

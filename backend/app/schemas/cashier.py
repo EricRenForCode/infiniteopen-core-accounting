@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from uuid import UUID
 
 
@@ -15,7 +15,7 @@ class CashJournalRow(BaseModel):
 
     id: UUID
     date: date
-    voucher_id: UUID
+    voucher_id: Optional[UUID] = None
     voucher_no: Optional[str] = None
     account_id: UUID
     account_code: Optional[str] = None
@@ -31,15 +31,29 @@ class CashJournalRow(BaseModel):
     model_config = {"from_attributes": True}
 
 
-class CashJournalCreate(BaseModel):
-    """Create a cash journal entry."""
+class JournalEntryInput(BaseModel):
+    """A standalone movement may explicitly reference an existing posting."""
 
     date: date
+    summary: str = Field(min_length=1, max_length=200)
+    debit: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
+    credit: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
+    serial_no: Optional[str] = Field(default=None, max_length=50)
+    counterparty: Optional[str] = Field(default=None, max_length=200)
+    voucher_id: Optional[UUID] = None
+    voucher_no: Optional[str] = Field(default=None, min_length=1, max_length=20)
+
+    model_config = {"str_strip_whitespace": True}
+
+    @model_validator(mode="after")
+    def validate_movement(self):
+        if (self.debit > 0) == (self.credit > 0):
+            raise ValueError("借贷金额必须一方为正数，另一方为零")
+        return self
+
+
+class CashJournalCreate(JournalEntryInput):
     account_id: UUID
-    summary: str = Field(..., min_length=1, max_length=200)
-    debit: Decimal = Decimal("0")
-    credit: Decimal = Decimal("0")
-    counterparty: Optional[str] = None
 
 
 class CashJournalResponse(BaseModel):
@@ -57,53 +71,23 @@ class CashJournalResponse(BaseModel):
 # ── Bank Journal (§3.10) ──────────────────────────────────────
 
 
-class BankJournalRow(BaseModel):
-    """Row in bank journal."""
+class BankJournalRow(CashJournalRow):
+    """Row in a bank statement."""
 
-    id: UUID
-    date: date
-    voucher_id: UUID
-    voucher_no: Optional[str] = None
+
+class BankJournalCreate(JournalEntryInput):
     account_id: UUID
-    account_code: Optional[str] = None
-    account_name: Optional[str] = None
-    summary: str
-    debit: Decimal
-    credit: Decimal
-    balance: Decimal
-    serial_no: Optional[str] = None
-    counterparty: Optional[str] = None
-    created_at: Optional[datetime] = None
-
-    model_config = {"from_attributes": True}
 
 
-class BankJournalCreate(BaseModel):
-    """Create a bank journal entry."""
-
-    date: date
-    account_id: UUID
-    summary: str = Field(..., min_length=1, max_length=200)
-    debit: Decimal = Decimal("0")
-    credit: Decimal = Decimal("0")
-    counterparty: Optional[str] = None
-
-
-class BankJournalImportRow(BaseModel):
+class BankJournalImportRow(JournalEntryInput):
     """Single row in bank statement import."""
-    date: date
-    summary: str
-    debit: Decimal = Decimal("0")
-    credit: Decimal = Decimal("0")
-    counterparty: Optional[str] = None
-    serial_no: Optional[str] = None
 
 
 class BankJournalImportRequest(BaseModel):
     """POST /bank-journals/import request body."""
     account_id: UUID
     period_id: UUID
-    rows: List[BankJournalImportRow]
+    rows: List[BankJournalImportRow] = Field(min_length=1)
 
 
 class BankJournalImportResponse(BaseModel):
@@ -117,6 +101,7 @@ class BankJournalResponse(BaseModel):
 
     account: dict
     period: dict
+    opening_balance: Decimal = Decimal("0")
     rows: List[BankJournalRow]
     total_debit: Decimal
     total_credit: Decimal

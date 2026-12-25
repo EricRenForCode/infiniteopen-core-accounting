@@ -28,8 +28,8 @@ class CashJournal(Base, UUIDPrimaryKeyMixin):
     period_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("periods.id"), nullable=False
     )
-    voucher_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("vouchers.id"), nullable=False
+    voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("vouchers.id"), nullable=True
     )
     account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=False
@@ -67,8 +67,8 @@ class BankJournal(Base, UUIDPrimaryKeyMixin):
     period_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("periods.id"), nullable=False
     )
-    voucher_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("vouchers.id"), nullable=False
+    voucher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("vouchers.id"), nullable=True
     )
     account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("accounts.id"), nullable=False
