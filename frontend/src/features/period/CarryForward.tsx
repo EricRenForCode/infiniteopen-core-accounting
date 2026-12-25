@@ -61,7 +61,10 @@ function CarryForward({ currentPeriod }: { currentPeriod: Period }) {
 
   const review = usePeriodCheck(currentPeriod.id)
   const selected = templates?.filter((t) => selectedTemplates.has(t.id)) ?? []
-  const ready = canClose && currentPeriod.status === 'open' && review.ready
+  // A pending carry blocks closing, but its remedy must remain available.
+  const onlyCarryPending = review.result?.summary.fail === 1
+    && review.result.checks.some((check) => check.id === 7 && check.status === 'fail')
+  const ready = canClose && currentPeriod.status === 'open' && (review.ready || onlyCarryPending)
     && selected.length > 0 && selected.length === selectedTemplates.size && !executing
 
   const executeMutation = useMutation({

@@ -158,6 +158,12 @@ CHECK (
 | sort_order | SMALLINT | |
 | is_enabled | BOOLEAN | DEFAULT true |
 
+`rules.from_accounts` 填来源科目 UUID 列表，`rules.to_account` 填目标科目 UUID。可用布尔字段 `rules.required_on_close` 指定结账条件。
+
+- 设为 `true` 时，有待结转余额就阻止结账。设为 `false` 时仅提示核对。
+- 省略时，当期执行过的模板按必做核对，冲销后仍需核对。当期已经向本年利润科目（4103 及其下级）执行结转时，向同一科目结转的收入、费用模板也按必做核对。其他尚未使用的模板仅提示。
+- 预检和正式结账均按启用模板的来源科目及辅助维度复算余额，明细显示各余额绝对值之和。没有待结转金额时无需生成零金额凭证。补录或冲销后可重新执行结转，再次核对结果。
+
 ### 2.9 科目余额快照 account_balances
 
 | 列 | 类型 | 约束 |

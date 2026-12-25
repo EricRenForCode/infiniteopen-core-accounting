@@ -181,3 +181,19 @@ it('hides prior success and disables carrying during a refresh and after its fai
   expect(await screen.findByText('期末检查未完成，请重新检查。')).toBeVisible()
   expect(button).toBeDisabled()
 })
+
+it('allows the corrective carry when it is the only closing blocker', async () => {
+  const pending = report()
+  pending.can_close = false
+  pending.checks[6] = { id: 7, name: '结转模板执行', status: 'fail', detail: '尚余 100.00 元' }
+  pending.summary = { pass: 5, fail: 1, warn: 4 }
+  vi.spyOn(api, 'get').mockResolvedValueOnce({ data: pending }).mockResolvedValue({ data: report() })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { executed: 1, details: [] } })
+  mount(carryPath)
+  expect(await screen.findByText('阻止结账（1）')).toBeVisible()
+  fireEvent.click(screen.getByRole('checkbox'))
+  fireEvent.click(screen.getByRole('button', { name: /执行结转/ }))
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /确认结转/ }))
+  expect(await screen.findByText('无阻断项，另有 4 项待核对')).toBeVisible()
+  expect(post).toHaveBeenCalledWith('/carry-forward/execute', { period_id: 'june', template_ids: ['expense'] })
+})
