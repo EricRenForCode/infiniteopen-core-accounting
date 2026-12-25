@@ -969,19 +969,27 @@ async def check_period_before_close(
         "detail": f"{review.drafts} 条草稿凭证",
     })
 
-    # 3. Depreciation check (check if fixed assets have been depreciated this month)
-    from app.models.asset import FixedAsset as FixedAssetModel
-    asset_count = (
-        await db.execute(
-            select(func.count(FixedAssetModel.id)).where(
-                FixedAssetModel.status == "in_use"
-            )
+    # Count only eligible cards missing a durable record for this month.
+    from calendar import monthrange
+    from datetime import date
+    from app.models.asset import FixedAsset, FixedAssetDepreciation
+
+    month_end = date(period.year, period.month, monthrange(period.year, period.month)[1])
+    missing = await db.scalar(
+        select(func.count(FixedAsset.id)).where(
+            FixedAsset.status == "in_use",
+            FixedAsset.purchase_date <= month_end,
+            FixedAsset.net_value > FixedAsset.salvage_value,
+            ~exists().where(
+                FixedAssetDepreciation.period_id == period.id,
+                FixedAssetDepreciation.asset_id == FixedAsset.id,
+            ),
         )
-    ).scalar_one()
-    if asset_count == 0:
-        s3, d3 = "pass", "无在用固定资产"
+    )
+    if missing:
+        s3, d3 = "warn", f"{missing} 项在用固定资产缺少本期折旧记录，请核对"
     else:
-        s3, d3 = "warn", f"{asset_count} 项在用固定资产，请确认已计提折旧"
+        s3, d3 = "pass", "无待核对的本期折旧记录"
     checks.append({"id": 3, "name": "折旧计提", "status": s3, "detail": d3})
 
     # 4. Trial balance and per-account reconciliation.

@@ -183,6 +183,7 @@ class FixedAssetResponse(BaseModel):
     status: str
     dept_id: Optional[UUID] = None
     created_at: datetime
+    depreciation_status: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
@@ -190,6 +191,13 @@ class FixedAssetResponse(BaseModel):
 class DepreciateRequest(BaseModel):
     """POST /fixed-assets/{id}/depreciate request."""
     period_id: UUID
+    confirmed_legacy_accumulated: Optional[Decimal] = Field(
+        None, gt=0, max_digits=18, decimal_places=2,
+        description="旧卡片首次计提前核对的原累计折旧金额，确认本期尚未计提",
+    )
+    confirmed_legacy_months: Optional[int] = Field(
+        None, gt=0, description="使用年数总和法时核对的历史计提月数",
+    )
 
 
 class DepreciateBatchRequest(BaseModel):
@@ -220,5 +228,6 @@ class AssetReportResponse(BaseModel):
     total_original_value: Decimal
     total_accumulated_depreciation: Decimal
     total_net_value: Decimal
+    legacy_balance_count: int = 0
     by_category: List[dict]  # {category, count, original, depreciation, net}
     by_status: List[dict]    # {status, count, net_value}

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useAssetPeriod } from './useAssetPeriod'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { Download } from 'lucide-react'
@@ -6,6 +6,7 @@ import { Download } from 'lucide-react'
 interface AssetReport {
   period: { year: number; month: number }
   total_assets: number
+  legacy_balance_count: number
   total_original_value: number
   total_accumulated_depreciation: number
   total_net_value: number
@@ -23,7 +24,8 @@ function fmt(n: number | string): string {
 }
 
 export default function AssetReports() {
-  const [periodId, setPeriodId] = useState('')
+  const { period, periods, selectPeriod, isError: periodError, isLoading: periodsLoading } = useAssetPeriod()
+  const periodId = period?.id
 
   const { data, isLoading, isError } = useQuery<AssetReport>({
     queryKey: ['asset-reports', periodId],
@@ -44,7 +46,10 @@ export default function AssetReports() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <input type="text" value={periodId} onChange={(e) => setPeriodId(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm font-mono w-48 focus:outline-none focus:ring-2 focus:ring-accent" placeholder="期间ID" />
+          <select aria-label="报表期间" value={periodId ?? ''} onChange={e => selectPeriod(e.target.value)}
+            className="rounded-md border px-3 py-1.5 text-sm">
+            {periods.map(p => <option key={p.id} value={p.id}>{p.year}年{p.month}月</option>)}
+          </select>
           <button className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50">
             <Download size={14} />导出
           </button>
@@ -53,10 +58,16 @@ export default function AssetReports() {
 
       {isLoading && <div className="rounded-lg border bg-card p-12 text-center text-muted-foreground">加载中...</div>}
       {isError && <div className="rounded-lg border bg-red-50 p-8 text-center"><p className="text-red-600 font-medium">加载资产报表失败</p></div>}
-      {!periodId && <div className="rounded-lg border bg-card p-12 text-center text-muted-foreground"><p className="text-lg">请输入期间ID查询资产报表</p></div>}
+      {periodError && <p role="alert">加载会计期间失败</p>}
+      {!periodId && !periodsLoading && !periodError && <p>暂无会计期间</p>}
 
       {data && (
         <>
+          {data.legacy_balance_count > 0 && (
+            <p role="status" className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-800">
+              {data.legacy_balance_count} 张旧卡片缺少本期折旧明细。报表保留了原累计金额，请对照历史记录核实。
+            </p>
+          )}
           {/* Summary Cards */}
           <div className="grid grid-cols-4 gap-4 mb-6">
             {[

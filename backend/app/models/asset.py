@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 from sqlalchemy import (
-    Column,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -86,3 +87,27 @@ class FixedAsset(Base, UUIDPrimaryKeyMixin):
 
     def __repr__(self) -> str:
         return f"<FixedAsset {self.code} {self.name}>"
+
+
+class FixedAssetDepreciation(Base, UUIDPrimaryKeyMixin):
+    """A single period's charge and the resulting card balances."""
+
+    __tablename__ = "fixed_asset_depreciations"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("fixed_assets.id"))
+    period_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("periods.id"))
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    accumulated_depreciation: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    net_value: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    confirmed_legacy_accumulated: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2))
+    confirmed_legacy_months: Mapped[Optional[int]] = mapped_column(Integer)
+    recorded_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (
+        UniqueConstraint("asset_id", "period_id", name="uq_fixed_asset_depreciation_period"),
+        CheckConstraint("amount > 0", name="ck_fixed_asset_depreciation_positive"),
+        Index("idx_fixed_asset_depreciations_period", "period_id"),
+    )
