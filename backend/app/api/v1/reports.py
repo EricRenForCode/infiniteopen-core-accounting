@@ -790,6 +790,71 @@ async def quantity_ledger(
 # ── Financial Statements (§3.7) ───────────────────────────────
 
 
+# The layout defines both display order and the standard four-digit prefixes.
+# A prefix only applies within its declared account type.
+_BALANCE_SHEET_SECTIONS = (
+    ("流动资产", "asset", {
+        "货币资金": ("1001", "1002", "1012"),
+        "应收账款": ("1122",),
+        "预付账款": ("1123",),
+        "其他应收款": ("1221",),
+        "存货": ("1403", "1405", "1406", "1407", "1408"),
+        "其他流动资产": (),
+    }),
+    ("非流动资产", "asset", {
+        "固定资产": ("1601",),
+        "累计折旧": ("1602",),
+        "无形资产": ("1701",),
+        "其他非流动资产": (),
+    }),
+    ("流动负债", "liability", {
+        "短期借款": ("2001",),
+        "应付账款": ("2202",),
+        "应付职工薪酬": ("2211",),
+        "应交税费": ("2221",),
+        "其他应付款": ("2241",),
+        "其他流动负债": (),
+    }),
+    ("非流动负债", "liability", {
+        "长期借款": ("2501",),
+        "其他非流动负债": (),
+    }),
+    ("所有者权益", "equity", {
+        "实收资本": ("4001",),
+        "资本公积": ("4002",),
+        "盈余公积": ("4101",),
+        "未分配利润": ("4103", "4104"),
+        "其他权益": (),
+    }),
+)
+_BALANCE_SHEET_PREFIXES = {
+    (kind, prefix): name
+    for _, kind, items in _BALANCE_SHEET_SECTIONS
+    for name, prefixes in items.items()
+    for prefix in prefixes
+}
+
+
+def _balance_sheet_line(kind: str, code: str) -> str:
+    """Assign one line per snapshot, including custom and contra accounts."""
+    if kind in ("revenue", "expense"):
+        # Untransferred results net to zero once posted to 4103/4104.
+        return "未分配利润"
+    prefix = code[:4]
+    standard = _BALANCE_SHEET_PREFIXES.get((kind, prefix))
+    if standard:
+        return standard
+    if kind == "equity":
+        return "其他权益"
+    # Keep the existing current/non-current ranges for unmapped account codes.
+    number = int(code) if code.isdecimal() else 0
+    if kind == "asset":
+        return "其他流动资产" if number < 1600 else "其他非流动资产"
+    if kind == "liability":
+        return "其他流动负债" if number < 2500 else "其他非流动负债"
+    raise HTTPException(status_code=409, detail=f"科目 {code} 的类型无法归入资产负债表，请核对科目类型")
+
+
 @statement_router.get("/balance-sheet", response_model=BalanceSheetResponse)
 async def balance_sheet(
     period_id: UUID = Query(...),
@@ -814,210 +879,44 @@ async def balance_sheet(
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
 
-    # Historical balances survive changes to account availability.
-    rows_result = await db.execute(
-        select(AccountModel, AccountBalance)
-        .outerjoin(
-            AccountBalance,
-            (AccountBalance.account_id == AccountModel.id)
-            & (AccountBalance.period_id == period_id),
-        )
-        .order_by(AccountModel.code)
+    # Only snapshots have amounts. Retired accounts still contribute on both dates.
+    rows = await db.execute(
+        select(AccountModel.type, AccountModel.code, AccountBalance)
+        .join(AccountBalance, AccountBalance.account_id == AccountModel.id)
+        .where(AccountBalance.period_id == period_id)
     )
-    rows = rows_result.all()
+    lines = {
+        name: StatementItem(name=name)
+        for _, _, items in _BALANCE_SHEET_SECTIONS for name in items
+    }
+    for kind, code, balance in rows:
+        opening = balance.opening_debit - balance.opening_credit
+        closing = balance.closing_debit - balance.closing_credit
+        if not opening and not closing:
+            continue
+        item = lines[_balance_sheet_line(kind, code)]
+        # Credit balances reduce assets, debit balances reduce liabilities/equity.
+        item.opening += opening if kind == "asset" else -opening
+        item.closing += closing if kind == "asset" else -closing
 
-    # Build lookup: account_id -> (account, balance)
-    balance_by_id: dict[str, tuple[AccountModel, AccountBalance | None]] = {}
-    for acct, bal in rows:
-        balance_by_id[str(acct.id)] = (acct, bal)
-
-    # Track which account IDs have been assigned to specific items (for catch-all)
-    assigned_ids: set[str] = set()
-
-    # 3. Default template definition — standard Chinese balance sheet structure
-    #    Each section has a side (assets/liabilities/equity) and items.
-    #    Each item has code_prefixes for matching accounts.
-    # Credit balances like accumulated depreciation already reduce net assets.
-    template = {"name": "一般企业", "id": "default"}
-
-    template_definition = [
-        # ── Assets ──
-        {
-            "label": "流动资产",
-            "side": "assets",
-            "items": [
-                {"name": "货币资金", "prefixes": ["1001", "1002", "1012"]},
-                {"name": "应收账款", "prefixes": ["1122"]},
-                {"name": "预付账款", "prefixes": ["1123"]},
-                {"name": "其他应收款", "prefixes": ["1221"]},
-                {"name": "存货", "prefixes": ["1403", "1405", "1406", "1407", "1408"]},
-                {"name": "其他流动资产", "prefixes": [], "catch_all": "asset_current"},
-            ],
-        },
-        {
-            "label": "非流动资产",
-            "side": "assets",
-            "items": [
-                {"name": "固定资产", "prefixes": ["1601"]},
-                {"name": "累计折旧", "prefixes": ["1602"]},
-                {"name": "无形资产", "prefixes": ["1701"]},
-                {"name": "其他非流动资产", "prefixes": [], "catch_all": "asset_noncurrent"},
-            ],
-        },
-        # ── Liabilities ──
-        {
-            "label": "流动负债",
-            "side": "liabilities",
-            "items": [
-                {"name": "短期借款", "prefixes": ["2001"]},
-                {"name": "应付账款", "prefixes": ["2202"]},
-                {"name": "应付职工薪酬", "prefixes": ["2211"]},
-                {"name": "应交税费", "prefixes": ["2221"]},
-                {"name": "其他应付款", "prefixes": ["2241"]},
-                {"name": "其他流动负债", "prefixes": [], "catch_all": "liability_current"},
-            ],
-        },
-        {
-            "label": "非流动负债",
-            "side": "liabilities",
-            "items": [
-                {"name": "长期借款", "prefixes": ["2501"]},
-                {"name": "其他非流动负债", "prefixes": [], "catch_all": "liability_noncurrent"},
-            ],
-        },
-        # ── Equity ──
-        {
-            "label": "所有者权益",
-            "side": "equity",
-            "items": [
-                {"name": "实收资本", "prefixes": ["4001"]},
-                {"name": "资本公积", "prefixes": ["4002"]},
-                {"name": "盈余公积", "prefixes": ["4101"]},
-                {"name": "未分配利润", "prefixes": ["4103", "4104"]},
-            ],
-        },
-    ]
-
-    # 4. Helper: get net balance for a given side
-    def _get_net(acct: AccountModel, bal: AccountBalance | None, side: str) -> dict:
-        """Return {opening, closing} as net amounts from the perspective of the balance sheet side."""
-        if bal is None:
-            return {"opening": Decimal("0"), "closing": Decimal("0")}
-
-        if side == "assets":
-            # Assets: debit is positive
-            closing = bal.closing_debit - bal.closing_credit
-            opening = bal.opening_debit - bal.opening_credit
-        else:
-            # Liabilities & Equity: credit is positive
-            closing = bal.closing_credit - bal.closing_debit
-            opening = bal.opening_credit - bal.opening_debit
-
-        return {"opening": opening, "closing": closing}
-
-    # 5. Build result sections
     result_sections: list[StatementSection] = []
     totals_assets = {"opening": Decimal("0"), "closing": Decimal("0")}
     totals_liab_eq = {"opening": Decimal("0"), "closing": Decimal("0")}
-
-    for tmpl_section in template_definition:
-        section_items: list[StatementItem] = []
-        section_subtotal = {"opening": Decimal("0"), "closing": Decimal("0")}
-
-        for item_def in tmpl_section["items"]:
-            item_opening = Decimal("0")
-            item_closing = Decimal("0")
-
-            prefixes = item_def.get("prefixes", [])
-            catch_all = item_def.get("catch_all")
-
-            if prefixes:
-                # Match accounts by code prefix
-                for aid, (acct, bal) in balance_by_id.items():
-                    if aid in assigned_ids:
-                        continue
-                    if any(acct.code.startswith(p) for p in prefixes):
-                        net = _get_net(acct, bal, tmpl_section["side"])
-                        item_opening += net["opening"]
-                        item_closing += net["closing"]
-                        assigned_ids.add(aid)
-            elif catch_all:
-                # Catch-all: match remaining unassigned accounts by type
-                if catch_all == "asset_current":
-                    type_filter = "asset"
-                elif catch_all == "asset_noncurrent":
-                    type_filter = "asset"
-                elif catch_all == "liability_current":
-                    type_filter = "liability"
-                elif catch_all == "liability_noncurrent":
-                    type_filter = "liability"
-                else:
-                    type_filter = None
-
-                if type_filter:
-                    for aid, (acct, bal) in balance_by_id.items():
-                        if aid in assigned_ids:
-                            continue
-                        if acct.type != type_filter:
-                            continue
-                        # For catch-all current vs noncurrent, use code ranges
-                        # Current assets: codes 1000-1599, Current liabilities: 2000-2499
-                        acct_code_int = int(acct.code) if acct.code.isdigit() else 0
-                        if catch_all == "asset_current" and acct_code_int >= 1600:
-                            continue
-                        if catch_all == "asset_noncurrent" and acct_code_int < 1600:
-                            continue
-                        if catch_all == "liability_current" and acct_code_int >= 2500:
-                            continue
-                        if catch_all == "liability_noncurrent" and acct_code_int < 2500:
-                            continue
-                        net = _get_net(acct, bal, tmpl_section["side"])
-                        item_opening += net["opening"]
-                        item_closing += net["closing"]
-                        assigned_ids.add(aid)
-
-            section_items.append(StatementItem(
-                name=item_def["name"],
-                closing=item_closing,
-                opening=item_opening,
-            ))
-            section_subtotal["opening"] += item_opening
-            section_subtotal["closing"] += item_closing
-
+    for label, kind, names in _BALANCE_SHEET_SECTIONS:
+        items = [lines[name] for name in names]
+        opening = sum(item.opening for item in items)
+        closing = sum(item.closing for item in items)
         result_sections.append(StatementSection(
-            label=tmpl_section["label"],
-            items=section_items,
-            subtotal={
-                "closing": str(section_subtotal["closing"]),
-                "opening": str(section_subtotal["opening"]),
-            },
+            label=label, items=items,
+            subtotal={"opening": str(opening), "closing": str(closing)},
         ))
+        totals = totals_assets if kind == "asset" else totals_liab_eq
+        totals["opening"] += opening
+        totals["closing"] += closing
 
-        if tmpl_section["side"] == "assets":
-            totals_assets["opening"] += section_subtotal["opening"]
-            totals_assets["closing"] += section_subtotal["closing"]
-        else:
-            totals_liab_eq["opening"] += section_subtotal["opening"]
-            totals_liab_eq["closing"] += section_subtotal["closing"]
-
-    # Include untransferred profit/loss on both dates. Once transferred,
-    # the amount is already in 4103/4104 and the income accounts net to zero.
-    equity = result_sections[-1]
-    retained = next(item for item in equity.items if item.name == "未分配利润")
-    for aid, (acct, bal) in balance_by_id.items():
-        if aid in assigned_ids or acct.type not in ("revenue", "expense") or bal is None:
-            continue
-        profit = _get_net(acct, bal, "equity")
-        retained.opening += profit["opening"]
-        retained.closing += profit["closing"]
-        for key, amount in profit.items():
-            equity.subtotal[key] = str(Decimal(equity.subtotal[key]) + amount)
-            totals_liab_eq[key] += amount
-
-    # 7. Return response
     return BalanceSheetResponse(
         period={"year": period.year, "month": period.month},
-        template=template,
+        template={"name": "一般企业", "id": "default"},
         sections=result_sections,
         totals={
             "assets": {
@@ -1578,11 +1477,8 @@ def _export_balance_sheet_excel(ws, start_row: int, data: BalanceSheetResponse) 
         ws.column_dimensions[cell.column_letter].width = width
     row += 1
 
-    def _fmt(v):
-        try:
-            return f"{float(v):,.2f}"
-        except (ValueError, TypeError):
-            return str(v) if v else ""
+    def _fmt(v: str | Decimal) -> str:
+        return f"{Decimal(v):,.2f}"
 
     for section in data.sections:
         # Section header
