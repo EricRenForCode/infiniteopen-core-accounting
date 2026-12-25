@@ -30,6 +30,7 @@ interface EntryRow {
   debitAmount: string
   creditAmount: string
   auxiliaries: AuxiliaryRef[]
+  tracksQuantity?: boolean
   quantity?: string | null
   price?: string | null
 }
@@ -62,6 +63,7 @@ function existingRow(entry: VoucherEntry): EntryRow {
     summary: entry.summary,
     debitAmount: Number(entry.debit_amount) ? entry.debit_amount : '',
     creditAmount: Number(entry.credit_amount) ? entry.credit_amount : '',
+    tracksQuantity: entry.account?.is_quantity,
     quantity: entry.quantity,
     price: entry.price,
     auxiliaries: entry.auxiliaries.map((aux) => {
@@ -113,9 +115,9 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
       api.get('/accounts', { params: { page_size: 500, is_enabled: true } }),
     ])
       .then(([tRes, aRes]) => {
-        const byId = new Map<string, { code: string; name: string; aux_types: string[] | null }>(
+        const byId = new Map<string, { code: string; name: string; aux_types: string[] | null; is_quantity?: boolean }>(
           (aRes.data.accounts ?? []).map(
-            (a: { id: string; code: string; name: string; aux_types: string[] | null }) => [a.id, a],
+            (a: { id: string; code: string; name: string; aux_types: string[] | null; is_quantity?: boolean }) => [a.id, a],
           ),
         )
         const rows: EntryRow[] = (tRes.data.entries ?? []).map(
@@ -127,6 +129,7 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
               accountCode: acct?.code ?? '',
               accountName: acct?.name ?? '',
               auxTypes: acct?.aux_types ?? [],
+              tracksQuantity: acct?.is_quantity,
               summary: e.summary ?? '',
               // Amounts intentionally left blank — the template fixes the
               // structure (accounts + direction); the user fills amounts.
@@ -160,6 +163,8 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
               summary: string
               debit_amount: string
               credit_amount: string
+              quantity?: string | number
+              price?: string | number
             }>
           } | null
         }
@@ -168,9 +173,9 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
         setSourceIssueDate(doc.issue_date ?? null)
         setAttachments(1)
 
-        const byCode = new Map<string, { id: string; code: string; name: string; aux_types: string[] | null }>(
+        const byCode = new Map<string, { id: string; code: string; name: string; aux_types: string[] | null; is_quantity?: boolean }>(
           (aRes.data.accounts ?? []).map(
-            (a: { id: string; code: string; name: string; aux_types: string[] | null }) => [a.code, a],
+            (a: { id: string; code: string; name: string; aux_types: string[] | null; is_quantity?: boolean }) => [a.code, a],
           ),
         )
         const rows: EntryRow[] = (doc.recognized_fields?.suggested_entries ?? []).map((e) => {
@@ -183,6 +188,9 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
             accountCode: acct?.code ?? e.account_code,
             accountName: acct?.name ?? '',
             auxTypes: acct?.aux_types ?? [],
+            tracksQuantity: acct?.is_quantity,
+            quantity: e.quantity == null ? undefined : String(e.quantity),
+            price: e.price == null ? undefined : String(e.price),
             summary: e.summary || doc.summary || '',
             debitAmount: debit > 0n ? yuan(debit, false) : '',
             creditAmount: credit > 0n ? yuan(credit, false) : '',
@@ -270,6 +278,9 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
               accountCode: account.code,
               accountName: account.name,
               auxTypes: account.aux_types || [],
+              tracksQuantity: account.is_quantity,
+              quantity: e.accountId === account.id ? e.quantity : undefined,
+              price: e.accountId === account.id ? e.price : undefined,
               auxiliaries: e.accountId === account.id ? e.auxiliaries : [],
             }
           : e,
@@ -323,6 +334,11 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
         setError(`第 ${index + 1} 行请仅填写一侧正数金额`)
         return
       }
+      if (entry.tracksQuantity && !editing?.reversed_voucher_id
+        && !((Number(entry.quantity) > 0) && Number.isFinite(Number(entry.quantity)))) {
+        setError(`第 ${index + 1} 行请填写正数数量`)
+        return
+      }
       const missing = entry.auxTypes.find(
         (kind) => !entry.auxiliaries.some((a) => a.aux_type === kind && a.aux_entity_id),
       )
@@ -351,8 +367,8 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
         summary: e.summary.trim(),
         debit_amount: yuan(fen(e.debitAmount), false),
         credit_amount: yuan(fen(e.creditAmount), false),
-        quantity: e.quantity,
-        price: e.price,
+        quantity: e.quantity || undefined,
+        price: e.price || undefined,
         auxiliaries: e.auxiliaries.map((a) =>
           auxiliaryInput(a.aux_type as AuxTypeValue, a.aux_entity_id),
         ),
@@ -503,7 +519,23 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
                         placeholder={lastSummary || '请输入摘要'}
                         className="w-full rounded border px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent"
                       />
-                      {(entry.quantity != null || entry.price != null) && (
+                      {entry.tracksQuantity ? (
+                        <div className="mt-1 flex gap-2 text-xs">
+                          {(['quantity', 'price'] as const).map((field) => (
+                            <label key={field} className="min-w-0">
+                              {field === 'quantity' ? '数量' : '单价（可选）'}
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                aria-label={`第 ${idx + 1} 行${field === 'quantity' ? '数量' : '单价'}`}
+                                value={entry[field] ?? ''}
+                                onChange={(e) => updateRow(entry.id, field, e.target.value)}
+                                className="mt-0.5 w-full rounded border px-2 py-1.5 text-right tabular-nums"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      ) : (entry.quantity != null || entry.price != null) && (
                         <p className="text-xs text-muted-foreground">数量 {entry.quantity ?? '—'} · 单价 {entry.price ?? '—'}</p>
                       )}
                     </td>

@@ -151,6 +151,11 @@ class QuantityLedgerResponse(BaseModel):
     unit: str
     opening_quantity: Decimal
     opening_amount: Decimal
+    quantity_warning: Optional[str] = None
+    total_quantity_in: Decimal
+    total_amount_in: Decimal
+    total_quantity_out: Decimal
+    total_amount_out: Decimal
     rows: List[QuantityLedgerRow]
     closing_quantity: Decimal
     closing_amount: Decimal

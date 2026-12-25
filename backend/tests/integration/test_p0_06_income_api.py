@@ -27,8 +27,8 @@ async def _post(client, maker, reviewer, period, lines):
         "period_id": str(period.id), "date": f"{period.year}-{period.month:02d}-15",
         "entries": [
             {"row_number": i, "account_id": str(account.id), "summary": account.name,
-             "debit_amount": max(net, 0), "credit_amount": max(-net, 0)}
-            for i, (account, net) in enumerate(lines, 1)
+             "debit_amount": max(net, 0), "credit_amount": max(-net, 0), **(detail[0] if detail else {})}
+            for i, (account, net, *detail) in enumerate(lines, 1)
         ],
     })
     assert created.status_code == 201, created.text
@@ -169,7 +169,7 @@ async def test_cost_transfer_is_business_activity_before_and_after_closing(
     async_session.add(cost)
     await async_session.commit()
     await _post(client, auth_headers, auth_headers_user2, test_period, [
-        (test_quantity_account, 600), (payable, -600),
+        (test_quantity_account, 600, {"quantity": 6, "price": 100}), (payable, -600),
     ])
     await _post(client, auth_headers, auth_headers_user2, test_period, [(cash, 1000), (revenue, -1000)])
 

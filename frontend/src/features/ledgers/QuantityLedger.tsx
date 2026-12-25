@@ -9,27 +9,32 @@ interface QuantityLedgerRow {
   date: string
   voucher_no: string
   summary: string
-  quantity_in: number
-  amount_in: number
-  quantity_out: number
-  amount_out: number
-  quantity_balance: number
-  amount_balance: number
+  quantity_in: string
+  amount_in: string
+  quantity_out: string
+  amount_out: string
+  quantity_balance: string
+  amount_balance: string
   // Recorded unit price from the voucher entry (backend falls back to
   // amount/quantity when no explicit price was recorded)
-  unit_price_in?: number | null
-  unit_price_out?: number | null
+  unit_price_in?: string | null
+  unit_price_out?: string | null
 }
 
 interface QuantityLedgerData {
   period: { year: number; month: number }
   account: { id: string; code: string; name: string }
   unit: string
-  opening_quantity: number
-  opening_amount: number
+  quantity_warning?: string | null
+  total_quantity_in: string
+  total_quantity_out: string
+  total_amount_in: string
+  total_amount_out: string
+  opening_quantity: string
+  opening_amount: string
   rows: QuantityLedgerRow[]
-  closing_quantity: number
-  closing_amount: number
+  closing_quantity: string
+  closing_amount: string
 }
 
 function fmt(n: number | string): string {
@@ -72,20 +77,6 @@ export default function QuantityLedger() {
     const err = error as { response?: { data?: { detail?: string } } }
     return err?.response?.data?.detail || '加载数量金额账失败'
   }, [error])
-
-  // Compute totals for footer
-  const totals = useMemo(() => {
-    if (!data?.rows) return null
-    return data.rows.reduce(
-      (acc, r) => ({
-        quantity_in: acc.quantity_in + (r.quantity_in || 0),
-        amount_in: acc.amount_in + (r.amount_in || 0),
-        quantity_out: acc.quantity_out + (r.quantity_out || 0),
-        amount_out: acc.amount_out + (r.amount_out || 0),
-      }),
-      { quantity_in: 0, amount_in: 0, quantity_out: 0, amount_out: 0 },
-    )
-  }, [data])
 
   return (
     <div className="p-6 max-w-full mx-auto">
@@ -140,17 +131,14 @@ export default function QuantityLedger() {
             仅适用于启用数量核算的科目（如原材料、库存商品等）
           </p>
         </div>
-      ) : data && data.rows.length === 0 ? (
-        <div className="rounded-lg border bg-card p-12 text-center">
-          <p className="text-lg text-muted-foreground">暂无数据</p>
-          <p className="text-sm text-muted-foreground mt-1">
-            该科目在所选期间内尚无已记账凭证
-          </p>
-        </div>
       ) : null}
 
-      {/* Table */}
-      {data && data.rows.length > 0 && (
+      {data?.quantity_warning && (
+        <p role="alert" className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {data.quantity_warning}
+        </p>
+      )}
+      {data && (
         <div className="rounded-lg border bg-card overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full">
@@ -230,6 +218,9 @@ export default function QuantityLedger() {
                   </td>
                 </tr>
 
+                {data.rows.length === 0 && (
+                  <tr><td colSpan={11} className="p-4 text-center text-sm text-muted-foreground">本期无发生额</td></tr>
+                )}
                 {/* Detail rows */}
                 {data.rows.map((row, idx) => (
                   <tr
@@ -251,8 +242,8 @@ export default function QuantityLedger() {
                     <td className="px-2 py-2 text-right text-sm text-muted-foreground">
                       {row.unit_price_in != null
                         ? Number(row.unit_price_in).toFixed(4)
-                        : row.quantity_in > 0 && row.amount_in > 0
-                          ? (row.amount_in / row.quantity_in).toFixed(4)
+                        : Number(row.quantity_in) > 0 && Number(row.amount_in) > 0
+                          ? (Number(row.amount_in) / Number(row.quantity_in)).toFixed(4)
                           : ''}
                     </td>
                     <td className="px-2 py-2 text-right text-sm font-mono">
@@ -264,8 +255,8 @@ export default function QuantityLedger() {
                     <td className="px-2 py-2 text-right text-sm text-muted-foreground">
                       {row.unit_price_out != null
                         ? Number(row.unit_price_out).toFixed(4)
-                        : row.quantity_out > 0 && row.amount_out > 0
-                          ? (row.amount_out / row.quantity_out).toFixed(4)
+                        : Number(row.quantity_out) > 0 && Number(row.amount_out) > 0
+                          ? (Number(row.amount_out) / Number(row.quantity_out)).toFixed(4)
                           : ''}
                     </td>
                     <td className="px-2 py-2 text-right text-sm font-mono">
@@ -286,18 +277,18 @@ export default function QuantityLedger() {
                     本期合计
                   </td>
                   <td className="px-2 py-2 text-right text-sm font-mono">
-                    {fmtQty(totals?.quantity_in || 0)}
+                    {fmtQty(data.total_quantity_in)}
                   </td>
                   <td className="px-2 py-2" />
                   <td className="px-2 py-2 text-right text-sm font-mono">
-                    {fmt(totals?.amount_in || 0)}
+                    {fmt(data.total_amount_in)}
                   </td>
                   <td className="px-2 py-2 text-right text-sm font-mono">
-                    {fmtQty(totals?.quantity_out || 0)}
+                    {fmtQty(data.total_quantity_out)}
                   </td>
                   <td className="px-2 py-2" />
                   <td className="px-2 py-2 text-right text-sm font-mono">
-                    {fmt(totals?.amount_out || 0)}
+                    {fmt(data.total_amount_out)}
                   </td>
                   <td className="px-2 py-2" colSpan={2} />
                 </tr>

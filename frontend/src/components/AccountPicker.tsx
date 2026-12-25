@@ -10,6 +10,7 @@ export interface SelectedAccount {
   code: string
   name: string
   aux_types: string[]
+  is_quantity?: boolean
 }
 
 interface AccountPickerProps {
@@ -179,7 +180,10 @@ export function AccountPicker({
           )}
           style={{ paddingLeft: `${8 + indent}px` }}
           onClick={() => {
-            onChange({ id: node.id, code: node.code, name: node.name, aux_types: node.aux_types || [] })
+            onChange({
+              id: node.id, code: node.code, name: node.name,
+              aux_types: node.aux_types || [], is_quantity: node.is_quantity,
+            })
             setOpen(false)
           }}
         >

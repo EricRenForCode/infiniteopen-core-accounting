@@ -23,11 +23,13 @@ from app.services.voucher_validation import (
 
 # One dimension tuple per entry. The order of the references is immaterial.
 Allocation = tuple[tuple[str, UUID], ...]
+Balances = dict[UUID, dict[Allocation, Decimal]]
 
 
 async def _source_balances(
     db: AsyncSession, period: Period, source_ids: list[UUID], balances: dict[UUID, AccountBalance],
-) -> dict[UUID, dict[Allocation, Decimal]]:
+    *, quantities: Balances | None = None,
+) -> Balances:
     """Separate actual allocations from any unallocated opening or activity."""
     totals = {source: defaultdict(Decimal) for source in source_ids}
     for source in source_ids:
@@ -36,6 +38,8 @@ async def _source_balances(
 
     # Period openings only store the account total. Recover each allocation from
     # prior and current postings, including offsets, never drafts or future months.
+    quantity_ids = list(quantities or {})
+    recorded = defaultdict(Decimal)
     statement = (
         select(VoucherEntry)
         .join(Voucher, Voucher.id == VoucherEntry.voucher_id)
@@ -44,7 +48,7 @@ async def _source_balances(
             Voucher.in_ledger(),
             Period.year * 12 + Period.month <= period.year * 12 + period.month,
             VoucherEntry.account_id.in_(source_ids),
-            VoucherEntry.auxiliaries.any(),
+            VoucherEntry.auxiliaries.any() | VoucherEntry.account_id.in_(quantity_ids),
         )
         .options(selectinload(VoucherEntry.auxiliaries))
         .execution_options(yield_per=500)
@@ -62,26 +66,45 @@ async def _source_balances(
                 raise VoucherValidationError("来源分录辅助核算类型与档案不符")
             refs[aux.aux_type] = archive_id
         amount = entry.debit_amount - entry.credit_amount
-        groups = totals[entry.account_id]
-        groups[tuple(sorted(refs.items()))] += amount
-        groups[()] -= amount
+        key = tuple(sorted(refs.items()))
+        if key:
+            groups = totals[entry.account_id]
+            groups[key] += amount
+            groups[()] -= amount
+        if quantities is not None and entry.account_id in quantities:
+            if not entry.quantity or entry.quantity < 0:
+                raise VoucherValidationError("历史分录缺少有效数量，请核对库存后手工结转")
+            recorded[entry.account_id] += amount
+            quantities[entry.account_id][key] += entry.quantity if amount > 0 else -entry.quantity
+
+    # A seeded opening amount has no quantity in the balance snapshots. Do
+    # not allocate that unknown inventory across the documented movements.
+    for source in quantity_ids:
+        if source in balances and recorded[source] != balances[source].net_debit:
+            raise VoucherValidationError("数量科目余额与历史分录不符，请核对期初数量后手工结转")
     return totals
 
 
 def _offset_entries(
-    totals: dict[UUID, dict[Allocation, Decimal]], target: Account, summary: str,
+    totals: Balances, target: Account, summary: str, *, quantities: Balances | None = None,
 ) -> list[VoucherEntry]:
     """Offset *each* group, even if the entire source account nets to zero."""
     entries = []
     destination = defaultdict(Decimal)
+    destination_qty = defaultdict(Decimal)
+    quantities = quantities or {}
 
-    def append(account_id: UUID, key: Allocation, net: Decimal) -> None:
+    def append(account_id: UUID, key: Allocation, net: Decimal, qty: Decimal | None) -> None:
+        if qty is not None and qty * net <= 0:
+            raise VoucherValidationError("数量与金额的余额方向不一致，请核对库存后手工结转")
         entries.append(VoucherEntry(
             row_number=len(entries) + 1,
             account_id=account_id,
             summary=summary,
             debit_amount=max(net, Decimal("0")),
             credit_amount=max(-net, Decimal("0")),
+            quantity=abs(qty) if qty is not None else None,
+            price=(net / qty).quantize(Decimal("0.0001")) if qty else None,
             auxiliaries=[
                 EntryAuxiliary(aux_type=kind, **{AUXILIARIES[kind][0] + "_id": ref})
                 for kind, ref in key
@@ -91,9 +114,10 @@ def _offset_entries(
     required = set(target.aux_types or [])
     for account_id, groups in totals.items():
         for key, amount in sorted(groups.items()):
-            if not amount:
+            qty = quantities[account_id].get(key, Decimal("0")) if account_id in quantities else None
+            if not amount and not qty:
                 continue
-            append(account_id, key, -amount)
+            append(account_id, key, -amount, -qty if qty is not None else None)
             target_key = tuple((kind, ref) for kind, ref in key if kind in required)
             missing = required.difference(dict(target_key))
             if missing:
@@ -101,9 +125,14 @@ def _offset_entries(
                     f"目标科目 {target.code} 缺少{'、'.join(sorted(missing))}辅助核算，无法从来源分录分配"
                 )
             destination[target_key] += amount
+            if target.is_quantity:
+                if qty is None:
+                    raise VoucherValidationError(f"目标科目 {target.code} 需要数量，请手工结转")
+                destination_qty[target_key] += qty
     for key, amount in destination.items():
-        if amount:
-            append(target.id, key, amount)
+        qty = destination_qty.get(key)
+        if amount or qty:
+            append(target.id, key, amount, qty)
     return entries
 
 
@@ -119,8 +148,18 @@ async def build_carry_entries(
             raise VoucherValidationError(f"结转科目不存在: {account_id}")
         validate_account(*accounts[account_id])
 
-    totals = await _source_balances(db, period, source_ids, balances)
-    entries = _offset_entries(totals, accounts[target_id][0], summary)
+    target = accounts[target_id][0]
+    quantities: Balances = {
+        source: defaultdict(Decimal) for source in source_ids if accounts[source][0].is_quantity
+    }
+    totals = await _source_balances(db, period, source_ids, balances, quantities=quantities)
+    if target.is_quantity:
+        for source in quantities:
+            if any(totals[source].values()) and (
+                not target.quantity_unit or accounts[source][0].quantity_unit != target.quantity_unit
+            ):
+                raise VoucherValidationError("来源与目标的数量单位缺失或不一致，请手工结转")
+    entries = _offset_entries(totals, target, summary, quantities=quantities)
     if entries:
         # Use the same constraints as a manual posting, including archive status
         # and every mandatory dimension on any unallocated opening balance.
