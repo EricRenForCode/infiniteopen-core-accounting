@@ -143,6 +143,42 @@ async def _reload_voucher_full(db: AsyncSession, voucher_id) -> Voucher:
     return result.unique().scalar_one()
 
 
+async def _lock_voucher_for_transition(
+    db: AsyncSession, voucher_id: UUID
+) -> tuple[Voucher, Period]:
+    """Lock the period first, then read the current voucher under its own lock.
+
+    The first query only uses the voucher to locate its period. Never check
+    status before the period wait, or reuse an identity-map snapshot afterwards.
+    """
+    from sqlalchemy.orm import selectinload
+
+    period = await db.scalar(
+        select(Period)
+        .join(Voucher, Voucher.period_id == Period.id)
+        .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
+        .with_for_update(of=Period)
+        .execution_options(populate_existing=True)
+    )
+    if period is None:
+        raise HTTPException(status_code=404, detail="凭证不存在")
+
+    voucher = await db.scalar(
+        select(Voucher)
+        .options(selectinload(Voucher.entries).selectinload(VoucherEntry.account))
+        .where(
+            Voucher.id == voucher_id,
+            Voucher.period_id == period.id,
+            Voucher.deleted_at.is_(None),
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if voucher is None:
+        raise HTTPException(status_code=404, detail="凭证不存在")
+    return voucher, period
+
+
 async def _generate_voucher_no(
     db: AsyncSession, period: Period
 ) -> str:
@@ -412,7 +448,10 @@ async def update_voucher(
 
     # 1. Load voucher
     result = await db.execute(
-        select(Voucher).where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
+        select(Voucher)
+        .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     voucher = result.scalar_one_or_none()
     if not voucher:
@@ -551,32 +590,7 @@ async def audit_voucher(
     4. Set status='audited', auditor_id=current_user.id
     5. Return voucher
     """
-    from sqlalchemy.orm import selectinload
-
-    # 1. Load voucher with entries
-    result = await db.execute(
-        select(Voucher)
-        .options(
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.account),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.department),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.individual),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.counterparty),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.project),
-        )
-        .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
-    )
-    voucher = result.unique().scalar_one_or_none()
-    if not voucher:
-        raise HTTPException(status_code=404, detail="凭证不存在")
+    voucher, period = await _lock_voucher_for_transition(db, voucher_id)
 
     # 2. Assert status is draft
     if voucher.status != "draft":
@@ -589,11 +603,7 @@ async def audit_voucher(
         )
 
     # 4. Assert period is open
-    period_result = await db.execute(
-        select(Period).where(Period.id == voucher.period_id)
-    )
-    period = period_result.scalar_one_or_none()
-    if not period or period.status != "open":
+    if period.status != "open":
         raise HTTPException(status_code=409, detail="会计期间已结账，无法审核凭证")
 
     # 5. Verify balance: sum(debit) == sum(credit)
@@ -629,32 +639,7 @@ async def unaudit_voucher(
 
     Only allowed if voucher has not been posted.
     """
-    from sqlalchemy.orm import selectinload
-
-    # 1. Load voucher with entries
-    result = await db.execute(
-        select(Voucher)
-        .options(
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.account),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.department),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.individual),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.counterparty),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.project),
-        )
-        .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
-    )
-    voucher = result.unique().scalar_one_or_none()
-    if not voucher:
-        raise HTTPException(status_code=404, detail="凭证不存在")
+    voucher, _ = await _lock_voucher_for_transition(db, voucher_id)
 
     # 2. Assert status is audited
     if voucher.status != "audited":
@@ -683,9 +668,9 @@ async def post_voucher(
     """Post a voucher to the ledger (status: audited → posted).
 
     §7.1 — Core accounting operation executed within the request transaction:
-    1. Load voucher with entries + accounts
+    1. Lock the period, then the voucher, and load its entries + accounts
     2. Verify voucher.status == 'audited'
-    3. Lock period row (SELECT FOR UPDATE) to prevent concurrent close
+    3. Reject vouchers that already have a posting timestamp
     4. Verify period is open
     5. Set voucher.status = 'posted', voucher.posted_at = NOW()
     6. Aggregate entries by account_id (reduce row-lock contention)
@@ -696,47 +681,17 @@ async def post_voucher(
     9. Invalidate trial-balance cache for this period (best-effort)
     """
     from datetime import datetime as dt, timezone
-    from sqlalchemy.orm import selectinload
     from app.models.period import AccountBalance
 
-    # 1. Load voucher with entries + accounts
-    result = await db.execute(
-        select(Voucher)
-        .options(
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.account),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.department),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.individual),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.counterparty),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.project),
-        )
-        .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
-    )
-    voucher = result.unique().scalar_one_or_none()
-    if not voucher:
-        raise HTTPException(status_code=404, detail="凭证不存在")
+    voucher, period = await _lock_voucher_for_transition(db, voucher_id)
 
     # 2. Assert status is audited
     if voucher.status != "audited":
         raise HTTPException(status_code=409, detail="只能记账已审核状态的凭证")
 
-    # 3. Lock period row to prevent concurrent close
-    period_result = await db.execute(
-        select(Period)
-        .where(Period.id == voucher.period_id)
-        .with_for_update()
-    )
-    period = period_result.scalar_one_or_none()
-    if not period:
-        raise HTTPException(status_code=404, detail="会计期间不存在")
+    # 3. A stale audit must never let a previously posted voucher post again.
+    if voucher.posted_at is not None:
+        raise HTTPException(status_code=409, detail="凭证已记账，不能重复记账")
 
     # 4. Verify period is open
     if period.status != "open":
@@ -773,6 +728,7 @@ async def post_voucher(
                 AccountBalance.account_id == account_id,
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         balance = balance_result.scalar_one_or_none()
 
@@ -789,11 +745,11 @@ async def post_voucher(
     # 8. Audit log — written automatically by SQLAlchemy after_flush listener
     #    (tracks Voucher.status UPDATE and AccountBalance INSERT/UPDATE)
 
-    # 9. Invalidate trial-balance cache (best-effort — Redis may not be configured)
-    await _invalidate_trial_balance_cache(str(period.id))
-
     await db.flush()
     await db.commit()
+
+    # 9. Release row locks and publish balances before invalidating the cache.
+    await _invalidate_trial_balance_cache(str(period.id))
     voucher = await _reload_voucher_full(db, voucher.id)
 
     return _voucher_to_response(voucher)
