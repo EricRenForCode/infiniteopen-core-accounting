@@ -17,7 +17,6 @@ GET    /vouchers/export       — batch export (Excel)
 import math
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
@@ -41,6 +40,11 @@ from app.schemas.voucher import (
     VoucherEntrySchema,
     VoucherListParams,
     VoucherResponse,
+)
+from app.services.voucher_numbering import (
+    MAX_VOUCHER_NO_LENGTH,
+    lock_period_for_write,
+    save_numbered_voucher,
 )
 from app.services.voucher_validation import (
     AUXILIARIES,
@@ -189,13 +193,6 @@ async def _lock_voucher_for_transition(
     return voucher, period
 
 
-async def _lock_period_for_write(db: AsyncSession, period_id: UUID) -> Period | None:
-    return await db.scalar(
-        select(Period).where(Period.id == period_id)
-        .with_for_update().execution_options(populate_existing=True)
-    )
-
-
 async def _validate_draft(
     db: AsyncSession, period: Period, voucher_date: date,
     entries: list[VoucherEntrySchema] | list[VoucherEntry],
@@ -220,38 +217,6 @@ async def _validate_locked_voucher(db: AsyncSession, voucher: Voucher, period: P
     except VoucherValidationError as exc:
         row = f"第{exc.row_number}行" if exc.row_number is not None else ""
         raise HTTPException(status_code=409, detail=f"凭证 {voucher.voucher_no} {row}{exc}") from exc
-
-
-async def _generate_voucher_no(
-    db: AsyncSession, period: Period
-) -> str:
-    """Generate next voucher number: {prefix}-{year}-{month:02d}-{serial:03d}."""
-    # Get the prefix from system params, fallback to "JZ"
-    from app.models.system_param import SystemParam
-    result = await db.execute(
-        select(SystemParam).where(SystemParam.key == "voucher_no_prefix")
-    )
-    param = result.scalar_one_or_none()
-    prefix = param.value if param else "JZ"
-
-    # Find max serial for this year-month
-    pattern = f"{prefix}-{period.year}-{period.month:02d}-%"
-    result = await db.execute(
-        select(func.max(Voucher.voucher_no)).where(
-            Voucher.voucher_no.like(pattern)
-        )
-    )
-    max_no: Optional[str] = result.scalar_one_or_none()
-
-    if max_no:
-        try:
-            serial = int(max_no.rsplit("-", 1)[-1]) + 1
-        except (ValueError, IndexError):
-            serial = 1
-    else:
-        serial = 1
-
-    return f"{prefix}-{period.year}-{period.month:02d}-{serial:03d}"
 
 
 @router.get("", response_model=PaginatedResponse[VoucherResponse])
@@ -336,7 +301,7 @@ async def create_voucher(
     _: bool = Depends(require_permission("voucher:create")),
 ) -> VoucherResponse:
     """Create a new voucher (draft status)."""
-    period = await _lock_period_for_write(db, body.period_id)
+    period = await lock_period_for_write(db, body.period_id)
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
     if period.status != "open":
@@ -344,7 +309,6 @@ async def create_voucher(
 
     await _validate_draft(db, period, body.date, body.entries)
     voucher = Voucher(
-        voucher_no=await _generate_voucher_no(db, period),
         date=body.date,
         period_id=period.id,
         attachments=body.attachments,
@@ -353,8 +317,7 @@ async def create_voucher(
         source="manual",
         entries=[_new_entry(entry) for entry in body.entries],
     )
-    db.add(voucher)
-    await db.flush()
+    await save_numbered_voucher(db, period, voucher)
     return _voucher_to_response(await _reload_voucher_full(db, voucher.id))
 
 
@@ -735,9 +698,7 @@ async def reverse_voucher(
         raise HTTPException(status_code=409, detail="会计期间已结账，无法冲销凭证")
 
     original = await _lock_reversal_original(db, period, voucher_id)
-    reversal_no = await _generate_voucher_no(db, period)
     reversal = Voucher(
-        voucher_no=reversal_no,
         date=original.date,
         period_id=original.period_id,
         attachments=original.attachments,
@@ -747,8 +708,7 @@ async def reverse_voucher(
         reversed_voucher_id=original.id,
         reversal_type="full",
     )
-    db.add(reversal)
-    await db.flush()
+    await save_numbered_voucher(db, period, reversal)
 
     # Copy entries with debit↔credit swapped
     for orig_entry in original.entries:
@@ -903,7 +863,7 @@ async def import_vouchers(
 
     groups = _read_import_groups(await file.read())
     # Serialize with close and other imports before checking the period's status.
-    period = await _lock_period_for_write(db, period_id)
+    period = await lock_period_for_write(db, period_id)
     if period is None or period.status != "open":
         message = "会计期间不存在" if period is None else "会计期间已结账，无法导入凭证"
         return {
@@ -937,7 +897,7 @@ async def import_vouchers(
         entries = []
         for number, (index, row) in enumerate(rows, start=1):
             try:
-                if not voucher_no or len(voucher_no) > 20:
+                if not voucher_no or len(voucher_no) > MAX_VOUCHER_NO_LENGTH:
                     raise VoucherValidationError("凭证号应为1至20个字符")
                 if "invalid_column" in row:
                     raise VoucherValidationError(f"列 {row['invalid_column']} 包含公式或错误值，请填入实际值")

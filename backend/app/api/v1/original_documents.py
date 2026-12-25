@@ -48,6 +48,7 @@ from app.schemas.original_document import (
     OriginalDocumentResponse,
     UpdateOriginalDocumentRequest,
 )
+from app.services.voucher_numbering import lock_period_for_write, save_numbered_voucher
 
 router = APIRouter()
 
@@ -125,17 +126,22 @@ def _document_to_response(doc: OriginalDocument) -> OriginalDocumentResponse:
     )
 
 
-async def _load_document(db: AsyncSession, document_id: UUID) -> OriginalDocument:
-    """Load a document with voucher + uploader, or raise 404."""
-    result = await db.execute(
+async def _load_document(
+    db: AsyncSession, document_id: UUID, *, lock: bool = False,
+) -> OriginalDocument:
+    """Reload the current document after any lock wait before changing its link."""
+    query = (
         select(OriginalDocument)
         .options(
             selectinload(OriginalDocument.voucher),
             selectinload(OriginalDocument.uploader),
         )
         .where(OriginalDocument.id == document_id)
+        .execution_options(populate_existing=True)
     )
-    doc = result.scalar_one_or_none()
+    if lock:
+        query = query.with_for_update()
+    doc = await db.scalar(query)
     if not doc:
         raise HTTPException(status_code=404, detail="原始凭证不存在")
     return doc
@@ -317,6 +323,11 @@ async def recognize(
         file_path=file_path if file_path.is_file() else None,
     )
 
+    # OCR may take time. Recheck after recognition without holding a row lock across it.
+    doc = await _load_document(db, document_id, lock=True)
+    if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
+        raise HTTPException(status_code=409, detail="已生成凭证或已归档，不可再识别")
+
     doc.document_type = result.document_type
     doc.issue_date = result.issue_date or doc.issue_date
     doc.amount = result.amount if result.amount is not None else doc.amount
@@ -348,7 +359,7 @@ async def update_document(
     _: bool = Depends(require_permission("voucher:create")),
 ) -> OriginalDocumentResponse:
     """人工校对：update recognized fields before generating a voucher."""
-    doc = await _load_document(db, document_id)
+    doc = await _load_document(db, document_id, lock=True)
     if doc.status in ("voucher_created", "archived"):
         raise HTTPException(status_code=409, detail="已生成凭证或已归档，不可再修改")
 
@@ -392,9 +403,32 @@ async def create_voucher_draft(
     The draft still goes through the normal audit + post workflow — AI/OCR
     output never reaches the ledger without human confirmation.
     """
-    doc = await _load_document(db, document_id)
-    if doc.voucher_id is not None:
-        raise HTTPException(status_code=409, detail="该原始凭证已关联记账凭证")
+    # Read only the date to choose a target, then lock period -> document.
+    # An older invoice may be accounted for in the latest open month.
+    source = (await db.execute(
+        select(OriginalDocument.issue_date).where(OriginalDocument.id == document_id)
+    )).one_or_none()
+    if not source:
+        raise HTTPException(status_code=404, detail="原始凭证不存在")
+    voucher_date = source.issue_date or date.today()
+    matching_month = (Period.year == voucher_date.year) & (Period.month == voucher_date.month)
+    period_id = await db.scalar(
+        select(Period.id).where(Period.status == "open")
+        .order_by(matching_month.desc(), Period.year.desc(), Period.month.desc()).limit(1)
+    )
+    if not period_id:
+        raise HTTPException(status_code=409, detail="没有打开的会计期间")
+    period = await lock_period_for_write(db, period_id)
+    if not period or period.status != "open":
+        raise HTTPException(status_code=409, detail="会计期间已结账，请重新选择入账期间")
+    if (voucher_date.year, voucher_date.month) != (period.year, period.month):
+        voucher_date = date(period.year, period.month, 1)
+
+    doc = await _load_document(db, document_id, lock=True)
+    if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
+        raise HTTPException(status_code=409, detail="该原始凭证已关联记账凭证或已归档")
+    if doc.issue_date != source.issue_date:
+        raise HTTPException(status_code=409, detail="票据日期已变更，请核对后重试")
 
     suggested = (doc.recognized_fields or {}).get("suggested_entries") or []
     if not suggested:
@@ -449,32 +483,8 @@ async def create_voucher_draft(
             detail=f"建议分录借贷不平衡（借 {total_debit} / 贷 {total_credit}），请先校对",
         )
 
-    # 3. Pick period: match issue_date's open period, else latest open period
-    voucher_date = doc.issue_date or date.today()
-    period_result = await db.execute(
-        select(Period).where(
-            Period.year == voucher_date.year,
-            Period.month == voucher_date.month,
-            Period.status == "open",
-        )
-    )
-    period = period_result.scalar_one_or_none()
-    if not period:
-        fallback_result = await db.execute(
-            select(Period)
-            .where(Period.status == "open")
-            .order_by(Period.year.desc(), Period.month.desc())
-        )
-        period = fallback_result.scalars().first()
-        if not period:
-            raise HTTPException(status_code=409, detail="没有打开的会计期间")
-        voucher_date = date(period.year, period.month, 1)
-
-    # 4. Create the draft voucher + entries
-    from app.api.v1.vouchers import _generate_voucher_no
-
+    # 3. Create the draft voucher and entries while both locks are held.
     voucher = Voucher(
-        voucher_no=await _generate_voucher_no(db, period),
         date=voucher_date,
         period_id=period.id,
         attachments=1,
@@ -482,8 +492,7 @@ async def create_voucher_draft(
         creator_id=current_user.id,
         source="document",
     )
-    db.add(voucher)
-    await db.flush()
+    await save_numbered_voucher(db, period, voucher)
 
     for i, line in enumerate(lines, start=1):
         db.add(
@@ -517,10 +526,7 @@ async def link_voucher(
     _: bool = Depends(require_permission("voucher:create")),
 ) -> OriginalDocumentResponse:
     """Link this document to an existing voucher."""
-    doc = await _load_document(db, document_id)
-    if doc.voucher_id is not None:
-        raise HTTPException(status_code=409, detail="该原始凭证已关联记账凭证")
-
+    # Match voucher deletion's lock order: voucher before document.
     voucher_result = await db.execute(
         select(Voucher)
         .where(Voucher.id == body.voucher_id, Voucher.deleted_at.is_(None))
@@ -528,6 +534,10 @@ async def link_voucher(
     )
     if not voucher_result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="凭证不存在")
+
+    doc = await _load_document(db, document_id, lock=True)
+    if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
+        raise HTTPException(status_code=409, detail="该原始凭证已关联记账凭证或已归档")
 
     doc.voucher_id = body.voucher_id
     doc.status = "voucher_created"
@@ -544,7 +554,7 @@ async def delete_document(
     _: bool = Depends(require_any_permission("voucher:delete:draft", "admin:users")),
 ) -> dict:
     """Delete a document unless it is linked to an active voucher."""
-    doc = await _load_document(db, document_id)
+    doc = await _load_document(db, document_id, lock=True)
     if doc.voucher is not None and doc.voucher.deleted_at is None:
         raise HTTPException(
             status_code=409, detail="已关联记账凭证的原始凭证不可删除"
