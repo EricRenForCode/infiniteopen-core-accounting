@@ -9,6 +9,18 @@ jobs:
   backend:
     name: Backend (pytest)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: ca_test_finance
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ca_test_finance"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     defaults:
       run:
         working-directory: backend
@@ -34,6 +46,11 @@ jobs:
       - name: Run tests
         # No DEEPSEEK_API_KEY in CI — AI tests tolerate 502 by design.
         run: uv run --no-sync pytest -q
+
+      - name: Finance regression tests on PostgreSQL
+        env:
+          CA_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:ci-test-only@localhost:5432/ca_test_finance
+        run: uv run --no-sync pytest -q -k 'test_p0_ or test_balance_posting'
 
   frontend:
     name: Frontend (tsc + vitest + build)
