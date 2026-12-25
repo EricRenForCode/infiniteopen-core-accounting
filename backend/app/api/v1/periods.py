@@ -407,6 +407,23 @@ def _roll_forward(db: AsyncSession, chain: list[Period]) -> None:
             target.apply_movement(Decimal("0"), Decimal("0"))
 
 
+async def _freeze_cash_classifications(db: AsyncSession, period: Period) -> None:
+    """Serialize closing with edits to the affected accounts, in posting lock order."""
+    from app.models.account import Account
+
+    flags = await db.execute(
+        select(Account.id, Account.is_cash)
+        .join(AccountBalance, AccountBalance.account_id == Account.id)
+        .where(AccountBalance.period_id == period.id)
+        .order_by(Account.id)
+        .with_for_update(read=True, of=Account)
+    )
+    by_account = dict(flags.all())
+    for balance in period.account_balances:
+        # Older accounts can have a NULL is_cash, previously treated as non-cash.
+        balance.is_cash_at_close = bool(by_account[balance.account_id])
+
+
 @router.post("/{period_id}/close", response_model=PeriodSchema)
 async def close_period(
     period_id: UUID,
@@ -425,6 +442,7 @@ async def close_period(
     if issue:
         raise HTTPException(status_code=409, detail=issue)
 
+    await _freeze_cash_classifications(db, period)
     _roll_forward(db, checks.chain)
     period.status = "closed"
     period.closed_at = datetime.now(timezone.utc)
@@ -509,6 +527,15 @@ async def reopen_period(
                     AccountBalance.account_id.in_(current_account_ids),
                 )
             )
+
+    # Reopening restores the live account settings until the next successful close.
+    from sqlalchemy import update
+
+    await db.execute(
+        update(AccountBalance)
+        .where(AccountBalance.period_id == period_id)
+        .values(is_cash_at_close=None)
+    )
 
     # 5. Mark period as open
     period.status = "open"

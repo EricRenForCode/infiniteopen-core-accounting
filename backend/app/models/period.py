@@ -96,6 +96,9 @@ class AccountBalance(Base, UUIDPrimaryKeyMixin):
         Numeric(18, 2), default=0, nullable=False, comment="期末贷方"
     )
 
+    # Open periods use the live account setting. Freeze both True and False at close.
+    is_cash_at_close: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+
     # ── Relationships ─────────────────────────────────────────
     period: Mapped["Period"] = relationship("Period", back_populates="account_balances")
     account: Mapped["Account"] = relationship("Account")

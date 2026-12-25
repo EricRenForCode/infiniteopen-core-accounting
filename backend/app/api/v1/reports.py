@@ -1134,58 +1134,53 @@ async def cash_flow(
 
     template = {"name": "一般企业", "id": "default"}
 
-    # 2. Get all cash-type accounts (is_cash=True) with their current-period activity
-    cash_result = await db.execute(
-        select(AccountModel, AccountBalance)
-        .outerjoin(
-            AccountBalance,
-            (AccountBalance.account_id == AccountModel.id)
-            & (AccountBalance.period_id == period_id),
-        )
-        .where(
-            AccountModel.is_cash == True,
-        )
-        .order_by(AccountModel.code)
+    # Read status, flags and movements in one snapshot. Reuse the same set for
+    # both detailed cash entries and deciding which vouchers are internal.
+    from sqlalchemy import case
+    from sqlalchemy.orm import aliased
+
+    cash_flag = case(
+        (Period.status == "closed", AccountBalance.is_cash_at_close),
+        else_=AccountModel.is_cash.is_(True),
     )
-    cash_rows = cash_result.all()
+    activity = await db.execute(
+        select(
+            AccountBalance.account_id, AccountModel.code,
+            AccountBalance.current_debit, AccountBalance.current_credit, cash_flag,
+        )
+        .join(AccountModel, AccountModel.id == AccountBalance.account_id)
+        .join(Period, Period.id == AccountBalance.period_id)
+        .where(
+            AccountBalance.period_id == period_id,
+            (AccountBalance.current_debit != 0) | (AccountBalance.current_credit != 0),
+        )
+    )
+    cash_ids: set[UUID] = set()
+    net_cash_flow = Decimal("0")
+    for account_id, code, debit, credit, is_cash in activity:
+        if is_cash is None:
+            raise HTTPException(status_code=409, detail=f"已结账科目 {code} 缺少现金分类快照，请核对")
+        if is_cash:
+            cash_ids.add(account_id)
+            net_cash_flow += debit - credit
 
-    # 3. Cash flow = net cash change = current_debit - current_credit for debit-type accounts
-    #    For credit-type accounts (unlikely for cash): current_credit - current_debit
-    total_cash_in = Decimal("0")
-    total_cash_out = Decimal("0")
-
-    for acct, bal in cash_rows:
-        if bal is None:
-            continue
-        # Cash accounts are debit-type. Debit = inflow, Credit = outflow.
-        total_cash_in += bal.current_debit
-        total_cash_out += bal.current_credit
-
-    net_cash_flow = total_cash_in - total_cash_out
-
-    # 4. Get detailed cash entries by voucher to categorize
-    #    Query posted voucher entries for cash accounts this period
-    from app.models.voucher import Voucher as VoucherModel, VoucherEntry as VoucherEntryModel
-
-    # Transfers between cash and bank accounts have no external counterparty.
-    # Exclude the whole cash-only voucher, never net unrelated customer and
-    # supplier payments simply because they occurred on the same date.
-    external_vouchers = (
-        select(VoucherEntryModel.voucher_id)
-        .join(AccountModel, VoucherEntryModel.account_id == AccountModel.id)
-        .where(AccountModel.is_cash.is_not(True))
+    # An internal transfer has no non-cash line on the same voucher.
+    other = aliased(VoucherEntry)
+    external_line = (
+        select(other.id)
+        .where(other.voucher_id == Voucher.id, other.account_id.not_in(cash_ids))
+        .exists()
     )
     entry_result = await db.execute(
-        select(VoucherEntryModel, VoucherModel)
-        .join(VoucherModel, VoucherEntryModel.voucher_id == VoucherModel.id)
-        .join(AccountModel, VoucherEntryModel.account_id == AccountModel.id)
+        select(VoucherEntry, Voucher)
+        .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
         .where(
-            VoucherModel.period_id == period_id,
-            VoucherModel.in_ledger(),
-            VoucherModel.id.in_(external_vouchers),
-            AccountModel.is_cash == True,
+            Voucher.period_id == period_id,
+            Voucher.in_ledger(),
+            VoucherEntry.account_id.in_(cash_ids),
+            external_line,
         )
-        .order_by(VoucherModel.date, VoucherModel.voucher_no)
+        .order_by(Voucher.date, Voucher.voucher_no)
     )
 
     # 5. Categorize entries using summary keywords and account patterns
