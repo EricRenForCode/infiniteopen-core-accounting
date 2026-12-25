@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { AxiosError } from 'axios'
 import api from '@/lib/api'
 import type { ApiError } from '@/types/api'
@@ -7,79 +7,29 @@ import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { useUserStore } from '@/stores/userStore'
 import { Skeleton } from '@/components/Skeleton'
 import { ErrorCard } from '@/components/ErrorCard'
-import {
-  Lock,
-  Unlock,
-  AlertTriangle,
-  CheckCircle,
-  XCircle,
-} from 'lucide-react'
-
-interface CheckItem {
-  id: number
-  name: string
-  status: 'pass' | 'warn' | 'fail'
-  detail: string
-}
-
-interface CheckResponse {
-  period_id: string
-  checks: CheckItem[]
-  summary: { pass: number; warn: number; fail: number }
-  can_close: boolean
-}
-
-interface TrialBalance {
-  is_balanced: boolean
-  total_debit: number
-  total_credit: number
-  difference: number
-}
-
-const STATUS_ICON: Record<string, typeof CheckCircle> = {
-  pass: CheckCircle,
-  warn: AlertTriangle,
-  fail: XCircle,
-}
-
-const STATUS_COLOR: Record<string, string> = {
-  pass: 'text-green-600',
-  warn: 'text-amber-600',
-  fail: 'text-red-600',
-}
+import { Lock, Unlock, CheckCircle } from 'lucide-react'
+import type { Period } from '@/types/period'
+import { PeriodConfirmation, PeriodReview } from './PeriodChecklist'
+import { usePeriodCheck } from './usePeriodCheck'
 
 export default function PeriodClosePage() {
+  const { currentPeriod, isLoading, error } = useCurrentPeriod()
+  if (isLoading) return <Skeleton className="m-6 h-64" />
+  if (error) return <ErrorCard title="会计期间加载失败" message="请刷新后再试" />
+  if (!currentPeriod) return <ErrorCard title="未找到会计期间" message="请先创建会计期间" />
+  return <PeriodClose key={currentPeriod.id} currentPeriod={currentPeriod} />
+}
+
+function PeriodClose({ currentPeriod }: { currentPeriod: Period }) {
   const queryClient = useQueryClient()
-  const { currentPeriod, isLoading: periodLoading } = useCurrentPeriod()
   const canClose = useUserStore((s) => s.can('period:close'))
   const canReopen = useUserStore((s) => s.can('period:reopen'))
   const [error, setError] = useState('')
 
-  const periodId = currentPeriod?.id
-
-  // Pre-close check
-  const { data: checkData, isLoading: checkLoading } = useQuery<CheckResponse>(
-    {
-      queryKey: ['period-check', periodId],
-      queryFn: async () => {
-        const { data } = await api.get('/carry-forward/check', {
-          params: { period_id: periodId },
-        })
-        return data
-      },
-      enabled: !!periodId,
-    },
-  )
-
-  // Trial balance
-  const { data: trialBalance } = useQuery<TrialBalance>({
-    queryKey: ['period-trial-balance', periodId],
-    queryFn: async () => {
-      const { data } = await api.get(`/periods/${periodId}/trial-balance`)
-      return data
-    },
-    enabled: !!periodId,
-  })
+  const [confirming, setConfirming] = useState(false)
+  const isClosed = currentPeriod.status === 'closed'
+  const review = usePeriodCheck(isClosed ? undefined : currentPeriod.id, true)
+  const ready = canClose && currentPeriod.status === 'open' && review.ready
 
   const closeMutation = useMutation({
     mutationFn: async (id: string) => {
@@ -91,11 +41,10 @@ export default function PeriodClosePage() {
       queryClient.invalidateQueries({ queryKey: ['period-check'] })
       setError('')
     },
-    onError: (err: unknown) => {
-      setError(
-        (err as { response?: { data?: { detail?: string } } })?.response?.data
-          ?.detail || '结账失败',
-      )
+    onError: (err: AxiosError<Partial<ApiError> & { detail?: string }>) => {
+      const data = err.response?.data
+      setError(data?.error?.message || data?.detail || '结账失败')
+      void review.recheck()
     },
   })
 
@@ -114,25 +63,6 @@ export default function PeriodClosePage() {
       setError(data?.error?.message || data?.detail || '反结账失败')
     },
   })
-
-  if (periodLoading) {
-    return (
-      <div className="p-6 space-y-4">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-64 w-full" />
-      </div>
-    )
-  }
-
-  if (!currentPeriod) {
-    return (
-      <div className="p-6">
-        <ErrorCard title="未找到会计期间" message="请先创建会计期间" />
-      </div>
-    )
-  }
-
-  const isClosed = currentPeriod.status === 'closed'
 
   return (
     <div className="p-6 max-w-3xl mx-auto space-y-6">
@@ -174,78 +104,18 @@ export default function PeriodClosePage() {
         )}
       </div>
 
-      {/* Trial balance */}
-      {trialBalance && (
-        <div
-          className={`rounded-lg border p-4 ${
-            trialBalance.is_balanced
-              ? 'bg-green-50 border-green-200'
-              : 'bg-red-50 border-red-200'
-          }`}
-        >
-          <h3 className="font-semibold text-sm mb-2">试算平衡</h3>
-          <div className="grid grid-cols-3 gap-4 text-sm">
-            <div>
-              <span className="text-muted-foreground">借方合计</span>
-              <p className="font-mono font-medium">
-                {(trialBalance.total_debit as number).toLocaleString('zh-CN', {
-                  minimumFractionDigits: 2,
-                })}
-              </p>
-            </div>
-            <div>
-              <span className="text-muted-foreground">贷方合计</span>
-              <p className="font-mono font-medium">
-                {(trialBalance.total_credit as number).toLocaleString('zh-CN', {
-                  minimumFractionDigits: 2,
-                })}
-              </p>
-            </div>
-            <div>
-              <span className="text-muted-foreground">差额</span>
-              <p
-                className={`font-mono font-medium ${
-                  trialBalance.is_balanced
-                    ? 'text-green-600'
-                    : 'text-red-600'
-                }`}
-              >
-                {(trialBalance.difference as number).toLocaleString('zh-CN', {
-                  minimumFractionDigits: 2,
-                })}
-              </p>
-            </div>
-          </div>
-        </div>
+      {!isClosed && <PeriodReview review={review} source="close" />}
+      {confirming && ready && review.result && (
+        <PeriodConfirmation
+          period={currentPeriod}
+          result={review.result}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => {
+            setConfirming(false)
+            if (ready && !closeMutation.isPending) closeMutation.mutate(currentPeriod.id)
+          }}
+        />
       )}
-
-      {/* Check results */}
-      {checkLoading ? (
-        <Skeleton className="h-48 w-full" />
-      ) : checkData ? (
-        <div className="rounded-lg border p-4">
-          <h3 className="font-semibold text-sm mb-3">
-            期末检查 (
-            {checkData.summary.pass}通过 / {checkData.summary.warn}警告 /{' '}
-            {checkData.summary.fail}失败)
-          </h3>
-          <div className="space-y-2">
-            {checkData.checks.map((check) => {
-              const Icon = STATUS_ICON[check.status]
-              return (
-                <div
-                  key={check.id}
-                  className="flex items-center gap-2 text-sm"
-                >
-                  <Icon className={`h-4 w-4 ${STATUS_COLOR[check.status]}`} />
-                  <span className="font-medium w-24">{check.name}</span>
-                  <span className="text-muted-foreground">{check.detail}</span>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      ) : null}
 
       {/* Actions */}
       {error && (
@@ -257,8 +127,8 @@ export default function PeriodClosePage() {
       <div className="flex gap-3">
         {!isClosed && canClose && (
           <button
-            onClick={() => closeMutation.mutate(currentPeriod.id)}
-            disabled={closeMutation.isPending || (checkData ? !checkData.can_close : false)}
+            onClick={() => setConfirming(true)}
+            disabled={closeMutation.isPending || !ready}
             className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Lock className="h-4 w-4" />
@@ -277,11 +147,6 @@ export default function PeriodClosePage() {
         )}
       </div>
 
-      {!isClosed && checkData && !checkData.can_close && (
-        <p className="text-sm text-amber-600">
-          ⚠️ 存在未通过的检查项，请先处理后再执行结账
-        </p>
-      )}
     </div>
   )
 }

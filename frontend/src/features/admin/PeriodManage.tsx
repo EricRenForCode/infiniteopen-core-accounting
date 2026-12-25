@@ -5,6 +5,8 @@ import api from '@/lib/api'
 import type { ApiError } from '@/types/api'
 import { usePermission } from '@/hooks/usePermission'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { PeriodReview } from '@/features/period/PeriodChecklist'
+import { usePeriodCheck } from '@/features/period/usePeriodCheck'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { StatusBadge } from '@/components/StatusBadge'
 import { EmptyState } from '@/components/EmptyState'
@@ -19,13 +21,13 @@ import {
   Unlock,
   Calculator,
   X,
-  AlertTriangle,
-  CheckCircle,
 } from 'lucide-react'
 import type { Period } from '@/types/period'
 import { PeriodStatus } from '@/lib/constants'
 
 // ─── Local Types ─────────────────────────────────────
+
+type PeriodError = AxiosError<Partial<ApiError> & { detail?: string }>
 
 interface TrialBalanceSummary {
   total_debit: string | number
@@ -69,7 +71,7 @@ function groupByYear(periods: Period[]): Map<number, Period[]> {
 export default function PeriodManage() {
   const queryClient = useQueryClient()
   const { can } = usePermission()
-  const { currentPeriod } = useCurrentPeriod()
+  const { currentPeriod, selectPeriod } = useCurrentPeriod()
 
   const canClose = can('period:close')
   const canReopen = can('period:reopen')
@@ -85,9 +87,7 @@ export default function PeriodManage() {
 
   // Close dialog
   const [closeTarget, setCloseTarget] = useState<Period | null>(null)
-  const [closeTrialBalance, setCloseTrialBalance] = useState<TrialBalanceSummary | null>(null)
-  const [closeCheckLoading, setCloseCheckLoading] = useState(false)
-  const [closeCheckError, setCloseCheckError] = useState('')
+  const review = usePeriodCheck(closeTarget?.id, true)
 
   // Reopen dialog
   const [reopenTarget, setReopenTarget] = useState<Period | null>(null)
@@ -106,7 +106,7 @@ export default function PeriodManage() {
     data: periodsData,
     isLoading,
     error,
-  } = useQuery<{ periods: Period[] }>({
+  } = useQuery<{ periods: Period[] }, PeriodError>({
     queryKey: ['periods'],
     queryFn: async () => {
       const { data } = await api.get('/periods')
@@ -114,7 +114,7 @@ export default function PeriodManage() {
     },
   })
 
-  const periods = periodsData?.periods || []
+  const periods = useMemo(() => periodsData?.periods ?? [], [periodsData])
 
   // ─── Mutations ─────────────────────────────────────
 
@@ -128,8 +128,9 @@ export default function PeriodManage() {
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       handleCloseCreateDialog()
     },
-    onError: (error: any) => {
-      setCreateError(error.response?.data?.detail || '创建期间失败')
+    onError: (error: PeriodError) => {
+      const data = error.response?.data
+      setCreateError(data?.error?.message || data?.detail || '创建期间失败')
     },
   })
 
@@ -141,10 +142,13 @@ export default function PeriodManage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['periods'] })
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
-      handleCloseCloseDialog()
+      queryClient.invalidateQueries({ queryKey: ['period-check'] })
+      setCloseTarget(null)
     },
-    onError: (error: any) => {
-      alert(error.response?.data?.detail || '结账失败')
+    onError: (err: PeriodError) => {
+      const data = err.response?.data
+      alert(data?.error?.message || data?.detail || '结账失败')
+      void review.recheck()
     },
   })
 
@@ -158,7 +162,7 @@ export default function PeriodManage() {
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
       handleCloseReopenDialog()
     },
-    onError: (err: AxiosError<Partial<ApiError> & { detail?: string }>) => {
+    onError: (err: PeriodError) => {
       const data = err.response?.data
       alert(data?.error?.message || data?.detail || '反结账失败')
     },
@@ -200,30 +204,12 @@ export default function PeriodManage() {
 
   // ─── Close Dialog Handlers ─────────────────────────
 
-  const handleOpenCloseDialog = async (period: Period) => {
-    setCloseTarget(period)
-    setCloseCheckLoading(true)
-    setCloseCheckError('')
-    setCloseTrialBalance(null)
-
-    try {
-      const { data } = await api.get(`/periods/${period.id}/trial-balance`)
-      setCloseTrialBalance(data)
-    } catch (err: any) {
-      setCloseCheckError(err.response?.data?.detail || '无法获取试算平衡数据')
-    } finally {
-      setCloseCheckLoading(false)
-    }
-  }
-
   const handleCloseCloseDialog = () => {
-    setCloseTarget(null)
-    setCloseTrialBalance(null)
-    setCloseCheckError('')
+    if (!closeMutation.isPending) setCloseTarget(null)
   }
 
   const handleCloseConfirm = () => {
-    if (closeTarget) {
+    if (closeTarget && canClose && review.ready && !closeMutation.isPending) {
       closeMutation.mutate(closeTarget.id)
     }
   }
@@ -396,7 +382,7 @@ export default function PeriodManage() {
       {/* ── Error ──────────────────────────────────── */}
       {error && !isLoading && (
         <ErrorCard
-          message={(error as any)?.response?.data?.detail || '加载会计期间失败'}
+          message={error.response?.data?.error?.message || error.response?.data?.detail || '加载会计期间失败'}
           onRetry={() => queryClient.invalidateQueries({ queryKey: ['periods'] })}
         />
       )}
@@ -513,7 +499,7 @@ export default function PeriodManage() {
                             {/* Close Button */}
                             {isOpen && canClose && (
                               <button
-                                onClick={() => handleOpenCloseDialog(period)}
+                                onClick={() => setCloseTarget(period)}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 transition-colors"
                               >
                                 <Lock size={14} />
@@ -649,83 +635,28 @@ export default function PeriodManage() {
             className="absolute inset-0 bg-black/50"
             onClick={handleCloseCloseDialog}
           />
-          <div className="relative bg-white rounded-lg shadow-xl max-w-md w-full mx-4 p-6">
+          <div role="dialog" aria-label="结账确认" aria-modal="true"
+            className="relative max-h-[90vh] overflow-y-auto bg-white rounded-lg shadow-xl max-w-3xl w-full mx-4 p-6">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold">结账确认</h3>
+              <h3 className="text-lg font-semibold">确认{closeTarget.year}年{closeTarget.month}月结账</h3>
               <button
                 onClick={handleCloseCloseDialog}
+                aria-label="关闭"
                 className="p-1 rounded hover:bg-gray-100 text-muted-foreground"
               >
                 <X size={20} />
               </button>
             </div>
 
-            <div className="space-y-4">
-              <p className="text-sm">
-                确认结账{' '}
-                <span className="font-semibold">
-                  {closeTarget.year}年{closeTarget.month}月
-                </span>
-                ？结账后将初始化下期余额。
-              </p>
-
-              {/* Trial Balance Check */}
-              {closeCheckLoading ? (
-                <div className="space-y-2">
-                  <Skeleton className="h-4 w-32" />
-                  <Skeleton className="h-16 w-full" />
-                </div>
-              ) : closeCheckError ? (
-                <div className="text-sm text-destructive bg-red-50 border border-red-200 rounded px-3 py-2">
-                  {closeCheckError}
-                </div>
-              ) : closeTrialBalance ? (
-                <div className="rounded-md border p-3 bg-gray-50">
-                  <h4 className="text-sm font-medium mb-2">试算平衡检查</h4>
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <div>
-                      <span className="text-muted-foreground">借方合计</span>
-                      <p className="font-mono font-medium mt-0.5">
-                        {formatAmount(parseNumeric(closeTrialBalance.total_debit))}
-                      </p>
-                    </div>
-                    <div>
-                      <span className="text-muted-foreground">贷方合计</span>
-                      <p className="font-mono font-medium mt-0.5">
-                        {formatAmount(parseNumeric(closeTrialBalance.total_credit))}
-                      </p>
-                    </div>
-                    <div>
-                      <span className="text-muted-foreground">差额</span>
-                      <p
-                        className={cn(
-                          'font-mono font-medium mt-0.5',
-                          parseNumeric(closeTrialBalance.difference) === 0
-                            ? 'text-green-600'
-                            : 'text-red-600',
-                        )}
-                      >
-                        {formatAmount(parseNumeric(closeTrialBalance.difference))}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-2">
-                    {closeTrialBalance.is_balanced ? (
-                      <div className="flex items-center gap-1.5 text-sm text-green-600">
-                        <CheckCircle size={16} />
-                        试算平衡 — 可以安全结账
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1.5 text-sm text-red-600">
-                        <AlertTriangle size={16} />
-                        试算不平衡 — 结账可能存在风险
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-
+            <p className="mb-3 text-sm">结账后本期将停止记账，并初始化下期余额。</p>
+            <PeriodReview review={review} source={isCurrentPeriod(closeTarget) ? 'close' : undefined} />
+            {!isCurrentPeriod(closeTarget) && (
+              <button type="button" disabled={closeMutation.isPending}
+                className="mt-2 text-sm text-primary hover:underline"
+                onClick={() => selectPeriod(closeTarget.id)}>
+                切换工作期间至 {closeTarget.year}年{closeTarget.month}月以处理明细
+              </button>
+            )}
             <div className="flex justify-end gap-3 mt-6 pt-4 border-t">
               <button
                 onClick={handleCloseCloseDialog}
@@ -735,10 +666,10 @@ export default function PeriodManage() {
               </button>
               <button
                 onClick={handleCloseConfirm}
-                disabled={closeMutation.isPending}
+                disabled={closeMutation.isPending || !canClose || !review.ready}
                 className="px-4 py-2 text-sm font-medium rounded-md bg-accent text-white hover:bg-accent/90 transition-colors disabled:opacity-50"
               >
-                {closeMutation.isPending ? '处理中...' : '确认结账'}
+                {closeMutation.isPending ? '处理中...' : review.result?.summary.warn ? '已核对，确认结账' : '确认结账'}
               </button>
             </div>
           </div>

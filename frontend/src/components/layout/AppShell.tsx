@@ -1,3 +1,4 @@
+import { PeriodReviewReturn } from '@/features/period/PeriodChecklist'
 import { Outlet } from '@tanstack/react-router'
 import { Sidebar } from './Sidebar'
 import { Header } from './Header'
@@ -24,6 +25,7 @@ export function AppShell() {
             marginLeft: 0,
           }}
         >
+          <PeriodReviewReturn />
           <Outlet />
         </main>
       </div>

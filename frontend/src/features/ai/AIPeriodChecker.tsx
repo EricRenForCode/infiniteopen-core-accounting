@@ -1,22 +1,16 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
+import { PeriodChecklist } from '@/features/period/PeriodChecklist'
+import { validCheck } from '@/features/period/usePeriodCheck'
 import api from '@/lib/api'
 import {
   CheckCircle,
-  XCircle,
-  AlertTriangle,
   Loader2,
   PlayCircle,
 } from 'lucide-react'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import type { PeriodCheckResponse } from '@/types/period'
-
-const STATUS_META = {
-  pass: { icon: CheckCircle, cls: 'text-green-600 bg-green-50', label: '通过' },
-  warn: { icon: AlertTriangle, cls: 'text-amber-600 bg-amber-50', label: '警告' },
-  fail: { icon: XCircle, cls: 'text-red-600 bg-red-50', label: '未通过' },
-} as const
 
 export default function AIPeriodCheckerPage() {
   const navigate = useNavigate()
@@ -27,7 +21,12 @@ export default function AIPeriodCheckerPage() {
   const mutation = useMutation({
     mutationFn: async (pid: string) => {
       const { data } = await api.post(`/ai/period/check?period_id=${pid}`)
+      if (!validCheck(data, pid)) throw new Error()
       return data as PeriodCheckResponse
+    },
+    onMutate: () => {
+      setResult(null)
+      setError('')
     },
     onSuccess: (data) => {
       setResult(data)
@@ -94,47 +93,10 @@ export default function AIPeriodCheckerPage() {
         </div>
       )}
 
-      {result && result.period_id === periodId && (
-        <div className="space-y-4">
-          {/* Verdict banner */}
-          <div
-            className={`rounded-lg border px-4 py-3 text-sm font-medium ${
-              result.can_close
-                ? 'bg-green-50 border-green-200 text-green-700'
-                : 'bg-amber-50 border-amber-200 text-amber-700'
-            }`}
-          >
-            期末检查完成：
-            {result.summary.pass} 通过 / {result.summary.warn} 警告 /{' '}
-            {result.summary.fail} 失败。
-            {result.can_close ? ' 可以进入期末结转。' : ' 请先处理警告或失败项。'}
-          </div>
-
-          {/* Check list */}
-          <div className="rounded-lg border divide-y">
-            {result.checks.map((check) => {
-              const meta = STATUS_META[check.status] ?? STATUS_META.warn
-              const Icon = meta.icon
-              return (
-                <div key={check.id} className="flex items-center gap-3 px-4 py-3">
-                  <span className={`rounded-full p-1.5 ${meta.cls}`}>
-                    <Icon className="h-4 w-4" />
-                  </span>
-                  <div className="flex-1">
-                    <div className="text-sm font-medium">{check.name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {check.detail}
-                    </div>
-                  </div>
-                  <span className={`text-xs font-medium rounded px-2 py-0.5 ${meta.cls}`}>
-                    {meta.label}
-                  </span>
-                </div>
-              )
-            })}
-          </div>
-
-          {result.can_close && (
+      {result?.period_id === periodId && !mutation.isPending && (
+        <div className="space-y-4 text-sm">
+          <PeriodChecklist result={result} source="ai" />
+          {result.can_close && !result.summary.fail && (
             <div className="flex justify-end">
               <button
                 onClick={() => navigate({ to: '/period/carry-forward' })}

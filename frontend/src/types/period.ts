@@ -34,6 +34,7 @@ export interface PeriodCheck {
   name: string
   status: 'pass' | 'warn' | 'fail'
   detail: string
+  items?: string[]
 }
 
 export interface PeriodCheckResponse {

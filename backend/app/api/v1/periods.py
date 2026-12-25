@@ -19,13 +19,14 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.cache import cache_delete_pattern
 from app.core.database import get_db
-from app.core.security import get_current_user, require_permission
+from app.core.security import auth_scheme, get_current_user, require_permission, verify_token
 from app.models.period import AccountBalance, CarryForward, CarryTemplate, Period
 from app.models.user import User
 from app.models.voucher import Voucher, VoucherEntry
@@ -926,11 +927,22 @@ async def execute_carry_forward(
     )
 
 
+def period_check_permissions(
+    credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
+) -> frozenset[str]:
+    """Use the same token permissions as the asset and ledger endpoints."""
+    payload = verify_token(credentials.credentials)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return frozenset(payload.get("permissions", []))
+
+
 @carry_forward_router.get("/check", response_model=AIProceedCheckResponse)
 async def check_period_before_close(
     period_id: UUID = Query(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    permissions: frozenset[str] = Depends(period_check_permissions),
 ) -> AIProceedCheckResponse:
     """Run pre-close checks on a period. Returns 10 check items with pass/warn/fail status."""
     from app.models.account import Account as AccountModel
@@ -949,25 +961,36 @@ async def check_period_before_close(
     review = await _prepare_close(db, period)
 
     # 1–2. Unposted and unaudited vouchers, excluding soft-deleted drafts.
+    outstanding = []
+    if review.unposted_issue:
+        outstanding = (await db.execute(
+            select(Voucher.voucher_no, Voucher.status)
+            .where(
+                Voucher.period_id == period.id,
+                Voucher.deleted_at.is_(None),
+                Voucher.status.notin_(("posted", "reversed")),
+            )
+            .order_by(Voucher.voucher_no)
+        )).all()
     checks.append({
         "id": 1, "name": "未记账凭证",
         "status": "fail" if review.unposted_issue else "pass",
         "detail": review.unposted_issue or "0 条",
+        "items": [no for no, _ in outstanding],
     })
     checks.append({
         "id": 2, "name": "未审核凭证",
         "status": "warn" if review.unaudited else "pass",
         "detail": review.review_breakdown,
+        "items": [no for no, state in outstanding if state != "audited"],
     })
 
     # Count only eligible cards missing a durable record for this month.
-    from calendar import monthrange
-    from datetime import date
     from app.models.asset import FixedAsset, FixedAssetDepreciation
 
     month_end = date(period.year, period.month, monthrange(period.year, period.month)[1])
-    missing = await db.scalar(
-        select(func.count(FixedAsset.id)).where(
+    missing = (await db.execute(
+        select(FixedAsset.code, FixedAsset.name).where(
             FixedAsset.status == "in_use",
             FixedAsset.purchase_date <= month_end,
             FixedAsset.net_value > FixedAsset.salvage_value,
@@ -975,13 +998,16 @@ async def check_period_before_close(
                 FixedAssetDepreciation.period_id == period.id,
                 FixedAssetDepreciation.asset_id == FixedAsset.id,
             ),
-        )
-    )
+        ).order_by(FixedAsset.code)
+    )).all()
     if missing:
-        s3, d3 = "warn", f"{missing} 项在用固定资产缺少本期折旧记录，请核对"
+        s3, d3 = "warn", f"{len(missing)} 项在用固定资产缺少本期折旧记录，请核对"
     else:
         s3, d3 = "pass", "无待核对的本期折旧记录"
-    checks.append({"id": 3, "name": "折旧计提", "status": s3, "detail": d3})
+    checks.append({
+        "id": 3, "name": "折旧计提", "status": s3, "detail": d3,
+        "items": [f"{code} {name}" for code, name in missing] if "assets:manage" in permissions else [],
+    })
 
     # 4. Trial balance and per-account reconciliation.
     checks.append({
@@ -992,50 +1018,55 @@ async def check_period_before_close(
 
     # 5. Check the actual side, including legacy signed balances.
     closing_net = AccountBalance.closing_debit - AccountBalance.closing_credit
-    reverse_count = (
-        await db.execute(
-            select(func.count(AccountBalance.id))
-            .join(AccountModel, AccountBalance.account_id == AccountModel.id)
-            .where(
-                AccountBalance.period_id == period_id,
-                ((AccountModel.dc_type == "D") & (closing_net < 0))
-                | ((AccountModel.dc_type == "C") & (closing_net > 0)),
-            )
+    reverse = (await db.execute(
+        select(AccountModel.code, AccountModel.name, closing_net)
+        .join(AccountModel, AccountBalance.account_id == AccountModel.id)
+        .where(
+            AccountBalance.period_id == period_id,
+            ((AccountModel.dc_type == "D") & (closing_net < 0))
+            | ((AccountModel.dc_type == "C") & (closing_net > 0)),
         )
-    ).scalar_one()
-    if reverse_count == 0:
-        s5, d5 = "pass", "无异常余额"
-    else:
-        s5, d5 = "warn", f"{reverse_count} 个科目存在反向余额"
-    checks.append({"id": 5, "name": "异常科目余额", "status": s5, "detail": d5})
+        .order_by(AccountModel.code)
+    )).all()
+    checks.append({
+        "id": 5, "name": "异常科目余额", "status": "warn" if reverse else "pass",
+        "detail": f"{len(reverse)} 个科目存在反向余额" if reverse else "无异常余额",
+        "items": [
+            f"{code} {name} · {'借' if net > 0 else '贷'} {abs(net):,.2f} 元"
+            for code, name, net in reverse
+        ] if "ledger:read" in permissions else [],
+    })
 
     # 6. Bank unreconciled items
     from app.services.bank_reconciliation import bank_reconciliation_check
     s6, d6 = await bank_reconciliation_check(db, period_id)
     checks.append({"id": 6, "name": "银行未达账", "status": s6, "detail": d6})
 
-    # 7. Carry templates not executed
-    cf_count = (
-        await db.execute(
-            select(func.count(CarryForward.id)).where(
-                CarryForward.period_id == period_id,
-            )
+    # An extra execution of one template cannot cover a different one.
+    executed = exists(
+        select(CarryForward.id)
+        .join(Voucher, Voucher.id == CarryForward.voucher_id)
+        .where(
+            CarryForward.period_id == period_id,
+            CarryForward.template_id == CarryTemplate.id,
+            Voucher.status == "posted",
+            Voucher.deleted_at.is_(None),
         )
-    ).scalar_one()
-    tmpl_count = (
-        await db.execute(
-            select(func.count(CarryTemplate.id)).where(
-                CarryTemplate.is_enabled == True,
-            )
-        )
-    ).scalar_one()
-    if tmpl_count == 0:
-        s7, d7 = "pass", "无结转模板"
-    elif cf_count >= tmpl_count:
-        s7, d7 = "pass", f"已执行 {cf_count} 项结转"
-    else:
-        s7, d7 = "warn", f"{tmpl_count - cf_count} 项结转模板未执行"
-    checks.append({"id": 7, "name": "结转模板执行", "status": s7, "detail": d7})
+    )
+    templates = (await db.execute(
+        select(CarryTemplate.name, executed)
+        .where(CarryTemplate.is_enabled.is_(True))
+        .order_by(CarryTemplate.sort_order, CarryTemplate.name)
+    )).all()
+    pending = [name for name, done in templates if not done]
+    checks.append({
+        "id": 7, "name": "结转模板执行", "status": "warn" if pending else "pass",
+        "detail": (
+            f"{len(pending)} 项结转模板无有效结转凭证，请核对是否需要执行" if pending
+            else f"已执行 {len(templates)} 项结转" if templates else "无结转模板"
+        ),
+        "items": pending,
+    })
 
     # 8. Tax accrual
     s8, d8 = "warn", "请确认本月税金已计提（所得税、增值税等）"
@@ -1061,10 +1092,7 @@ async def check_period_before_close(
 
     from app.schemas.period import PeriodCheckItem
 
-    check_items = [
-        PeriodCheckItem(id=c["id"], name=c["name"], status=c["status"], detail=c["detail"])
-        for c in checks
-    ]
+    check_items = [PeriodCheckItem(**c) for c in checks]
 
     return AIProceedCheckResponse(
         period_id=period_id,
