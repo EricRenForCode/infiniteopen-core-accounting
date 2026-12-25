@@ -14,7 +14,7 @@ import type {
 function fmt(n: number | string): string {
   const val = typeof n === 'string' ? parseFloat(n) : n
   if (isNaN(val)) return '—'
-  return Math.abs(val).toLocaleString('zh-CN', {
+  return val.toLocaleString('zh-CN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })
@@ -130,9 +130,7 @@ export default function CashFlowStatementPage() {
                               neg ? 'text-red-600' : ''
                             }`}
                           >
-                            {neg
-                              ? `-${fmt(item.closing)}`
-                              : fmt(item.closing)}
+                            {fmt(item.closing)}
                           </td>
                         </tr>
                       )

@@ -1449,6 +1449,14 @@ async def cash_flow(
     #    Query posted voucher entries for cash accounts this period
     from app.models.voucher import Voucher as VoucherModel, VoucherEntry as VoucherEntryModel
 
+    # Transfers between cash and bank accounts have no external counterparty.
+    # Exclude the whole cash-only voucher, never net unrelated customer and
+    # supplier payments simply because they occurred on the same date.
+    external_vouchers = (
+        select(VoucherEntryModel.voucher_id)
+        .join(AccountModel, VoucherEntryModel.account_id == AccountModel.id)
+        .where(AccountModel.is_cash.is_not(True))
+    )
     entry_result = await db.execute(
         select(VoucherEntryModel, VoucherModel)
         .join(VoucherModel, VoucherEntryModel.voucher_id == VoucherModel.id)
@@ -1456,6 +1464,7 @@ async def cash_flow(
         .where(
             VoucherModel.period_id == period_id,
             VoucherModel.in_ledger(),
+            VoucherModel.id.in_(external_vouchers),
             AccountModel.is_cash == True,
         )
         .order_by(VoucherModel.date, VoucherModel.voucher_no)
@@ -1487,8 +1496,8 @@ async def cash_flow(
             "偿还借款", "偿还贷款", "利息支出", "融资",
         ]
 
-        is_investing = any(kw in entry.summary for kw in invest_keywords)
-        is_financing = any(kw in entry.summary for kw in finance_keywords)
+        is_investing = any(kw in summary for kw in invest_keywords)
+        is_financing = any(kw in summary for kw in finance_keywords)
 
         if is_investing:
             investing_in += debit
