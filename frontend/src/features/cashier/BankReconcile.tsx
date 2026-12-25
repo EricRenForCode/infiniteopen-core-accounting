@@ -2,14 +2,16 @@ import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { CheckCircle, XCircle } from 'lucide-react'
+import JournalFilters from './JournalFilters'
+import { journalError } from './journal'
 
 interface ReconData {
   matched: Array<{ bank_entry_id: string; voucher_entry_id: string; date: string; amount: string; description: string }>
   bank_only: Array<{ id: string; date: string; amount: string; summary: string; counterparty: string }>
   voucher_only: Array<{ id: string; date: string; voucher_no: string; amount: string; summary: string }>
-  bank_balance: number
-  voucher_balance: number
-  reconciled_balance: number
+  bank_balance: string
+  voucher_balance: string
+  reconciled_balance: string
 }
 
 function fmt(n: number | string): string {
@@ -20,13 +22,12 @@ function fmt(n: number | string): string {
 export default function BankReconcile() {
   const [accountId, setAccountId] = useState('')
   const [periodId, setPeriodId] = useState('')
-  const [data, setData] = useState<ReconData | null>(null)
 
   const reconMut = useMutation({
     mutationFn: (body: { account_id: string; period_id: string }) =>
-      api.post('/bank-reconcile', body),
-    onSuccess: (resp) => setData(resp.data),
+      api.post<ReconData>('/bank-reconcile', body),
   })
+  const data = reconMut.data?.data
 
   function handleReconcile() {
     reconMut.mutate({ account_id: accountId, period_id: periodId })
@@ -34,23 +35,29 @@ export default function BankReconcile() {
 
   return (
     <div className="p-6 max-w-7xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-4 items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold">银行对账</h2>
           <p className="text-sm text-muted-foreground mt-1">将银行流水与企业账务进行自动匹配对账</p>
         </div>
-        <div className="flex items-center gap-3">
-          <input type="text" value={accountId} onChange={(e) => setAccountId(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm font-mono w-36 focus:outline-none focus:ring-2 focus:ring-accent" placeholder="银行科目ID" />
-          <input type="text" value={periodId} onChange={(e) => setPeriodId(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm font-mono w-36 focus:outline-none focus:ring-2 focus:ring-accent" placeholder="期间ID" />
+        <div className="flex flex-wrap items-center gap-3">
+          <JournalFilters
+            required
+            accountId={accountId}
+            periodId={periodId}
+            onAccount={(id) => { setAccountId(id); reconMut.reset() }}
+            onPeriod={(period) => { setPeriodId(period?.id ?? ''); reconMut.reset() }}
+          />
           <button onClick={handleReconcile} disabled={!accountId || !periodId || reconMut.isPending} className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 disabled:opacity-50">
             {reconMut.isPending ? '对账中...' : '开始对账'}
           </button>
         </div>
       </div>
 
-      {!data && !reconMut.isPending && (
+      {reconMut.isError && <p role="alert" className="text-red-600">{journalError(reconMut.error)}</p>}
+      {reconMut.isIdle && (
         <div className="rounded-lg border bg-card p-12 text-center text-muted-foreground">
-          <p className="text-lg">请输入银行科目ID和期间ID开始对账</p>
+          <p className="text-lg">请选择银行科目和会计期间开始对账</p>
         </div>
       )}
 
@@ -61,13 +68,13 @@ export default function BankReconcile() {
           {/* Balance Summary */}
           <div className="grid grid-cols-3 gap-4 mb-6">
             {[
-              { label: '银行余额', value: data.bank_balance },
-              { label: '企业余额', value: data.voucher_balance },
-              { label: '差额', value: data.reconciled_balance },
+              { label: '银行本期净额', value: data.bank_balance },
+              { label: '企业本期净额', value: data.voucher_balance },
+              { label: '差额（企业减银行）', difference: true, value: data.reconciled_balance },
             ].map((item) => (
               <div key={item.label} className="rounded-lg border bg-card p-4">
                 <p className="text-sm text-muted-foreground">{item.label}</p>
-                <p className={`text-2xl font-bold font-mono mt-1 ${Math.abs(item.value) < 0.01 ? 'text-green-600' : 'text-red-600'}`}>
+                <p className={`text-2xl font-bold font-mono mt-1 ${!item.difference ? '' : Number(item.value) !== 0 ? 'text-red-600' : data.bank_only.length || data.voucher_only.length ? 'text-amber-600' : 'text-green-600'}`}>
                   {fmt(item.value)}
                 </p>
               </div>
