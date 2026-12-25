@@ -166,6 +166,17 @@ class AuxLedgerRow(BaseModel):
     debit: Decimal
     credit: Decimal
     balance: Decimal
+    account_balance: Decimal
+
+
+class AuxAccountBalance(BaseModel):
+    """Debit-positive balances for a single account of the selected entity."""
+
+    account_id: UUID
+    account_code: str
+    account_name: str
+    opening_balance: Decimal
+    closing_balance: Decimal
 
 
 class AuxLedgerResponse(BaseModel):
@@ -174,6 +185,8 @@ class AuxLedgerResponse(BaseModel):
     aux_type: str
     entity: dict
     period_id: UUID
+    opening_balance: Decimal
+    accounts: List[AuxAccountBalance]
     rows: List[AuxLedgerRow]
     total_debit: Decimal
     total_credit: Decimal
@@ -184,8 +197,11 @@ class AgingBucket(BaseModel):
     """Aging analysis bucket."""
 
     label: str  # "0-30天", "31-90天", "91-180天", "181-365天", ">365天"
-    count: int
-    amount: Decimal
+    count: int  # Posted entry count, including offsets
+    movement_amount: Decimal  # Signed activity in the date range
+    debit: Decimal  # Outstanding debit and credit balances, shown separately
+    credit: Decimal
+    amount: Decimal  # Outstanding debit minus credit
 
 
 class AgingResponse(BaseModel):
@@ -194,6 +210,7 @@ class AgingResponse(BaseModel):
     aux_type: str
     entity: dict
     as_of_date: datetime
+    basis: str = "按档案和科目分别先进先出估算未清余额，非逐笔核销。金额借正贷负，笔数按发生分录统计。"
     buckets: List[AgingBucket]
     total_count: int
     total_amount: Decimal

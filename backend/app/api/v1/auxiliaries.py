@@ -9,7 +9,8 @@ GET    /auxiliaries/{type}/{id}/aging   — 账龄分析
 """
 
 import uuid as _uuid
-from datetime import date as date_type, datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Type
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -18,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
-from app.models.user import User
+from app.models.account import Account
 from app.models.auxiliary import (
     Counterparty,
     Department,
@@ -26,16 +27,20 @@ from app.models.auxiliary import (
     Individual,
     Project,
 )
+from app.models.period import Period
+from app.models.user import User
+from app.models.voucher import Voucher, VoucherEntry
 from app.schemas.common import PaginatedResponse
 from app.schemas.period import (
-    AgingBucket,
     AgingResponse,
+    AuxAccountBalance,
     AuxArchiveCreate,
     AuxArchiveResponse,
     AuxArchiveUpdate,
     AuxLedgerResponse,
     AuxLedgerRow,
 )
+from app.services.aux_aging import AgingLine, age_balances
 
 router = APIRouter()
 
@@ -232,6 +237,7 @@ async def aux_ledger(
     aux_type: str,
     aux_id: _uuid.UUID,
     period_id: _uuid.UUID = Query(...),
+    account_id: _uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("ledger:read")),
@@ -239,11 +245,6 @@ async def aux_ledger(
     """辅助核算明细账 — filtered ledger for a specific auxiliary entity."""
     if aux_type not in VALID_AUX_TYPES:
         raise HTTPException(400, f"Invalid aux_type: {aux_type}")
-
-    from decimal import Decimal as D
-
-    from app.models.voucher import Voucher, VoucherEntry
-    from app.models.account import Account as AccountModel
 
     model = AUX_MODEL_MAP[aux_type]
     fk_column = AUX_FK_MAP[aux_type]
@@ -256,29 +257,58 @@ async def aux_ledger(
     if not entity:
         raise HTTPException(404, detail=f"{aux_type} {aux_id} 不存在")
 
-    # 2. Query entries linked to this auxiliary entity within the period
+    period = await db.get(Period, period_id)
+    if not period:
+        raise HTTPException(404, detail="会计期间不存在")
+
+    # Only auxiliary allocations are attributable to this entity. Never
+    # duplicate an account-wide opening across all its customers.
+    filters = [
+        Voucher.in_ledger(),
+        VoucherEntry.auxiliaries.any(getattr(EntryAuxiliary, fk_column) == aux_id),
+    ]
+    if account_id is not None:
+        filters.append(VoucherEntry.account_id == account_id)
+    prior = await db.execute(
+        select(Account.id, Account.code, Account.name,
+               func.sum(VoucherEntry.debit_amount - VoucherEntry.credit_amount))
+        .select_from(VoucherEntry)
+        .join(Voucher, Voucher.id == VoucherEntry.voucher_id)
+        .join(Account, Account.id == VoucherEntry.account_id)
+        .where(*filters, Voucher.date < date(period.year, period.month, 1))
+        .group_by(Account.id, Account.code, Account.name)
+    )
+    accounts = {
+        aid: AuxAccountBalance(
+            account_id=aid, account_code=code, account_name=name,
+            opening_balance=opening, closing_balance=opening,
+        ) for aid, code, name, opening in prior
+    }
+    opening_balance = sum((a.opening_balance for a in accounts.values()), Decimal(0))
     result = await db.execute(
-        select(VoucherEntry, Voucher, AccountModel)
-        .join(EntryAuxiliary, EntryAuxiliary.entry_id == VoucherEntry.id)
+        select(VoucherEntry, Voucher, Account)
         .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
-        .join(AccountModel, VoucherEntry.account_id == AccountModel.id)
-        .where(
-            getattr(EntryAuxiliary, fk_column) == aux_id,
-            Voucher.period_id == period_id,
-            Voucher.in_ledger(),
-        )
+        .join(Account, VoucherEntry.account_id == Account.id)
+        .where(*filters, Voucher.period_id == period_id)
         .order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
     )
 
     rows: list[AuxLedgerRow] = []
-    total_debit = D("0")
-    total_credit = D("0")
-    balance = D("0")
+    total_debit = Decimal(0)
+    total_credit = Decimal(0)
+    balance = opening_balance
 
     for entry, voucher, account in result:
         total_debit += entry.debit_amount
         total_credit += entry.credit_amount
-        balance = balance + entry.debit_amount - entry.credit_amount
+        if account.id not in accounts:
+            accounts[account.id] = AuxAccountBalance(
+                account_id=account.id, account_code=account.code, account_name=account.name,
+                opening_balance=0, closing_balance=0,
+            )
+        movement = entry.debit_amount - entry.credit_amount
+        accounts[account.id].closing_balance += movement
+        balance += movement
 
         rows.append(AuxLedgerRow(
             date=voucher.date,
@@ -289,12 +319,15 @@ async def aux_ledger(
             debit=entry.debit_amount,
             credit=entry.credit_amount,
             balance=balance,
+            account_balance=accounts[account.id].closing_balance,
         ))
 
     return AuxLedgerResponse(
         aux_type=aux_type,
         entity={"id": str(entity.id), "code": entity.code, "name": entity.name},
         period_id=period_id,
+        opening_balance=opening_balance,
+        accounts=sorted(accounts.values(), key=lambda a: a.account_code),
         rows=rows,
         total_debit=total_debit,
         total_credit=total_credit,
@@ -306,7 +339,8 @@ async def aux_ledger(
 async def aux_aging(
     aux_type: str,
     aux_id: _uuid.UUID,
-    as_of_date: str = Query(None),
+    as_of_date: str | None = None,
+    account_id: _uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("report:read")),
@@ -314,11 +348,6 @@ async def aux_aging(
     """账龄分析 — aging analysis for the auxiliary entity (typically counterparties)."""
     if aux_type not in VALID_AUX_TYPES:
         raise HTTPException(400, f"Invalid aux_type: {aux_type}")
-
-    from datetime import date
-    from decimal import Decimal as D
-
-    from app.models.voucher import Voucher, VoucherEntry
 
     model = AUX_MODEL_MAP[aux_type]
     fk_column = AUX_FK_MAP[aux_type]
@@ -332,7 +361,7 @@ async def aux_aging(
         raise HTTPException(404, detail=f"{aux_type} {aux_id} 不存在")
 
     # 2. Determine reference date
-    if as_of_date:
+    if as_of_date is not None:
         try:
             ref_date = datetime.strptime(as_of_date, "%Y-%m-%d").date()
         except ValueError:
@@ -340,49 +369,21 @@ async def aux_aging(
     else:
         ref_date = date.today()
 
-    # 3. Query entries linked to this auxiliary entity
-    result = await db.execute(
-        select(VoucherEntry, Voucher)
-        .join(EntryAuxiliary, EntryAuxiliary.entry_id == VoucherEntry.id)
+    query = (
+        select(VoucherEntry.account_id, Voucher.id, Voucher.reversed_voucher_id, Voucher.date,
+               VoucherEntry.debit_amount - VoucherEntry.credit_amount)
+        .select_from(VoucherEntry)
         .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
         .where(
-            getattr(EntryAuxiliary, fk_column) == aux_id,
+            VoucherEntry.auxiliaries.any(getattr(EntryAuxiliary, fk_column) == aux_id),
             Voucher.in_ledger(),
+            Voucher.date <= ref_date,
         )
-        .order_by(Voucher.date)
     )
-
-    # 4. Classify into aging buckets
-    buckets = {
-        "0-30天": {"count": 0, "amount": D("0")},
-        "31-90天": {"count": 0, "amount": D("0")},
-        "91-180天": {"count": 0, "amount": D("0")},
-        "181-365天": {"count": 0, "amount": D("0")},
-        ">365天": {"count": 0, "amount": D("0")},
-    }
-
-    for entry, voucher in result:
-        days = (ref_date - voucher.date).days
-        net_amount = entry.debit_amount - entry.credit_amount
-
-        if days <= 30:
-            key = "0-30天"
-        elif days <= 90:
-            key = "31-90天"
-        elif days <= 180:
-            key = "91-180天"
-        elif days <= 365:
-            key = "181-365天"
-        else:
-            key = ">365天"
-
-        buckets[key]["count"] += 1
-        buckets[key]["amount"] += net_amount
-
-    bucket_list = [
-        AgingBucket(label=k, count=v["count"], amount=v["amount"])
-        for k, v in buckets.items()
-    ]
+    if account_id is not None:
+        query = query.where(VoucherEntry.account_id == account_id)
+    result = await db.execute(query)
+    bucket_list = age_balances((AgingLine(*row) for row in result), ref_date)
     total_count = sum(b.count for b in bucket_list)
     total_amount = sum(b.amount for b in bucket_list)
 
