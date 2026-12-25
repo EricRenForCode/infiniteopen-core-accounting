@@ -21,12 +21,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
 from app.models.period import AccountBalance, CarryForward, CarryTemplate, Period
 from app.models.user import User
-from app.models.voucher import Voucher
+from app.models.voucher import Voucher, VoucherEntry
 from app.schemas.common import SuccessMessage
 from app.schemas.period import (
     AIProceedCheckResponse,
@@ -46,6 +47,20 @@ carry_forward_router = APIRouter()
 
 
 # ── Periods ───────────────────────────────────────────────────
+
+def _next_month(period: Period) -> tuple[int, int]:
+    return (period.year + 1, 1) if period.month == 12 else (period.year, period.month + 1)
+
+
+async def _lock_calendar(db: AsyncSession) -> None:
+    """Serialize calendar changes, including inserts where no row exists to lock.
+
+    Posting still uses only the row lock on its own period. Take the calendar
+    lock first, then lock affected period rows in chronological order.
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("core-accounting.periods"))))
+
 
 @router.get("", response_model=PeriodListResponse)
 async def list_periods(
@@ -93,6 +108,7 @@ async def create_period(
     Automatically carries forward opening balances from the previous month
     if balances exist for that period.
     """
+    await _lock_calendar(db)
     # 1. Check for duplicate period
     existing = (
         await db.execute(
@@ -108,44 +124,38 @@ async def create_period(
             detail=f"Period {body.year}-{body.month:02d} already exists",
         )
 
-    # 2. Create the period
-    period = Period(
-        year=body.year,
-        month=body.month,
-        status="open",
-    )
-    db.add(period)
-    await db.flush()  # Get the ID assigned
+    # Never insert an open month behind a closed month.
+    later_closed = await db.scalar(select(exists().where(
+        Period.status == "closed",
+        (Period.year * 12 + Period.month) > body.year * 12 + body.month,
+    )))
+    if later_closed:
+        raise HTTPException(status_code=409, detail="后续期间已结账，无法补建更早的期间")
 
-    # 3. Carry forward opening balances from previous month if they exist
+    # Lock the prior month before reading its provisional closing balances.
     prev_year = body.year
     prev_month = body.month - 1
     if prev_month == 0:
         prev_year -= 1
         prev_month = 12
 
-    prev_balances = (
-        await db.execute(
-            select(AccountBalance).join(Period).where(
-                Period.year == prev_year,
-                Period.month == prev_month,
-            )
+    previous = await db.scalar(
+        select(Period).where(Period.year == prev_year, Period.month == prev_month).with_for_update()
+    )
+    period = Period(year=body.year, month=body.month, status="open", account_balances=[])
+    db.add(period)
+    if previous:
+        prev_balances = await db.scalars(
+            select(AccountBalance).where(AccountBalance.period_id == previous.id)
         )
-    ).scalars().all()
-
-    if prev_balances:
-        for pb in prev_balances:
-            ab = AccountBalance(
-                period_id=period.id,
-                account_id=pb.account_id,
-                opening_debit=pb.closing_debit,
-                opening_credit=pb.closing_credit,
-                current_debit=Decimal("0"),
-                current_credit=Decimal("0"),
-                closing_debit=pb.closing_debit,
-                closing_credit=pb.closing_credit,
-            )
-            db.add(ab)
+        for balance in prev_balances:
+            period.account_balances.append(AccountBalance(
+                account_id=balance.account_id,
+                opening_debit=balance.closing_debit,
+                opening_credit=balance.closing_credit,
+                closing_debit=balance.closing_debit,
+                closing_credit=balance.closing_credit,
+            ))
 
     await db.flush()
     return PeriodSchema.model_validate(period)
@@ -191,6 +201,133 @@ async def get_current_period(
     return PeriodSchema.model_validate(latest_period)
 
 
+async def _close_order_issue(db: AsyncSession, period: Period) -> str | None:
+    """Preflight and close use the same calendar and continuity checks."""
+    if period.status != "open":
+        return "期间已结账"
+
+    periods = (await db.scalars(select(Period).order_by(Period.year, Period.month))).all()
+    previous = None
+    for other in periods:
+        if (other.year, other.month) < (period.year, period.month):
+            if other.status != "closed":
+                return f"请先结账 {other.year} 年 {other.month} 月"
+            previous = other
+        elif other.id != period.id and other.status != "open":
+            return f"{other.year} 年 {other.month} 月已结账，无法改写后续期间"
+
+    if previous is None:  # The first month may start with entered balances.
+        return None
+    if _next_month(previous) != (period.year, period.month):
+        return "上月期间缺失，请按月连续结账"
+
+    balances = (await db.scalars(select(AccountBalance).where(
+        AccountBalance.period_id.in_([previous.id, period.id])
+    ))).all()
+    closing = {
+        b.account_id: b.closing_debit - b.closing_credit for b in balances
+        if b.period_id == previous.id and (b.closing_debit or b.closing_credit)
+    }
+    opening = {
+        b.account_id: b.opening_debit - b.opening_credit for b in balances
+        if b.period_id == period.id and (b.opening_debit or b.opening_credit)
+    }
+    if closing != opening:
+        return "本期期初与上月已结期末余额不一致，无法结账"
+    return None
+
+
+async def _movements_match_ledger(
+    db: AsyncSession, period_id: UUID, balances: dict[UUID, AccountBalance],
+) -> bool:
+    """An opening adjustment is safe only if the original movements are intact."""
+    rows = await db.execute(
+        select(
+            VoucherEntry.account_id, func.sum(VoucherEntry.debit_amount), func.sum(VoucherEntry.credit_amount)
+        )
+        .join(Voucher, Voucher.id == VoucherEntry.voucher_id)
+        .where(
+            Voucher.period_id == period_id,
+            Voucher.deleted_at.is_(None),
+            Voucher.status.in_(("posted", "reversed")),
+        )
+        .group_by(VoucherEntry.account_id)
+    )
+    ledger = {account_id: (debit, credit) for account_id, debit, credit in rows if debit or credit}
+    snapshot = {
+        account_id: (b.current_debit, b.current_credit) for account_id, b in balances.items()
+        if b.current_debit or b.current_credit
+    }
+    return ledger == snapshot
+
+
+async def _prepare_close(
+    db: AsyncSession, period: Period, *, lock: bool = False,
+) -> tuple[str | None, list[Period]]:
+    """Check the entire consecutive chain before changing a single balance."""
+    issue = await _close_order_issue(db, period)
+    if issue:
+        return issue, []
+
+    # Acquire period locks in calendar order before loading snapshots. As in
+    # posting, these locks cover even accounts that have no balance row yet.
+    query = (
+        select(Period)
+        .where(Period.year * 12 + Period.month >= period.year * 12 + period.month)
+        .order_by(Period.year, Period.month)
+        .options(selectinload(Period.account_balances))
+        .execution_options(populate_existing=True)
+    )
+    if lock:
+        query = query.with_for_update()
+    periods = list(await db.scalars(query))
+    year, month = _next_month(period)
+    if len(periods) == 1 or (periods[1].year, periods[1].month) != (year, month):
+        # Only this month is mandatory. Do not jump gaps or persist it in preflight.
+        periods.insert(1, Period(year=year, month=month, status="open", account_balances=[]))
+
+    chain = [period]
+    accounts = {b.account_id for b in period.account_balances}
+    for following in periods[1:]:
+        if (following.year, following.month) != _next_month(chain[-1]):
+            break
+        label = f"{following.year} 年 {following.month} 月"
+        if following.status != "open":
+            return f"{label}已结账", []
+        balances = {b.account_id: b for b in following.account_balances}
+        if following.id and not await _movements_match_ledger(db, following.id, balances):
+            return f"{label}发生额与记账分录不一致", []
+        # Later-only postings are valid. Never discard an unrelated opening.
+        if any(
+            b.account_id not in accounts and (b.opening_debit or b.opening_credit)
+            for b in balances.values()
+        ):
+            return f"{label}存在无上月来源的期初余额", []
+        accounts.update(balances)
+        chain.append(following)
+    return None, chain
+
+
+def _roll_forward(db: AsyncSession, chain: list[Period]) -> None:
+    """Refresh provisional openings while preserving both sides of each movement."""
+    for previous, following in zip(chain, chain[1:]):
+        if following.id is None:
+            db.add(following)
+        balances = {b.account_id: b for b in following.account_balances}
+        for source in previous.account_balances:
+            target = balances.get(source.account_id)
+            if target is None:
+                target = AccountBalance(
+                    account_id=source.account_id, current_debit=Decimal("0"), current_credit=Decimal("0"),
+                )
+                following.account_balances.append(target)
+                balances[target.account_id] = target
+            target.opening_debit = source.closing_debit
+            target.opening_credit = source.closing_credit
+        for target in balances.values():
+            target.apply_movement(Decimal("0"), Decimal("0"))
+
+
 @router.post("/{period_id}/close", response_model=PeriodSchema)
 async def close_period(
     period_id: UUID,
@@ -198,33 +335,17 @@ async def close_period(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("period:close")),
 ) -> PeriodSchema:
-    """Close an accounting period.
-
-    §7.4 full logic:
-    1. Acquire row lock (SELECT FOR UPDATE)
-    2. Verify period.status == 'open'
-    3. Verify all audited vouchers are posted
-    4. Carry closing balances forward to next period
-    5. Mark period as closed
-    """
-    # 1. Acquire row lock
-    period = (
-        await db.execute(
-            select(Period).where(Period.id == period_id).with_for_update()
-        )
-    ).scalar_one_or_none()
-
+    """Close in chronological order and refresh provisional openings atomically."""
+    await _lock_calendar(db)
+    period = await db.scalar(select(Period).where(Period.id == period_id).with_for_update())
     if period is None:
         raise HTTPException(status_code=404, detail="Period not found")
 
-    # 2. Verify status
-    if period.status != "open":
-        raise HTTPException(
-            status_code=409,
-            detail=f"Period already {period.status} — cannot close",
-        )
+    issue, chain = await _prepare_close(db, period, lock=True)
+    if issue:
+        raise HTTPException(status_code=409, detail=issue)
 
-    # 3. Check for audited-but-unposted vouchers
+    # Check for audited-but-unposted vouchers
     unposted_count = (
         await db.execute(
             select(func.count(Voucher.id)).where(
@@ -240,70 +361,16 @@ async def close_period(
             detail=f"Cannot close period: {unposted_count} audited but unposted voucher(s) exist",
         )
 
-    # 4. Get or create next period
-    next_year = period.year
-    next_month = period.month + 1
-    if next_month > 12:
-        next_year += 1
-        next_month = 1
-
-    next_period = (
-        await db.execute(
-            select(Period).where(
-                Period.year == next_year, Period.month == next_month
-            )
-        )
-    ).scalar_one_or_none()
-
-    if next_period is None:
-        next_period = Period(
-            year=next_year,
-            month=next_month,
-            status="open",
-        )
-        db.add(next_period)
-        await db.flush()
-
-    # 5. Carry forward closing balances to next period
-    current_balances = (
-        await db.execute(
-            select(AccountBalance).where(
-                AccountBalance.period_id == period_id
-            )
-        )
-    ).scalars().all()
-
-    for cb in current_balances:
-        stmt = (
-            insert(AccountBalance)
-            .values(
-                period_id=next_period.id,
-                account_id=cb.account_id,
-                opening_debit=cb.closing_debit,
-                opening_credit=cb.closing_credit,
-                current_debit=Decimal("0"),
-                current_credit=Decimal("0"),
-                closing_debit=cb.closing_debit,
-                closing_credit=cb.closing_credit,
-            )
-            .on_conflict_do_update(
-                index_elements=["period_id", "account_id"],
-                set_=dict(
-                    opening_debit=cb.closing_debit,
-                    opening_credit=cb.closing_credit,
-                    closing_debit=cb.closing_debit,
-                    closing_credit=cb.closing_credit,
-                ),
-            )
-        )
-        await db.execute(stmt)
-
-    # 6. Mark period as closed
+    _roll_forward(db, chain)
     period.status = "closed"
     period.closed_at = datetime.now(timezone.utc)
     period.closed_by = current_user.id
 
     await db.flush()
+    from app.core.cache import cache_delete_pattern
+
+    for updated in chain[1:]:
+        await cache_delete_pattern(f"trial-balance:{updated.id}*")
     return PeriodSchema.model_validate(period)
 
 
@@ -318,6 +385,7 @@ async def reopen_period(
 
     Remove carried balances only if the next period is open and unposted.
     """
+    await _lock_calendar(db)
     # 1. Acquire row lock
     period = (
         await db.execute(
@@ -336,11 +404,7 @@ async def reopen_period(
         )
 
     # 3. Lock in chronological order. Posting and closing also lock their period.
-    next_year = period.year
-    next_month = period.month + 1
-    if next_month > 12:
-        next_year += 1
-        next_month = 1
+    next_year, next_month = _next_month(period)
 
     next_period = (
         await db.execute(
@@ -1022,10 +1086,8 @@ async def check_period_before_close(
     checks.append({"id": 9, "name": "暂估清理", "status": s9, "detail": d9})
 
     # 10. Period status
-    if period.status == "closed":
-        s10, d10 = "warn", "期间已结账"
-    else:
-        s10, d10 = "pass", "期间已打开"
+    issue, _ = await _prepare_close(db, period)
+    s10, d10 = ("fail", issue) if issue else ("pass", "期间已打开")
     checks.append({"id": 10, "name": "期间状态", "status": s10, "detail": d10})
 
     # Summarize
