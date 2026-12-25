@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
+from app.services.working_period import report_period
 from app.models.user import User
 from app.models.voucher import Voucher, VoucherEntry
 from app.schemas.report import (
@@ -80,10 +81,6 @@ async def trial_balance(
     level_key = level if isinstance(level, int) else "all"
     zero_key = include_zero if isinstance(include_zero, bool) else False
     cache_key = f"trial-balance:{period_id}:{level_key}:{zero_key}"
-    cached = await cache_get_json(cache_key)
-    if cached is not None:
-        return TrialBalanceResponse.model_validate(cached)
-
     # 1. Get period info
     period_result = await db.execute(
         select(Period).where(Period.id == period_id)
@@ -91,6 +88,12 @@ async def trial_balance(
     period = period_result.scalar_one_or_none()
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
+    metadata = await report_period(db, period)
+
+    # Reopening a previous month changes the warning even on a cache hit.
+    cached = await cache_get_json(cache_key)
+    if cached is not None:
+        return TrialBalanceResponse.model_validate({**cached, "period": metadata})
 
     # Include disabled ancestors so historical balances can roll up.
     acct_result = await db.execute(
@@ -203,7 +206,7 @@ async def trial_balance(
     )
 
     response = TrialBalanceResponse(
-        period={"year": period.year, "month": period.month},
+        period=metadata,
         rows=rows,
         summary=summary,
     )
@@ -878,6 +881,7 @@ async def balance_sheet(
     period = period_result.scalar_one_or_none()
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
+    metadata = await report_period(db, period)
 
     # Only snapshots have amounts. Retired accounts still contribute on both dates.
     rows = await db.execute(
@@ -915,7 +919,7 @@ async def balance_sheet(
         totals["closing"] += closing
 
     return BalanceSheetResponse(
-        period={"year": period.year, "month": period.month},
+        period=metadata,
         template={"name": "一般企业", "id": "default"},
         sections=result_sections,
         totals={
@@ -1049,6 +1053,7 @@ async def income_statement(
     period = await db.get(Period, period_id)
     if period is None:
         raise HTTPException(status_code=404, detail="会计期间不存在")
+    metadata = await report_period(db, period)
 
     # December is a comparison month for January, never part of January's YTD.
     prior_year, prior_month = (
@@ -1097,7 +1102,7 @@ async def income_statement(
         for label, items in _INCOME_SECTIONS.items()
     ]
     return IncomeStatementResponse(
-        period={"year": period.year, "month": period.month},
+        period=metadata,
         template={"name": "一般企业", "id": "default"},
         sections=sections,
         totals={
@@ -1131,6 +1136,7 @@ async def cash_flow(
     period = period_result.scalar_one_or_none()
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
+    metadata = await report_period(db, period)
 
     template = {"name": "一般企业", "id": "default"}
 
@@ -1286,7 +1292,7 @@ async def cash_flow(
     }
 
     return CashFlowStatementResponse(
-        period={"year": period.year, "month": period.month},
+        period=metadata,
         template=template,
         sections=sections,
         totals=totals,
@@ -1437,7 +1443,13 @@ async def export_statement(
         cell.font = normal_font
         cell.alignment = center_align
         row += 1
-        row += 1  # blank row
+        if period.get("provisional"):
+            ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=6)
+            warning = ws.cell(row=row, column=1, value=period["warning"])
+            warning.font = Font(name="微软雅黑", size=10, bold=True, color="994400")
+            warning.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            ws.row_dimensions[row].height = 36
+        row += 1
 
         # Build based on statement type
         if body.type == "balance_sheet":
@@ -1454,6 +1466,8 @@ async def export_statement(
         wb.save(buffer)
         buffer.seek(0)
 
+        if period.get("provisional"):
+            title += "_暂定"
         filename = f"{title}_{period['year']}{period['month']:02d}.xlsx"
         return StreamingResponse(
             buffer,
