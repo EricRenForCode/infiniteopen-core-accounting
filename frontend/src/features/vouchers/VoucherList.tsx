@@ -1,12 +1,15 @@
 import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import api from '@/lib/api'
 import { DataTable, type ColumnDef } from '@/components/DataTable/DataTable'
 import { DataTablePagination } from '@/components/DataTable/DataTablePagination'
 import { StatusBadge } from '@/components/StatusBadge'
-import { Plus, X, CheckCircle, BookOpen } from 'lucide-react'
+import { Plus, X } from 'lucide-react'
 import type { Voucher as VoucherItem, PaginatedVouchers as VoucherListResponse } from './useVouchers'
+import { BatchReviewDialog, type Batch } from './BatchReviewDialog'
+import { useUserStore } from '@/stores/userStore'
+import { fen, yuan } from '@/lib/money'
 import { reviewIssues } from './reviewReadiness'
 
 const STATUS_MAP: Record<string, { label: string; color: 'default' | 'success' | 'warning' | 'info' }> = {
@@ -26,17 +29,9 @@ function getFirstSummary(entries: VoucherItem['entries']): string {
   return summary.length > 30 ? summary.slice(0, 30) + '...' : summary
 }
 
-function getTotals(entries: VoucherItem['entries']): { debit: number; credit: number } {
-  if (!entries) return { debit: 0, credit: 0 }
-  return {
-    debit: entries.reduce((s, e) => s + parseFloat(e.debit_amount || '0'), 0),
-    credit: entries.reduce((s, e) => s + parseFloat(e.credit_amount || '0'), 0),
-  }
-}
-
 export default function VoucherList() {
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
+  const { can, user } = useUserStore()
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [keyword, setKeyword] = useState('')
@@ -46,7 +41,11 @@ export default function VoucherList() {
   const [sort, setSort] = useState('date')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [batchError, setBatchError] = useState('')
+  const [batch, setBatch] = useState<Batch | null>(null)
+  const clearSelection = () => {
+    setSelectedIds([])
+    setBatch(null)
+  }
 
   const { data, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ['vouchers', page, pageSize, keyword, statusFilter, dateFrom, dateTo, sort, sortOrder],
@@ -62,6 +61,7 @@ export default function VoucherList() {
   })
 
   function clearFilters() {
+    clearSelection()
     setKeyword('')
     setStatusFilter('')
     setDateFrom('')
@@ -69,67 +69,34 @@ export default function VoucherList() {
     setPage(1)
   }
 
-  // Batch approve mutation
-  const batchApproveMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
-      const results = await Promise.allSettled(
-        ids.map((id) => api.post(`/vouchers/${id}/audit`)),
-      )
-      const failed = results.filter((r) => r.status === 'rejected')
-      if (failed.length > 0) throw new Error(`${failed.length} 个凭证审核失败`)
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
-      setSelectedIds([])
-      setBatchError('')
-    },
-    onError: (err: unknown) => {
-      const msg = (err as { message?: string })?.message || '批量审核失败'
-      setBatchError(msg)
-    },
-  })
-
-  // Batch post mutation
-  const batchPostMutation = useMutation({
-    mutationFn: async (ids: string[]) => {
-      const results = await Promise.allSettled(
-        ids.map((id) => api.post(`/vouchers/${id}/post`)),
-      )
-      const failed = results.filter((r) => r.status === 'rejected')
-      if (failed.length > 0) throw new Error(`${failed.length} 个凭证记账失败`)
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
-      setSelectedIds([])
-      setBatchError('')
-    },
-    onError: (err: unknown) => {
-      const msg = (err as { message?: string })?.message || '批量记账失败'
-      setBatchError(msg)
-    },
-  })
-
   const hasFilters = keyword || statusFilter || dateFrom || dateTo
-  const isBatchProcessing = batchApproveMutation.isPending || batchPostMutation.isPending
+  function actionFor(row: VoucherItem) {
+    if (row.status === 'draft' && can('voucher:audit') && row.creator_id !== user?.id) return 'audit'
+    if (row.status === 'audited' && can('voucher:post')) return 'post'
+    return null
+  }
 
-  const selected = (data?.items ?? []).filter(item => selectedIds.includes(item.id))
+  // A selection is valid only for rows still present on this page.
+  const selected = (data?.items ?? []).filter(item => selectedIds.includes(item.id) && actionFor(item))
   const issues = selected.flatMap(item =>
     reviewIssues(item).map(issue => `${item.voucher_no} ${issue}`),
   )
-  const canBatchApprove = !isError && !isFetching && !issues.length && selected.length === selectedIds.length
+  const action = selected.length && selected.every(item => actionFor(item) === actionFor(selected[0]))
+    ? actionFor(selected[0]) : null
+  const ready = !isError && !isFetching && !issues.length && selected.length === selectedIds.length && !!action
 
   const columns: ColumnDef<VoucherItem>[] = [
     {
       key: 'voucher_no',
       header: '凭证号',
       accessorKey: 'voucher_no',
-      width: '150px',
+      width: '191px',
       sortable: true,
       cell: (item) => (
         <Link
           to="/vouchers/$voucherId"
           params={{ voucherId: item.id }}
-          className="block truncate font-mono text-sm text-accent hover:underline"
+          className="block break-all font-mono text-sm text-accent hover:underline"
         >
           {item.voucher_no}
         </Link>
@@ -158,10 +125,10 @@ export default function VoucherList() {
       width: '140px',
       className: 'text-right',
       cell: (item) => {
-        const { debit } = getTotals(item.entries)
+        const debit = (item.entries ?? []).reduce((sum, e) => sum + fen(e.debit_amount), 0n)
         return (
           <span className="text-sm font-mono">
-            {debit > 0 ? debit.toLocaleString('zh-CN', { minimumFractionDigits: 2 }) : ''}
+            {debit > 0n ? yuan(debit) : ''}
           </span>
         )
       },
@@ -172,10 +139,10 @@ export default function VoucherList() {
       width: '140px',
       className: 'text-right',
       cell: (item) => {
-        const { credit } = getTotals(item.entries)
+        const credit = (item.entries ?? []).reduce((sum, e) => sum + fen(e.credit_amount), 0n)
         return (
           <span className="text-sm font-mono">
-            {credit > 0 ? credit.toLocaleString('zh-CN', { minimumFractionDigits: 2 }) : ''}
+            {credit > 0n ? yuan(credit) : ''}
           </span>
         )
       },
@@ -226,46 +193,31 @@ export default function VoucherList() {
         </div>
       )}
 
-      {/* Batch Actions Bar */}
       {selectedIds.length > 0 && (
-        <div className="flex items-center gap-3 mb-4 rounded-md border bg-accent/5 px-4 py-3">
-          <span className="text-sm font-medium">
-            已选择 <span className="text-accent">{selectedIds.length}</span> 条凭证
-          </span>
-          <div className="flex gap-2 ml-auto">
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-md border bg-accent/5 px-4 py-3 text-sm">
+          <span>本页已选 {selected.length} 张凭证</span>
+          {selected.length !== selectedIds.length ? (
+            <span role="alert">列表已变化，请重新选择</span>
+          ) : !action && <span>审核与记账请分别选择</span>}
+          <button onClick={clearSelection} className="ml-auto text-xs text-accent">取消选择</button>
+          {action && (
             <button
-              onClick={() => {
-                if (!canBatchApprove || !window.confirm(`确定审核 ${selectedIds.length} 张凭证?`)) return
-                batchApproveMutation.mutate(selectedIds)
-              }}
-              disabled={isBatchProcessing || !canBatchApprove}
-              className="flex items-center gap-1 rounded-md border border-green-300 bg-green-50 px-3 py-1.5 text-xs text-green-700 font-medium hover:bg-green-100 disabled:opacity-50"
+              onClick={() => { if (ready) setBatch({ rows: selected, action }) }}
+              disabled={!ready}
+              className="rounded-md bg-accent px-3 py-1.5 text-white disabled:opacity-50"
             >
-              <CheckCircle size={14} />
-              批量审核
+              {action === 'audit' ? '批量审核' : '批量记账'}
             </button>
-            <button
-              onClick={() => {
-                if (!window.confirm(`确定记账 ${selectedIds.length} 张凭证? 记账后将不可修改。`)) return
-                batchPostMutation.mutate(selectedIds)
-              }}
-              disabled={isBatchProcessing}
-              className="flex items-center gap-1 rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs text-blue-700 font-medium hover:bg-blue-100 disabled:opacity-50"
-            >
-              <BookOpen size={14} />
-              批量记账
-            </button>
-            <button
-              onClick={() => setSelectedIds([])}
-              className="rounded-md border px-3 py-1.5 text-xs text-muted-foreground hover:bg-gray-50"
-            >
-              取消选择
-            </button>
-          </div>
-          {batchError && (
-            <span className="text-xs text-red-600">{batchError}</span>
           )}
         </div>
+      )}
+      {batch && (
+        <BatchReviewDialog
+          batch={batch}
+          valid={ready && action === batch.action && selected.length === batch.rows.length &&
+            batch.rows.every((row, i) => row === selected[i])}
+          onClose={processed => { setBatch(null); if (processed) setSelectedIds([]) }}
+        />
       )}
 
       {/* Filters */}
@@ -275,7 +227,7 @@ export default function VoucherList() {
           <input
             type="text"
             value={keyword}
-            onChange={(e) => { setKeyword(e.target.value); setPage(1) }}
+            onChange={(e) => { clearSelection(); setKeyword(e.target.value); setPage(1) }}
             placeholder="凭证号/摘要..."
             className="w-44 rounded-md border px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-accent"
           />
@@ -284,7 +236,7 @@ export default function VoucherList() {
           <label className="block text-xs font-medium mb-1 text-muted-foreground">状态</label>
           <select
             value={statusFilter}
-            onChange={(e) => { setStatusFilter(e.target.value); setPage(1) }}
+            onChange={(e) => { clearSelection(); setStatusFilter(e.target.value); setPage(1) }}
             className="rounded-md border px-2.5 py-1.5 text-xs bg-background focus:outline-none focus:ring-1 focus:ring-accent"
           >
             <option value="">全部</option>
@@ -299,7 +251,7 @@ export default function VoucherList() {
           <input
             type="date"
             value={dateFrom}
-            onChange={(e) => { setDateFrom(e.target.value); setPage(1) }}
+            onChange={(e) => { clearSelection(); setDateFrom(e.target.value); setPage(1) }}
             className="rounded-md border px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-accent"
           />
         </div>
@@ -308,7 +260,7 @@ export default function VoucherList() {
           <input
             type="date"
             value={dateTo}
-            onChange={(e) => { setDateTo(e.target.value); setPage(1) }}
+            onChange={(e) => { clearSelection(); setDateTo(e.target.value); setPage(1) }}
             className="rounded-md border px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-accent"
           />
         </div>
@@ -333,12 +285,13 @@ export default function VoucherList() {
         total={data?.total || 0}
         page={page}
         pageSize={pageSize}
-        onPaginationChange={(p, ps) => { setPage(p); setPageSize(ps) }}
+        onPaginationChange={(p, ps) => { clearSelection(); setPage(p); setPageSize(ps) }}
         isLoading={isLoading}
         sort={sort}
         sortOrder={sortOrder}
-        onSortChange={(s, o) => { setSort(s); setSortOrder(o) }}
-        selectable
+        onSortChange={(s, o) => { clearSelection(); setSort(s); setSortOrder(o) }}
+        selectable={can('voucher:audit') || can('voucher:post')}
+        canSelectRow={row => !!actionFor(row)}
         selectedRows={selectedIds}
         onSelectionChange={setSelectedIds}
         getId={(row) => row.id}
@@ -348,8 +301,8 @@ export default function VoucherList() {
             page={page}
             total={data?.total || 0}
             pageSize={pageSize}
-            onPageChange={setPage}
-            onPageSizeChange={setPageSize}
+            onPageChange={p => { clearSelection(); setPage(p) }}
+            onPageSizeChange={size => { clearSelection(); setPage(1); setPageSize(size) }}
           />
         }
       />
