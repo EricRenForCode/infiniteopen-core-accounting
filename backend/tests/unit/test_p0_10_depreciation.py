@@ -230,3 +230,21 @@ async def test_downgrade_refuses_to_drop_depreciation_records(
             await conn.run_sync(downgrade)
     charge = await async_session.scalar(select(FixedAssetDepreciation))
     assert charge.asset_id == UUID(aid) and charge.amount == 100
+
+
+@pytest.mark.asyncio
+async def test_close_check_uses_period_records(client, auth_headers, test_period):
+    async def status():
+        result = await client.get(
+            "/api/v1/carry-forward/check", params={"period_id": str(test_period.id)},
+            headers=auth_headers,
+        )
+        assert result.status_code == 200, result.text
+        return next(c["status"] for c in result.json()["checks"] if c["id"] == 3)
+
+    future = await _asset(client, auth_headers, "FUTURE", purchase_date="2026-07-01")
+    assert future and await status() == "pass"
+    card = await _asset(client, auth_headers)
+    assert await status() == "warn"
+    await _charge(client, auth_headers, test_period.id, card)
+    assert await status() == "pass"
