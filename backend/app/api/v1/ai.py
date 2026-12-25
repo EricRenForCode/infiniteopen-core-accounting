@@ -19,6 +19,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.periods import period_check_permissions
 from app.core.database import get_ai_readonly_db, get_db
 from app.core.security import get_current_user, require_permission
 from app.models.user import User
@@ -115,10 +116,11 @@ async def period_check_route(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("ai:use")),
+    permissions: frozenset[str] = Depends(period_check_permissions),
 ) -> AIProceedCheckResponse:
     """Run AI-powered pre-close checks for an accounting period."""
     from app.ai.period_checker import run_period_checks
-    return await run_period_checks(period_id=period_id, db=db)
+    return await run_period_checks(period_id=period_id, db=db, permissions=permissions)
 
 
 @router.post("/query", response_model=AIQueryResponse)

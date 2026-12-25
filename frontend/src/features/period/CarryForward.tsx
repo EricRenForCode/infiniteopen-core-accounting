@@ -6,7 +6,11 @@ import type { ApiError } from '@/types/api'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { Skeleton } from '@/components/Skeleton'
 import { ErrorCard } from '@/components/ErrorCard'
-import { Play, CheckCircle, XCircle, AlertTriangle, Loader2 } from 'lucide-react'
+import { Play, Loader2 } from 'lucide-react'
+import { PeriodConfirmation, PeriodReview } from './PeriodChecklist'
+import { usePeriodCheck } from './usePeriodCheck'
+import { useUserStore } from '@/stores/userStore'
+import type { Period } from '@/types/period'
 
 interface CarryTemplate {
   id: string
@@ -23,40 +27,17 @@ interface CarryForwardResult {
   voucher_no: string
 }
 
-interface CheckItem {
-  id: number
-  name: string
-  status: 'pass' | 'warn' | 'fail'
-  detail: string
-}
-
-interface CheckResponse {
-  period_id: string
-  checks: CheckItem[]
-  summary: { pass: number; warn: number; fail: number }
-  can_close: boolean
-}
-
-const STATUS_ICON: Record<string, typeof CheckCircle> = {
-  pass: CheckCircle,
-  warn: AlertTriangle,
-  fail: XCircle,
-}
-
-const STATUS_COLOR: Record<string, string> = {
-  pass: 'text-green-600',
-  warn: 'text-amber-600',
-  fail: 'text-red-600',
-}
-
-const STATUS_BG: Record<string, string> = {
-  pass: 'bg-green-50 border-green-200',
-  warn: 'bg-amber-50 border-amber-200',
-  fail: 'bg-red-50 border-red-200',
-}
-
 export default function CarryForwardPage() {
-  const { currentPeriod, isLoading: periodLoading } = useCurrentPeriod()
+  const { currentPeriod, isLoading, error } = useCurrentPeriod()
+  if (isLoading) return <Skeleton className="m-6 h-64" />
+  if (error) return <ErrorCard title="会计期间加载失败" message="请刷新后再试" />
+  if (!currentPeriod) return <ErrorCard title="未找到会计期间" message="请先创建会计期间" />
+  return <CarryForward key={currentPeriod.id} currentPeriod={currentPeriod} />
+}
+
+function CarryForward({ currentPeriod }: { currentPeriod: Period }) {
+  const canClose = useUserStore((s) => s.can('period:close'))
+  const [confirming, setConfirming] = useState(false)
   const queryClient = useQueryClient()
   const [selectedTemplates, setSelectedTemplates] = useState<Set<string>>(
     new Set(),
@@ -78,24 +59,15 @@ export default function CarryForwardPage() {
     },
   })
 
-  // Load pre-close check
-  const {
-    data: checkData,
-  } = useQuery<CheckResponse>({
-    queryKey: ['period-check', currentPeriod?.id],
-    queryFn: async () => {
-      const { data } = await api.get('/carry-forward/check', {
-        params: { period_id: currentPeriod?.id },
-      })
-      return data
-    },
-    enabled: !!currentPeriod?.id,
-  })
+  const review = usePeriodCheck(currentPeriod.id)
+  const selected = templates?.filter((t) => selectedTemplates.has(t.id)) ?? []
+  const ready = canClose && currentPeriod.status === 'open' && review.ready
+    && selected.length > 0 && selected.length === selectedTemplates.size && !executing
 
   const executeMutation = useMutation({
     mutationFn: async (templateIds: string[]) => {
       const { data } = await api.post('/carry-forward/execute', {
-        period_id: currentPeriod?.id,
+        period_id: currentPeriod.id,
         template_ids: templateIds,
       })
       return data as { executed: number; details: CarryForwardResult[] }
@@ -113,7 +85,8 @@ export default function CarryForwardPage() {
   }
 
   const handleExecute = async () => {
-    if (selectedTemplates.size === 0) return
+    if (!ready) return
+    setConfirming(false)
     setExecuting(true)
     setError(null)
     setResults(null)
@@ -122,16 +95,17 @@ export default function CarryForwardPage() {
         Array.from(selectedTemplates),
       )
       setResults(res.details)
-      queryClient.invalidateQueries({ queryKey: ['period-check'] })
+      setSelectedTemplates(new Set())
     } catch (err: unknown) {
       const data = (err as AxiosError<Partial<ApiError> & { detail?: string }>).response?.data
       setError(data?.error?.message || data?.detail || '结转执行失败')
     } finally {
+      await queryClient.invalidateQueries({ queryKey: ['period-check', currentPeriod.id] })
       setExecuting(false)
     }
   }
 
-  if (periodLoading || templatesLoading) {
+  if (templatesLoading) {
     return (
       <div className="p-6 space-y-4">
         <Skeleton className="h-8 w-48" />
@@ -153,43 +127,20 @@ export default function CarryForwardPage() {
 
   return (
     <div className="p-6 max-w-4xl mx-auto space-y-6">
-      <h2 className="text-xl font-bold">期末结转</h2>
-
-      {/* Pre-close check */}
-      {checkData && (
-        <div className="rounded-lg border p-4">
-          <h3 className="font-semibold text-sm mb-3">
-            期末检查 (
-            {checkData.summary.pass}通过 / {checkData.summary.warn}警告 /{' '}
-            {checkData.summary.fail}失败)
-          </h3>
-          <div className="space-y-2">
-            {checkData.checks.map((check) => {
-              const Icon = STATUS_ICON[check.status]
-              return (
-                <div
-                  key={check.id}
-                  className={`flex items-center gap-2 rounded px-3 py-1.5 text-sm border ${STATUS_BG[check.status]}`}
-                >
-                  <Icon
-                    className={`h-4 w-4 ${STATUS_COLOR[check.status]}`}
-                  />
-                  <span className="font-medium">{check.name}</span>
-                  <span className="text-muted-foreground">— {check.detail}</span>
-                </div>
-              )
-            })}
-          </div>
-          {checkData.can_close && (
-            <div className="mt-3 rounded bg-green-50 px-3 py-1.5 text-sm text-green-700">
-              ✓ 所有检查通过，可以执行结转并结账
-            </div>
-          )}
-        </div>
+      <h2 className="text-xl font-bold">期末结转 · {currentPeriod.year}年{currentPeriod.month}月</h2>
+      <PeriodReview review={review} source="carry" />
+      {confirming && ready && review.result && (
+        <PeriodConfirmation
+          period={currentPeriod}
+          result={review.result}
+          templates={selected.map((t) => t.name)}
+          onCancel={() => setConfirming(false)}
+          onConfirm={handleExecute}
+        />
       )}
 
       {/* Template selection */}
-      <div className="rounded-lg border p-4">
+      <div id="templates" className="rounded-lg border p-4">
         <h3 className="font-semibold text-sm mb-3">选择结转模板</h3>
         {!templates || templates.length === 0 ? (
           <p className="text-sm text-muted-foreground">
@@ -211,7 +162,7 @@ export default function CarryForwardPage() {
                   checked={selectedTemplates.has(tmpl.id)}
                   onChange={() => handleToggleTemplate(tmpl.id)}
                   className="rounded"
-                  disabled={executing}
+                  disabled={executing || !canClose || currentPeriod.status !== 'open'}
                 />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium">{tmpl.name}</p>
@@ -232,12 +183,8 @@ export default function CarryForwardPage() {
         {/* Execute button */}
         <div className="mt-4">
           <button
-            onClick={handleExecute}
-            disabled={
-              executing ||
-              selectedTemplates.size === 0 ||
-              !currentPeriod?.id
-            }
+            onClick={() => setConfirming(true)}
+            disabled={!ready}
             className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {executing ? (

@@ -110,6 +110,7 @@ class PeriodCheckItem(BaseModel):
     name: str
     status: str  # pass/warn/fail
     detail: str
+    items: List[str] = Field(default_factory=list)
 
 
 class AIProceedCheckResponse(BaseModel):
