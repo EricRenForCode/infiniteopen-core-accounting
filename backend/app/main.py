@@ -28,7 +28,7 @@ from app.core.audit import install_audit_listeners
 from app.core.database import configure as configure_db
 from app.core.database import dispose as dispose_db
 from app.core.errors import register_exception_handlers
-from app.core.middleware import AuditContextMiddleware, CorrelationIDMiddleware
+from app.core.middleware import CorrelationIDMiddleware
 
 settings = Settings()
 
@@ -91,9 +91,6 @@ app.add_middleware(RateLimitMiddleware)
 
 # ── Correlation ID Middleware ─────────────────────────────────
 app.add_middleware(CorrelationIDMiddleware)
-
-# ── Audit Context Middleware ──────────────────────────────────
-app.add_middleware(AuditContextMiddleware)
 
 # ── API Routes ────────────────────────────────────────────────
 app.include_router(api_router, prefix="/api/v1")

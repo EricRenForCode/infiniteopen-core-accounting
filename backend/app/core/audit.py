@@ -10,10 +10,12 @@ Tracks: Voucher, VoucherEntry, Account, AccountBalance, Period, User, Role,
 import uuid
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from ipaddress import ip_address
 from typing import Any, Optional
 
 from fastapi import Request
 from sqlalchemy import event, inspect as sa_inspect
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.models.audit import AuditLog
@@ -36,42 +38,23 @@ TRACKED_MODELS: set[str] = {
     "bank_journals",
 }
 
-# Thread-local storage for current user and request context
-_current_user_id: Optional[uuid.UUID] = None
-_current_request: Optional[Request] = None
+def bind_audit_actor(db: AsyncSession, user_id: uuid.UUID, request: Request) -> None:
+    """Bind the authenticated actor to this request's database session.
 
-
-def set_audit_context(user_id: Optional[uuid.UUID], request: Optional[Request] = None) -> None:
-    """Set the current user and request for audit logging.
-
-    Called by middleware before each request.
+    AsyncSession and the synchronous flush listener share the same info dict.
+    Only retain scalar values, never the request, token or ORM user object.
     """
-    global _current_user_id, _current_request
-    _current_user_id = user_id
-    _current_request = request
-
-
-def clear_audit_context() -> None:
-    """Clear audit context after request completes."""
-    global _current_user_id, _current_request
-    _current_user_id = None
-    _current_request = None
-
-
-def _get_client_ip() -> Optional[str]:
-    """Extract client IP from the current request."""
-    global _current_request
-    if _current_request is None:
-        return None
-    # Try X-Forwarded-For header first
-    forwarded = _current_request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    # Fall back to direct client
-    client = getattr(_current_request, "client", None)
-    if client:
-        return client.host
-    return None
+    forwarded = request.headers.get("X-Forwarded-For")
+    address = forwarded.split(",")[0].strip() if forwarded else None
+    if not address and request.client:
+        address = request.client.host
+    try:
+        ip = str(ip_address(address)) if address else None
+    except ValueError:
+        # A malformed proxy header must not abort an otherwise valid write to INET.
+        ip = None
+    db.info["audit_user_id"] = user_id
+    db.info["audit_client_ip"] = ip
 
 
 def _json_safe(val: Any) -> Any:
@@ -141,13 +124,13 @@ def _write_audit_log(
     resource_id = new_values.get("id")
 
     audit_entry = AuditLog(
-        user_id=_current_user_id,
+        user_id=session.info.get("audit_user_id"),
         action=action,
         resource_type=table_name,
         resource_id=resource_id,
         new_values=new_values if action in ("INSERT", "UPDATE") else None,
         old_values=_capture_old_values(instance) if action == "UPDATE" else None,
-        ip_address=_get_client_ip(),
+        ip_address=session.info.get("audit_client_ip"),
     )
     session.add(audit_entry)
 

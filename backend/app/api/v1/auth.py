@@ -9,13 +9,14 @@ GET  /auth/me        — current user info
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import Settings
+from app.core.audit import bind_audit_actor
 from app.core.database import get_db
 from app.core.security import (
     auth_scheme,
@@ -45,6 +46,7 @@ settings = Settings()
 
 @router.post("/login", response_model=LoginResponse)
 async def login(
+    request: Request,
     body: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
@@ -75,6 +77,8 @@ async def login(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is disabled",
         )
+
+    bind_audit_actor(db, user.id, request)
 
     # Permissions from role
     perms = get_user_permissions(user)
