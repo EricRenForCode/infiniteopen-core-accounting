@@ -33,5 +33,7 @@ async def create_cash_journal(
     db: AsyncSession = Depends(get_db),
 ) -> CashJournalRow:
     """Record a movement, optionally linked to a posted voucher."""
-    row, = await write_journal(db, CashJournal, period_id, body.account_id, [body])
+    row, = await write_journal(
+        db, CashJournal, period_id, body.account_id, [body], opening_balance=body.opening_balance,
+    )
     return row

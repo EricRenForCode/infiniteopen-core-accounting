@@ -15,6 +15,7 @@ export interface JournalRow {
 
 export interface JournalData {
   account: { id: string; code: string; name: string }
+  can_set_opening: boolean
   opening_balance: string
   rows: JournalRow[]
   total_debit: string

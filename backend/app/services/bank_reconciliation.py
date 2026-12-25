@@ -1,6 +1,7 @@
 """Use the same bank movements and posted entries for reconciliation and close checks."""
 
 from collections import defaultdict, deque
+from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
@@ -9,12 +10,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Account
 from app.models.cashier import BankJournal
+from app.models.period import AccountBalance, Period
 from app.models.voucher import Voucher, VoucherEntry
 from app.schemas.cashier import BankReconcileMatch, BankReconcileResponse
+from app.services.journals import journal_opening
 
 
 def _match(
     bank: list[BankJournal], books: list[tuple[VoucherEntry, Voucher]],
+    *, bank_opening: Decimal, voucher_opening: Decimal, voucher_closing: Decimal | None,
 ) -> BankReconcileResponse:
     """Reserve explicit links first, then pair equal sides within three days."""
     matched = []
@@ -53,6 +57,11 @@ def _match(
 
     bank_total = sum((row.debit - row.credit for row in bank), Decimal("0"))
     book_total = sum((entry.debit_amount - entry.credit_amount for entry, _ in books), Decimal("0"))
+    if bank:
+        bank_opening = bank[0].balance - bank[0].debit + bank[0].credit
+    bank_closing = bank[-1].balance if bank else bank_opening
+    if voucher_closing is None:
+        voucher_closing = voucher_opening + book_total
     return BankReconcileResponse(
         matched=matched,
         bank_only=[
@@ -67,6 +76,10 @@ def _match(
         ],
         bank_balance=bank_total, voucher_balance=book_total,
         reconciled_balance=book_total - bank_total,
+        bank_opening=bank_opening, voucher_opening=voucher_opening,
+        bank_closing=bank_closing, voucher_closing=voucher_closing,
+        opening_difference=voucher_opening - bank_opening,
+        closing_difference=voucher_closing - bank_closing,
     )
 
 
@@ -74,6 +87,21 @@ async def reconcile_accounts(
     db: AsyncSession, period_id: UUID, account_id: UUID | None = None,
 ) -> dict[str, BankReconcileResponse]:
     """Fetch both streams for one account or all bank accounts, including disabled history."""
+    period = await db.get(Period, period_id)
+    if not period:
+        return {}
+    # Account-level comparisons include dormant accounts with prior differences.
+    balances = (
+        select(
+            Account.code,
+            journal_opening(BankJournal, Account.id, date(period.year, period.month, 1)),
+            AccountBalance.opening_debit - AccountBalance.opening_credit,
+            AccountBalance.closing_debit - AccountBalance.closing_credit,
+        )
+        .outerjoin(AccountBalance, (AccountBalance.account_id == Account.id)
+                   & (AccountBalance.period_id == period_id))
+        .order_by(Account.code)
+    )
     statements = (
         select(BankJournal, Account.code)
         .join(Account, Account.id == BankJournal.account_id)
@@ -88,34 +116,49 @@ async def reconcile_accounts(
         .order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
     )
     if account_id:
+        balances = balances.where(Account.id == account_id)
         statements = statements.where(BankJournal.account_id == account_id)
         postings = postings.where(VoucherEntry.account_id == account_id)
     else:
         # is_cash also marks physical cash. Include standard bank accounts even
         # when a statement is missing, plus custom accounts with a bank history.
-        postings = postings.where(or_(
+        is_bank = or_(
             Account.code.startswith("1002"),
             Account.is_cash.is_(True) & Account.name.contains("银行"),
             Account.id.in_(select(BankJournal.account_id)),
-        ))
+        )
+        postings = postings.where(is_bank)
+        balances = balances.where(is_bank)
 
     bank, books = defaultdict(list), defaultdict(list)
     for row, code in await db.execute(statements):
         bank[code].append(row)
     for entry, voucher, code in await db.execute(postings):
         books[code].append((entry, voucher))
-    return {code: _match(bank[code], books[code]) for code in sorted(bank.keys() | books.keys())}
+    return {
+        code: _match(
+            bank[code], books[code], bank_opening=opening,
+            voucher_opening=book_opening or Decimal("0"), voucher_closing=book_closing,
+        )
+        for code, opening, book_opening, book_closing in await db.execute(balances)
+        if account_id or code in bank or code in books or opening or book_opening or book_closing
+    }
 
 
 async def bank_reconciliation_check(db: AsyncSession, period_id: UUID) -> tuple[str, str]:
     """Do not let offsetting differences or a zero net mask unmatched entries."""
     results = await reconcile_accounts(db, period_id)
     warnings = [
-        f"{code} 企业减银行差额 {result.reconciled_balance:.2f} 元，"
+        f"{code} 企业减银行本期净额差 {result.reconciled_balance:.2f} 元，"
+        f"期初差额 {result.opening_difference:.2f} 元，期末差额 {result.closing_difference:.2f} 元，"
         f"仅银行 {len(result.bank_only)} 笔，仅企业 {len(result.voucher_only)} 笔"
         for code, result in results.items()
         if result.reconciled_balance or result.bank_only or result.voucher_only
+        or result.opening_difference or result.closing_difference
     ]
     if warnings:
         return "warn", "；".join(warnings)
-    return "pass", "本期银行流水与记账分录均已匹配" if results else "本期无银行流水及银行科目记账分录"
+    return "pass", (
+        "本期流水与分录无未匹配项，期初和期末余额仍需与银行对账单核实"
+        if results else "本期无银行流水及银行科目记账分录"
+    )
