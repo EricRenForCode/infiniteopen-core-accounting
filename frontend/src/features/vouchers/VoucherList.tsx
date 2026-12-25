@@ -6,31 +6,8 @@ import { DataTable, type ColumnDef } from '@/components/DataTable/DataTable'
 import { DataTablePagination } from '@/components/DataTable/DataTablePagination'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Plus, X, CheckCircle, BookOpen } from 'lucide-react'
-
-interface VoucherItem {
-  id: string
-  voucher_no: string
-  date: string
-  period_id: string
-  attachments: number
-  status: string
-  creator_id: string
-  created_at: string
-  entries: Array<{
-    id: string
-    summary: string
-    debit_amount: string
-    credit_amount: string
-  }>
-}
-
-interface VoucherListResponse {
-  items: VoucherItem[]
-  total: number
-  page: number
-  page_size: number
-  pages: number
-}
+import type { Voucher as VoucherItem, PaginatedVouchers as VoucherListResponse } from './useVouchers'
+import { reviewIssues } from './reviewReadiness'
 
 const STATUS_MAP: Record<string, { label: string; color: 'default' | 'success' | 'warning' | 'info' }> = {
   draft: { label: '草稿', color: 'default' },
@@ -40,14 +17,13 @@ const STATUS_MAP: Record<string, { label: string; color: 'default' | 'success' |
 }
 
 function formatDate(iso: string) {
-  return iso.slice(0, 10)
+  return iso?.slice(0, 10) || '日期缺失'
 }
 
 function getFirstSummary(entries: VoucherItem['entries']): string {
   if (!entries || entries.length === 0) return '-'
-  return entries[0].summary.length > 30
-    ? entries[0].summary.slice(0, 30) + '...'
-    : entries[0].summary
+  const summary = entries[0].summary || '摘要缺失'
+  return summary.length > 30 ? summary.slice(0, 30) + '...' : summary
 }
 
 function getTotals(entries: VoucherItem['entries']): { debit: number; credit: number } {
@@ -72,7 +48,7 @@ export default function VoucherList() {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [batchError, setBatchError] = useState('')
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ['vouchers', page, pageSize, keyword, statusFilter, dateFrom, dateTo, sort, sortOrder],
     queryFn: async () => {
       const params: Record<string, string | number> = { page, page_size: pageSize, sort, order: sortOrder }
@@ -135,6 +111,12 @@ export default function VoucherList() {
 
   const hasFilters = keyword || statusFilter || dateFrom || dateTo
   const isBatchProcessing = batchApproveMutation.isPending || batchPostMutation.isPending
+
+  const selected = (data?.items ?? []).filter(item => selectedIds.includes(item.id))
+  const issues = selected.flatMap(item =>
+    reviewIssues(item).map(issue => `${item.voucher_no} ${issue}`),
+  )
+  const canBatchApprove = !isError && !isFetching && !issues.length && selected.length === selectedIds.length
 
   const columns: ColumnDef<VoucherItem>[] = [
     {
@@ -235,6 +217,15 @@ export default function VoucherList() {
         </Link>
       </div>
 
+      {(isError || issues.length > 0) && (
+        <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <span>{isError ? '凭证加载失败' : issues.join('；')}</span>
+          <button className="shrink-0 text-accent" disabled={isFetching} onClick={() => refetch()}>
+            重新加载
+          </button>
+        </div>
+      )}
+
       {/* Batch Actions Bar */}
       {selectedIds.length > 0 && (
         <div className="flex items-center gap-3 mb-4 rounded-md border bg-accent/5 px-4 py-3">
@@ -244,10 +235,10 @@ export default function VoucherList() {
           <div className="flex gap-2 ml-auto">
             <button
               onClick={() => {
-                if (!window.confirm(`确定审核 ${selectedIds.length} 张凭证?`)) return
+                if (!canBatchApprove || !window.confirm(`确定审核 ${selectedIds.length} 张凭证?`)) return
                 batchApproveMutation.mutate(selectedIds)
               }}
-              disabled={isBatchProcessing}
+              disabled={isBatchProcessing || !canBatchApprove}
               className="flex items-center gap-1 rounded-md border border-green-300 bg-green-50 px-3 py-1.5 text-xs text-green-700 font-medium hover:bg-green-100 disabled:opacity-50"
             >
               <CheckCircle size={14} />

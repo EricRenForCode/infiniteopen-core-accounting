@@ -85,6 +85,8 @@ def validate_entry(
     if row > 32767:  # voucher_entries.row_number is SMALLINT
         raise VoucherValidationError("分录行号超出范围", row)
     validate_account(account, is_parent, row)
+    if not account.code.strip() or not account.name.strip():
+        raise VoucherValidationError("科目编码或名称缺失", row)
 
     supplied = set()
     for aux in entry.auxiliaries:
@@ -143,10 +145,12 @@ async def validate_voucher(
 
     for kind, ids in refs.items():
         _, model = AUXILIARIES[kind]
-        enabled = set(await db.scalars(
-            select(model.id).where(model.id.in_(ids), model.is_enabled.is_(True))
+        enabled = dict((await db.execute(
+            select(model.id, model.name).where(model.id.in_(ids), model.is_enabled.is_(True))
             .order_by(model.id).with_for_update(read=True)
-        ))
+        )).tuples().all())
         for archive_id, row_number in ids.items():
             if archive_id not in enabled:
                 raise VoucherValidationError(f"{kind}辅助核算档案不存在或已禁用", row_number)
+            if not enabled[archive_id].strip():
+                raise VoucherValidationError(f"{kind}辅助核算档案名称缺失", row_number)
