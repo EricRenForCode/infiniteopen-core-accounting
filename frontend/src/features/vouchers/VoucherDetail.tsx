@@ -1,5 +1,6 @@
 import { fen, yuan } from '@/lib/money'
 import { auxiliaryName } from './auxiliary'
+import { reviewIssues } from './reviewReadiness'
 import { useState } from 'react'
 import { Link, useParams, useNavigate } from '@tanstack/react-router'
 import { useVoucher, useAuditVoucher, useUnauditVoucher } from '@/features/vouchers/useVouchers'
@@ -23,11 +24,11 @@ const STATUS_MAP: Record<string, { label: string; color: 'default' | 'success' |
 }
 
 function formatDate(iso: string): string {
-  return iso.slice(0, 10)
+  return iso?.slice(0, 10) || '日期缺失'
 }
 
 function EntryRow({ entry }: { entry: VoucherEntry }) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(true)
   const hasAux = entry.auxiliaries && entry.auxiliaries.length > 0
 
   return (
@@ -37,8 +38,8 @@ function EntryRow({ entry }: { entry: VoucherEntry }) {
           {entry.row_number}
         </td>
         <td className="px-3 py-2.5 text-sm">
-          <span className="font-mono text-xs text-muted-foreground mr-1.5">{entry.account_code}</span>
-          <span>{entry.account_name}</span>
+          <span className="font-mono text-xs text-muted-foreground mr-1.5">{entry.account?.code || '—'}</span>
+          <span>{entry.account?.name || '科目资料缺失'}</span>
         </td>
         <td className="px-3 py-2.5 text-sm">{entry.summary}</td>
         <td className="px-3 py-2.5 text-right text-sm font-mono">
@@ -54,6 +55,7 @@ function EntryRow({ entry }: { entry: VoucherEntry }) {
         <td className="px-3 py-2.5 text-center">
           {hasAux && (
             <button
+              aria-expanded={expanded}
               onClick={() => setExpanded(!expanded)}
               className="inline-flex items-center gap-0.5 text-xs text-accent hover:underline"
             >
@@ -132,8 +134,9 @@ export default function VoucherDetail() {
   const navigate = useNavigate()
   const can = useUserStore((s) => s.can)
 
-  const { data: voucher, isLoading, isError, error } = useVoucher(voucherId)
-  const { data: linkedDocuments } = useVoucherDocuments(voucherId)
+  const { data: voucher, isLoading, isFetching, isError, error, refetch } = useVoucher(voucherId)
+  const docs = useVoucherDocuments(voucherId)
+  const linkedDocuments = docs.data
   const auditMutation = useAuditVoucher()
   const unauditMutation = useUnauditVoucher()
 
@@ -163,23 +166,36 @@ export default function VoucherDetail() {
           返回凭证列表
         </button>
         <div className="rounded-lg border bg-card p-12 text-center">
-          <p className="text-lg text-red-600 font-medium mb-2">凭证未找到</p>
+          <p className="text-lg text-red-600 font-medium mb-2">凭证加载失败</p>
           <p className="text-sm text-muted-foreground">
             {(error as { message?: string })?.message || '找不到该凭证，或无权访问'}
           </p>
+          <button type="button" onClick={() => refetch()} disabled={isFetching} className="mt-3 text-accent">
+            重新加载
+          </button>
         </div>
       </div>
     )
   }
 
   const statusCfg = STATUS_MAP[voucher.status] || { label: voucher.status, color: 'default' as const }
-  const totalDebit = voucher.entries.reduce((s, e) => s + fen(e.debit_amount), 0n)
-  const totalCredit = voucher.entries.reduce((s, e) => s + fen(e.credit_amount), 0n)
+  const entries = Array.isArray(voucher.entries) ? voucher.entries : []
+  const totalDebit = entries.reduce((s, e) => s + fen(e.debit_amount), 0n)
+  const totalCredit = entries.reduce((s, e) => s + fen(e.credit_amount), 0n)
   const canAudit = can('voucher:audit')
   const canUnaudit = can('voucher:unaudit')
 
+  const issues = reviewIssues(voucher)
+  const refreshing = isFetching || docs.isFetching
+  if (docs.isError || (!docs.isLoading && !linkedDocuments?.items)) {
+    issues.push('关联原始凭证加载失败')
+  } else if (!docs.isLoading && voucher.source === 'document' && !linkedDocuments?.items.length) {
+    issues.push('缺少关联的原始凭证')
+  }
+  const canApprove = !refreshing && !docs.isLoading && !issues.length
+
   function handleAudit() {
-    auditMutation.mutate(voucherId)
+    if (canApprove) auditMutation.mutate(voucherId)
   }
 
   function handleUnaudit() {
@@ -241,12 +257,12 @@ export default function VoucherDetail() {
           </div>
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-0.5">制单人</label>
-            <span className="text-sm font-medium">{voucher.creator_name}</span>
+            <span className="text-sm font-medium">{voucher.creator_name?.trim() || '制单人资料缺失'}</span>
           </div>
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-0.5">审核人</label>
             <span className="text-sm font-medium">
-              {voucher.auditor_id && voucher.auditor_name ? voucher.auditor_name : '—'}
+              {voucher.auditor_id ? voucher.auditor_name?.trim() || '审核人资料缺失' : '—'}
             </span>
           </div>
           <div>
@@ -281,7 +297,7 @@ export default function VoucherDetail() {
               </tr>
             </thead>
             <tbody>
-              {voucher.entries.map((entry) => (
+              {entries.map((entry) => (
                 <EntryRow key={entry.id} entry={entry} />
               ))}
             </tbody>
@@ -299,7 +315,7 @@ export default function VoucherDetail() {
       </div>
 
       {/* Linked original documents (原始凭证) */}
-      {linkedDocuments && linkedDocuments.items.length > 0 && (
+      {linkedDocuments?.items && linkedDocuments.items.length > 0 && (
         <div className="rounded-lg border bg-card mb-4 overflow-hidden">
           <div className="border-b px-4 py-2.5">
             <span className="text-sm font-medium inline-flex items-center gap-1.5">
@@ -338,6 +354,24 @@ export default function VoucherDetail() {
         </div>
       )}
 
+      {refreshing && <p role="status" className="mb-4 text-sm text-muted-foreground">正在核对凭证及附件…</p>}
+      {issues.length > 0 && (
+        <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+          <div>
+            <p className="font-medium">凭证资料待核对</p>
+            <p>{issues.join('；')}</p>
+          </div>
+          <button
+            type="button"
+            className="shrink-0 rounded-md border bg-white px-3 py-2 disabled:opacity-50"
+            disabled={refreshing}
+            onClick={() => { void refetch(); void docs.refetch() }}
+          >
+            重新加载
+          </button>
+        </div>
+      )}
+
       {/* Audit Actions */}
       <div className="flex items-center justify-between">
         <div />
@@ -358,7 +392,7 @@ export default function VoucherDetail() {
               <button
                 type="button"
                 onClick={handleAudit}
-                disabled={auditMutation.isPending}
+                disabled={auditMutation.isPending || !canApprove}
                 className="flex items-center gap-1.5 rounded-md bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-600/90 disabled:opacity-50 transition-colors"
               >
                 <CheckCircle size={16} />
@@ -392,7 +426,7 @@ export default function VoucherDetail() {
       {/* Audit mutation error */}
       {auditMutation.isError && (
         <div className="mt-4 rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-600">
-          {(auditMutation.error as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '审核操作失败'}
+          {(auditMutation.error as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || '审核操作失败，请重新核对凭证资料'}
         </div>
       )}
 

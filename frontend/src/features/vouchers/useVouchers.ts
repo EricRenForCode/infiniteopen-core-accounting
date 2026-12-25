@@ -20,8 +20,7 @@ export interface VoucherEntry {
   id: string
   row_number: number
   account_id: string
-  account_code: string
-  account_name: string
+  account: { id: string; code: string; name: string; dc_type: string; aux_types: string[] } | null
   summary: string
   debit_amount: string
   credit_amount: string
@@ -36,9 +35,9 @@ export interface Voucher {
   attachments: number
   status: 'draft' | 'audited' | 'posted' | 'reversed'
   creator_id: string
-  creator_name: string
-  auditor_id?: string
-  auditor_name?: string
+  creator_name: string | null
+  auditor_id?: string | null
+  auditor_name?: string | null
   posted_at?: string
   source: string
   entries: VoucherEntry[]

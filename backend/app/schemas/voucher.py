@@ -116,7 +116,9 @@ class VoucherResponse(BaseModel):
     attachments: int
     status: str
     creator_id: UUID
+    creator_name: Optional[str] = None
     auditor_id: Optional[UUID] = None
+    auditor_name: Optional[str] = None
     posted_at: Optional[datetime] = None
     source: str
     reversed_voucher_id: Optional[UUID] = None

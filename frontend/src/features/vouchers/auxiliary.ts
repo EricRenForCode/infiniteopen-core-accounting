@@ -18,7 +18,11 @@ export function auxiliaryInput(kind: AuxTypeValue, id: string): AuxiliaryInput {
   return { aux_type: kind, [`${fields[kind]}_id`]: id }
 }
 
+export function auxiliaryEntity(aux: AuxiliaryResult) {
+  return aux[fields[aux.aux_type]]
+}
+
 export function auxiliaryName(aux: AuxiliaryResult): string {
-  const entity = aux[fields[aux.aux_type]]
+  const entity = auxiliaryEntity(aux)
   return entity?.name || entity?.id || '—'
 }

@@ -235,12 +235,25 @@ export function useDeleteDocument() {
 // Documents linked to a voucher (VoucherDetail 反查)
 export function useVoucherDocuments(voucherId: string) {
   return useQuery<PaginatedDocuments>({
-    queryKey: ['original-documents', { voucher_id: voucherId }],
-    queryFn: async () => {
-      const { data } = await api.get<PaginatedDocuments>('/original-documents', {
-        params: { voucher_id: voucherId, page_size: 50 },
-      })
-      return data
+    queryKey: ['original-documents', 'voucher', voucherId],
+    queryFn: async ({ signal }) => {
+      // Never treat a partial first page as the entire review packet.
+      const load = async (page: number) => {
+        const { data } = await api.get<PaginatedDocuments>('/original-documents', {
+          params: { voucher_id: voucherId, page, page_size: 50 }, signal,
+        })
+        return data
+      }
+      const first = await load(1)
+      const items = [...first.items]
+      for (let page = 2; page <= first.pages; page++) {
+        items.push(...(await load(page)).items)
+      }
+      if (items.length !== first.total || new Set(items.map(doc => doc.id)).size !== first.total ||
+          items.some(doc => doc.voucher_id !== voucherId || !doc.file_name?.trim())) {
+        throw new Error('关联原始凭证资料不完整，请重新加载')
+      }
+      return { ...first, items }
     },
     enabled: !!voucherId,
   })

@@ -22,6 +22,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
@@ -84,6 +85,7 @@ def _entry_to_response(entry: VoucherEntry) -> VoucherEntryResponse:
             "code": account.code,
             "name": account.name,
             "dc_type": account.dc_type,
+            "aux_types": account.aux_types or [],
         } if account else None,
         summary=entry.summary,
         debit_amount=entry.debit_amount,
@@ -114,7 +116,9 @@ def _voucher_to_response(v: Voucher) -> VoucherResponse:
         attachments=v.attachments,
         status=v.status,
         creator_id=v.creator_id,
+        creator_name=v.creator.display_name if v.creator else None,
         auditor_id=v.auditor_id,
+        auditor_name=v.auditor.display_name if v.auditor else None,
         posted_at=v.posted_at,
         source=v.source,
         reversed_voucher_id=v.reversed_voucher_id,
@@ -126,31 +130,30 @@ def _voucher_to_response(v: Voucher) -> VoucherResponse:
     )
 
 
+def _voucher_load_options():
+    """List, detail and mutation responses must carry the same review data."""
+    entries = selectinload(Voucher.entries)
+    auxiliaries = entries.selectinload(VoucherEntry.auxiliaries)
+    return (
+        selectinload(Voucher.creator).load_only(User.display_name),
+        selectinload(Voucher.auditor).load_only(User.display_name),
+        entries.selectinload(VoucherEntry.account),
+        auxiliaries.selectinload(EntryAuxiliary.department),
+        auxiliaries.selectinload(EntryAuxiliary.individual),
+        auxiliaries.selectinload(EntryAuxiliary.counterparty),
+        auxiliaries.selectinload(EntryAuxiliary.project),
+    )
+
+
 async def _reload_voucher_full(db: AsyncSession, voucher_id) -> Voucher:
     """Reload a voucher with all relationships eager-loaded for serialization.
 
     Needed after mutations: `db.refresh()` does not load relationships, so
     serializing afterwards would trigger lazy IO and fail on async sessions.
     """
-    from sqlalchemy.orm import selectinload
-
     result = await db.execute(
         select(Voucher)
-        .options(
-            selectinload(Voucher.entries).selectinload(VoucherEntry.account),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.department),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.individual),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.counterparty),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.project),
-        )
+        .options(*_voucher_load_options())
         .where(Voucher.id == voucher_id)
         .execution_options(populate_existing=True)
     )
@@ -165,8 +168,6 @@ async def _lock_voucher_for_transition(
     The first query only uses the voucher to locate its period. Never check
     status before the period wait, or reuse an identity-map snapshot afterwards.
     """
-    from sqlalchemy.orm import selectinload
-
     period = await db.scalar(
         select(Period)
         .join(Voucher, Voucher.period_id == Period.id)
@@ -226,8 +227,6 @@ async def list_vouchers(
     current_user: User = Depends(get_current_user),
 ) -> PaginatedResponse[VoucherResponse]:
     """List vouchers with filtering, sorting, and pagination."""
-    from sqlalchemy.orm import selectinload
-
     query = select(Voucher).where(Voucher.deleted_at.is_(None))
     count_q = select(func.count(Voucher.id)).where(Voucher.deleted_at.is_(None))
 
@@ -260,22 +259,7 @@ async def list_vouchers(
     offset = (params.page - 1) * params.page_size
     query = (
         query
-        .options(
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.account),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.department),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.individual),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.counterparty),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.project),
-        )
+        .options(*_voucher_load_options())
         .offset(offset)
         .limit(params.page_size)
     )
@@ -328,26 +312,9 @@ async def get_voucher(
     current_user: User = Depends(get_current_user),
 ) -> VoucherResponse:
     """Get voucher detail with entries and auxiliary核算 references."""
-    from sqlalchemy.orm import selectinload
-
     result = await db.execute(
         select(Voucher)
-        .options(
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.account),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.department),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.individual),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.counterparty),
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.auxiliaries)
-            .selectinload(EntryAuxiliary.project),
-        )
+        .options(*_voucher_load_options())
         .where(Voucher.id == voucher_id, Voucher.deleted_at.is_(None))
     )
     voucher = result.unique().scalar_one_or_none()
@@ -464,6 +431,14 @@ async def audit_voucher(
 
     # 5. Recheck imported and historical drafts against the current chart.
     await _validate_locked_voucher(db, voucher, period)
+
+    creator_name = await db.scalar(select(User.display_name).where(User.id == voucher.creator_id))
+    if not (creator_name or "").strip() or not current_user.display_name.strip():
+        raise HTTPException(status_code=409, detail="制单人或审核人姓名缺失，请先完善人员资料")
+    if voucher.source == "document" and not await db.scalar(
+        select(OriginalDocument.id).where(OriginalDocument.voucher_id == voucher.id).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="原始凭证关联缺失，请先核对附件")
 
     # 6. Set status and auditor
     voucher.status = "audited"
@@ -626,8 +601,6 @@ async def _lock_reversal_original(
     db: AsyncSession, period: Period, original_id: UUID, reversal: Voucher | None = None
 ) -> Voucher:
     """Called under the period lock, both when creating a draft and when posting it."""
-    from sqlalchemy.orm import selectinload
-
     original = await db.scalar(
         select(Voucher)
         .where(
@@ -952,8 +925,6 @@ async def export_vouchers(
     from fastapi.responses import StreamingResponse
     from openpyxl import Workbook
     from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
-    from sqlalchemy.orm import selectinload
-
     # 1. Query vouchers with entries (no pagination)
     query = select(Voucher).where(Voucher.deleted_at.is_(None))
 
