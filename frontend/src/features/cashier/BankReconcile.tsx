@@ -13,6 +13,12 @@ interface ReconData {
   bank_balance: string
   voucher_balance: string
   reconciled_balance: string
+  bank_opening: string
+  voucher_opening: string
+  opening_difference: string
+  bank_closing: string
+  voucher_closing: string
+  closing_difference: string
 }
 
 function fmt(n: number | string): string {
@@ -67,8 +73,38 @@ export default function BankReconcile() {
 
       {data && (
         <>
-          {/* Balance Summary */}
-          <div className="grid grid-cols-3 gap-4 mb-6">
+          {data.bank_opening != null && (
+            <section className="mb-6 rounded-lg border bg-card p-4">
+              <h3 className="font-semibold">余额核对</h3>
+              <p className="mt-1 text-sm text-muted-foreground">
+                银行余额按日记账推算。首笔未指定实际期初时沿用启账期初，仍需核对银行对账单。
+              </p>
+              <div className="overflow-x-auto">
+                <table className="mt-3 w-full whitespace-nowrap text-right text-sm">
+                  <thead><tr className="text-muted-foreground">
+                    <th className="text-left">项目</th><th>银行日记账</th><th>企业总账</th><th>企业减银行</th>
+                  </tr></thead>
+                  <tbody>
+                    {[
+                      ['期初余额', data.bank_opening, data.voucher_opening, data.opening_difference],
+                      ['期末余额', data.bank_closing, data.voucher_closing, data.closing_difference],
+                    ].map(([label, bank, book, gap]) => (
+                      <tr key={label} className="border-t font-mono">
+                        <th className="py-2 text-left font-medium">{label}</th>
+                        <td className="pl-3">{fmt(bank)}</td><td className="pl-3">{fmt(book)}</td>
+                        <td className={Number(gap) ? 'pl-3 text-red-600' : 'pl-3'}>{fmt(gap)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {(Number(data.opening_difference) !== 0 || Number(data.closing_difference) !== 0) && (
+                <p role="alert" className="mt-2 text-sm text-amber-800">余额存在差额，请核对期初未达账项与本期收付。</p>
+              )}
+            </section>
+          )}
+          <h3 className="mb-3 font-semibold">本期发生额核对</h3>
+          <div className="grid gap-4 mb-6 sm:grid-cols-3">
             {[
               { label: '银行本期净额', value: data.bank_balance },
               { label: '企业本期净额', value: data.voucher_balance },
@@ -87,7 +123,7 @@ export default function BankReconcile() {
           <div className="rounded-lg border bg-card overflow-hidden mb-6">
             <div className="px-4 py-3 bg-green-50 border-b flex items-center gap-2">
               <CheckCircle size={16} className="text-green-600" />
-              <span className="font-medium text-green-700">匹配成功 ({data.matched.length} 笔)</span>
+              <span className="font-medium text-green-700">本期已匹配流水 ({data.matched.length} 笔)</span>
             </div>
             {data.matched.length > 0 ? (
               <table className="w-full">

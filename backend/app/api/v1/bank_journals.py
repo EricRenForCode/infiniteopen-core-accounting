@@ -32,5 +32,7 @@ async def import_bank_journals(
     db: AsyncSession = Depends(get_db),
 ) -> BankJournalImportResponse:
     """Import one statement atomically, with or without links to posted vouchers."""
-    rows = await write_journal(db, BankJournal, body.period_id, body.account_id, body.rows)
+    rows = await write_journal(
+        db, BankJournal, body.period_id, body.account_id, body.rows, opening_balance=body.opening_balance,
+    )
     return BankJournalImportResponse(imported=len(rows))

@@ -54,6 +54,7 @@ class JournalEntryInput(BaseModel):
 
 class CashJournalCreate(JournalEntryInput):
     account_id: UUID
+    opening_balance: Decimal | None = Field(default=None, max_digits=18, decimal_places=2)
 
 
 class CashJournalResponse(BaseModel):
@@ -62,6 +63,7 @@ class CashJournalResponse(BaseModel):
     account: dict
     period: dict
     opening_balance: Decimal = Decimal("0")
+    can_set_opening: bool = False
     rows: List[CashJournalRow]
     total_debit: Decimal
     total_credit: Decimal
@@ -91,6 +93,7 @@ class BankJournalImportRequest(BaseModel):
     account_id: UUID
     period_id: UUID
     rows: List[BankJournalImportRow] = Field(min_length=1)
+    opening_balance: Decimal | None = Field(default=None, max_digits=18, decimal_places=2)
 
 
 class BankJournalImportResponse(BaseModel):
@@ -105,6 +108,7 @@ class BankJournalResponse(BaseModel):
     account: dict
     period: dict
     opening_balance: Decimal = Decimal("0")
+    can_set_opening: bool = False
     rows: List[BankJournalRow]
     total_debit: Decimal
     total_credit: Decimal
@@ -138,6 +142,13 @@ class BankReconcileResponse(BaseModel):
     bank_balance: Decimal = Decimal("0")
     voucher_balance: Decimal = Decimal("0")
     reconciled_balance: Decimal = Decimal("0")
+    # The three original fields above are net activity, not ending balances.
+    bank_opening: Decimal = Decimal("0")
+    voucher_opening: Decimal = Decimal("0")
+    opening_difference: Decimal = Decimal("0")
+    bank_closing: Decimal = Decimal("0")
+    voucher_closing: Decimal = Decimal("0")
+    closing_difference: Decimal = Decimal("0")
 
 
 # ── Fixed Assets (§3.11) ──────────────────────────────────────

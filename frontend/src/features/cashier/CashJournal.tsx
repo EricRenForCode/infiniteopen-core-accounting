@@ -8,11 +8,13 @@ import { periodDates, voucherDateError } from '@/lib/periodDates'
 import { useJournalPeriod } from './useJournalPeriod'
 import JournalFilters from './JournalFilters'
 import JournalTable from './JournalTable'
+import JournalOpening from './JournalOpening'
 import { journalError, type JournalData } from './journal'
 
 export default function CashJournal() {
   const queryClient = useQueryClient()
   const [accountId, setAccountId] = useState('')
+  const [opening, setOpening] = useState('')
   const { period, setPeriod, ready } = useJournalPeriod()
   const periodId = period?.id ?? ''
   const { dateFrom, dateTo, setDateFrom, setDateTo } = usePeriodDateRange(periodId)
@@ -59,6 +61,7 @@ export default function CashJournal() {
     createMut.mutate({
       date: formDate,
       account_id: accountId,
+      opening_balance: opening || undefined,
       summary: formSummary.trim(),
       debit: formDebit || '0',
       credit: formCredit || '0',
@@ -82,6 +85,7 @@ export default function CashJournal() {
           <input type="date" aria-label="结束日期" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="rounded-md border px-3 py-1.5 text-sm" />
           <button disabled={!accountId || period?.status !== 'open'} onClick={() => {
             createMut.reset()
+            setOpening('')
             if (limits) setFormDate(limits.defaultDate)
             setShowForm(true)
           }} className="disabled:opacity-50 flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent/90">
@@ -94,7 +98,7 @@ export default function CashJournal() {
 
       {showForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md">
+          <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md max-h-[95vh] overflow-y-auto">
             <h3 className="text-lg font-bold mb-4">录入现金日记账</h3>
             <form onSubmit={handleSubmit} className="space-y-3">
               <div>
@@ -106,6 +110,8 @@ export default function CashJournal() {
                 <label className="block text-sm font-medium mb-1">摘要</label>
                 <input type="text" required aria-label="摘要" value={formSummary} onChange={(e) => setFormSummary(e.target.value)} className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent" placeholder="请输入摘要" maxLength={200} />
               </div>
+              <JournalOpening data={data} label="实际现金期初" disabled={createMut.isPending}
+                value={opening} onChange={setOpening} />
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm font-medium mb-1">借方金额</label>

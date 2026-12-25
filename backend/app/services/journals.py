@@ -1,5 +1,6 @@
 """Cashier statements are evidence of movements, independent of ledger posting."""
 
+from calendar import monthrange
 from collections import Counter
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
@@ -7,13 +8,13 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppException
 from app.models.account import Account
 from app.models.cashier import BankJournal, CashJournal
-from app.models.period import Period
+from app.models.period import AccountBalance, Period
 from app.models.voucher import Voucher, VoucherEntry
 from app.schemas.cashier import BankJournalImportRow, BankJournalRow, CashJournalRow, JournalEntryInput
 
@@ -104,19 +105,43 @@ def _check_bank_duplicates(
             unnumbered[key] += 1
 
 
-async def _prior_balance(db: AsyncSession, model: type[Journal], account_id: UUID, start: date):
-    balance = await db.scalar(
-        select(model.balance)
-        .where(model.account_id == account_id, model.date < start)
+def journal_opening(model: type[Journal], account_id, start: date, *, backdating: bool = False):
+    """Opening for an account or a correlated account query.
+
+    A stored zero is a real balance. Only the first calendar month's GL
+    opening is a fallback: later GL openings may include uncleared postings.
+    """
+    previous = (
+        select(model.balance).where(model.account_id == account_id, model.date < start)
         .order_by(model.date.desc(), model.created_at.desc(), model.id.desc())
-        .limit(1)
+        .limit(1).correlate(Account).scalar_subquery()
     )
-    return balance or Decimal("0")
+    # The first transaction records the operator's actual opening implicitly.
+    # Recover it for an empty date slice before that transaction as well.
+    first = select(model.balance - model.debit + model.credit).where(
+        model.account_id == account_id, model.date >= start,
+    )
+    if not backdating:
+        end = start.replace(day=monthrange(start.year, start.month)[1])
+        first = first.where(model.date <= end)
+    first = first.order_by(model.date, model.created_at, model.id).limit(1).correlate(Account).scalar_subquery()
+    initial_period = (
+        select(Period.id).where(or_(
+            Period.year < start.year,
+            (Period.year == start.year) & (Period.month <= start.month),
+        )).order_by(Period.year, Period.month).limit(1).scalar_subquery()
+    )
+    initial = (
+        select(AccountBalance.opening_debit - AccountBalance.opening_credit)
+        .where(AccountBalance.account_id == account_id, AccountBalance.period_id == initial_period)
+        .correlate(Account).scalar_subquery()
+    )
+    return func.coalesce(previous, first, initial, Decimal("0"))
 
 
 async def write_journal(
     db: AsyncSession, model: type[Journal], period_id: UUID, account_id: UUID,
-    rows: Sequence[JournalEntryInput],
+    rows: Sequence[JournalEntryInput], *, opening_balance: Decimal | None = None,
 ) -> list[CashJournalRow]:
     """Validate a whole batch under the period lock before changing any journal."""
     period = await db.scalar(
@@ -172,11 +197,17 @@ async def write_journal(
 
     # Preserve the opening of seeded statements. Backdated and unordered rows
     # must affect later balances without ever writing to AccountBalance.
-    if existing:
+    if opening_balance is not None:
+        if await db.scalar(select(exists().where(model.account_id == account_id))):
+            raise HTTPException(409, "仅本科目首笔日记账可指定期初余额，已有流水请保留原期初")
+        balance = opening_balance
+    elif existing:
         first = existing[0]
         balance = first.balance - first.debit + first.credit
     else:
-        balance = await _prior_balance(db, model, account_id, date(period.year, period.month, 1))
+        balance = await db.scalar(select(journal_opening(
+            model, account_id, date(period.year, period.month, 1), backdating=True,
+        )))
     now = datetime.now(timezone.utc)
     pending = [
         model(
@@ -234,6 +265,10 @@ async def read_journal(
         period = await db.get(Period, period_id)
         if not period:
             raise HTTPException(404, "会计期间不存在")
+        first_day = date(period.year, period.month, 1)
+        last_day = first_day.replace(day=monthrange(period.year, period.month)[1])
+        if (date_from and date_from > last_day) or (date_to and date_to < first_day):
+            raise HTTPException(400, "查询日期与所选会计期间不相交")
         query = query.where(model.period_id == period_id)
     if date_from:
         query = query.where(model.date >= date_from)
@@ -247,13 +282,13 @@ async def read_journal(
         })
         for entry, number in await db.execute(query)
     ]
-    opening = Decimal("0")
     if rows:
         opening = rows[0].balance - rows[0].debit + rows[0].credit
-    elif period or date_from:
-        start = date(period.year, period.month, 1) if period else date_from
-        opening = await _prior_balance(db, model, account_id, max(start, date_from or start))
+    else:
+        start = first_day if period else date_from or date_to or date.max
+        opening = await db.scalar(select(journal_opening(model, account_id, max(start, date_from or start))))
     return {
+        "can_set_opening": not rows and not await db.scalar(select(exists().where(model.account_id == account_id))),
         "account": {"id": str(account.id), "code": account.code, "name": account.name},
         "period": {"id": str(period.id), "year": period.year, "month": period.month} if period else {},
         "opening_balance": opening,

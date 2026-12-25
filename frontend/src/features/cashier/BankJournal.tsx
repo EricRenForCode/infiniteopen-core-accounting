@@ -8,11 +8,13 @@ import { usePeriodDateRange } from '@/hooks/usePeriodDateRange'
 import { useJournalPeriod } from './useJournalPeriod'
 import JournalFilters from './JournalFilters'
 import JournalTable from './JournalTable'
+import JournalOpening from './JournalOpening'
 import { journalError, type JournalData } from './journal'
 
 export default function BankJournal() {
   const queryClient = useQueryClient()
   const [accountId, setAccountId] = useState('')
+  const [opening, setOpening] = useState('')
   const { period, setPeriod, ready } = useJournalPeriod()
   const periodId = period?.id ?? ''
   const { dateFrom, dateTo, setDateFrom, setDateTo } = usePeriodDateRange(periodId)
@@ -35,6 +37,7 @@ export default function BankJournal() {
   const importMut = useMutation({
     mutationFn: (rows: unknown[]) => api.post('/bank-journals/import', {
       account_id: accountId, period_id: periodId, rows,
+      ...(opening ? { opening_balance: opening } : {}),
     }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['bank-journals'] })
@@ -81,6 +84,7 @@ export default function BankJournal() {
           <button disabled={!accountId || period?.status !== 'open'} onClick={() => {
             importMut.reset()
             setParseError('')
+            setOpening('')
             setInput('')
           }} className="disabled:opacity-50 flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50">
             <Upload size={14} />导入流水
@@ -91,9 +95,11 @@ export default function BankJournal() {
       {accountId && period?.status !== 'open' && <p className="mb-4 text-sm text-muted-foreground">请选择未结账期间导入流水</p>}
       {input !== null && (
         <div role="dialog" aria-label="导入银行流水" className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="w-full max-w-lg space-y-4 rounded-lg bg-white p-6 shadow-xl">
+          <div className="w-full max-w-lg max-h-[95vh] overflow-y-auto space-y-4 rounded-lg bg-white p-6 shadow-xl">
             <h3 className="text-lg font-bold">导入银行流水</h3>
             <p className="text-sm">粘贴 JSON 数组，借贷金额只填一方。可选字段有 counterparty、serial_no 和 voucher_no。同一账户不会重复导入相同流水号。无流水号时请核对相似交易，任一行有误时整批不导入。</p>
+            <JournalOpening data={data} label="银行对账单期初" disabled={importMut.isPending}
+              value={opening} onChange={setOpening} />
             <textarea aria-label="流水 JSON" rows={7} value={input} disabled={importMut.isPending} onChange={(e) => {
               importMut.reset()
               setParseError('')
