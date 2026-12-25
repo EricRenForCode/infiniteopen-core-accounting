@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import type { AxiosError } from 'axios'
+import type { ApiError } from '@/types/api'
 import api from '@/lib/api'
 import { AmountInput } from '@/components/AmountInput'
 import { Skeleton } from '@/components/Skeleton'
@@ -21,6 +23,7 @@ interface OpeningBalanceRow {
 interface OpeningBalancesResponse {
   period: Period
   editable: boolean
+  readonly_reason?: string | null
   rows: OpeningBalanceRow[]
   total_debit: string
   total_credit: string
@@ -47,8 +50,8 @@ export default function OpeningBalances() {
   const { can } = usePermission()
   const canManage = can('account:manage')
 
-  const [periodId, setPeriodId] = useState('')
-  const [edits, setEdits] = useState<EditState>({})
+  const [selectedPeriod, setSelectedPeriod] = useState('')
+  const [changes, setChanges] = useState<EditState>({})
   const [saveError, setSaveError] = useState('')
   const [saved, setSaved] = useState(false)
 
@@ -59,15 +62,10 @@ export default function OpeningBalances() {
   })
   const periods = periodsData?.periods || []
 
-  // Default to the earliest open period (where opening balances are entered)
-  useEffect(() => {
-    if (!periodId && periods.length > 0) {
-      const open = [...periods]
-        .filter((p) => p.status === 'open')
-        .sort((a, b) => a.year - b.year || a.month - b.month)
-      setPeriodId((open[0] || periods[0]).id)
-    }
-  }, [periods, periodId])
+  const firstOpen = periods
+    .filter((p) => p.status === 'open')
+    .sort((a, b) => a.year - b.year || a.month - b.month)[0]
+  const periodId = selectedPeriod || firstOpen?.id || periods[0]?.id || ''
 
   // 2. Load opening balances for the selected period
   const { data, isLoading, isError } = useQuery<OpeningBalancesResponse>({
@@ -77,46 +75,48 @@ export default function OpeningBalances() {
     enabled: !!periodId,
   })
 
-  // Seed local edit state whenever fresh data arrives
-  useEffect(() => {
-    if (!data) return
-    const next: EditState = {}
-    for (const r of data.rows) {
-      if (r.is_leaf) {
-        next[r.account_id] = {
-          debit: toNum(r.opening_debit) ? r.opening_debit : '',
-          credit: toNum(r.opening_credit) ? r.opening_credit : '',
-        }
+  // A save always sends the full set of nonzero rows. Merge edits into
+  // the loaded values before rendering so a new period never submits stale rows.
+  const edits = useMemo(() => {
+    const rows: EditState = {}
+    for (const row of data?.rows ?? []) {
+      if (!row.is_leaf) continue
+      const change = data?.editable ? changes[row.account_id] : undefined
+      rows[row.account_id] = change ?? {
+        debit: toNum(row.opening_debit) ? row.opening_debit : '',
+        credit: toNum(row.opening_credit) ? row.opening_credit : '',
       }
     }
-    setEdits(next)
-    setSaved(false)
-    setSaveError('')
-  }, [data])
+    return rows
+  }, [changes, data])
 
-  // 3. Running totals from local edits
   const { totalDebit, totalCredit, isBalanced } = useMemo(() => {
+    if (data && !data.editable) {
+      return {
+        totalDebit: toNum(data.total_debit),
+        totalCredit: toNum(data.total_credit),
+        isBalanced: data.is_balanced,
+      }
+    }
     let d = 0
     let c = 0
     for (const v of Object.values(edits)) {
-      d += toNum(v.debit)
-      c += toNum(v.credit)
+      d += Math.round(toNum(v.debit) * 100)
+      c += Math.round(toNum(v.credit) * 100)
     }
-    return {
-      totalDebit: d,
-      totalCredit: c,
-      isBalanced: Math.abs(d - c) < 0.01,
-    }
-  }, [edits])
+    return { totalDebit: d / 100, totalCredit: c / 100, isBalanced: d === c }
+  }, [data, edits])
 
   const setSide = (
     accountId: string,
     side: 'debit' | 'credit',
     value: string,
   ) => {
+    setSelectedPeriod(periodId)
     setSaved(false)
-    setEdits((prev) => {
-      const row = prev[accountId] || { debit: '', credit: '' }
+    setSaveError('')
+    setChanges((prev) => {
+      const row = edits[accountId] || { debit: '', credit: '' }
       // Entering one side clears the other (constraint: one side must be zero).
       const other = side === 'debit' ? 'credit' : 'debit'
       return {
@@ -129,30 +129,35 @@ export default function OpeningBalances() {
   const saveMutation = useMutation({
     mutationFn: async () => {
       const entries = Object.entries(edits)
+        .filter(([, v]) => toNum(v.debit) || toNum(v.credit))
         .map(([account_id, v]) => ({
           account_id,
-          opening_debit: toNum(v.debit).toFixed(2),
-          opening_credit: toNum(v.credit).toFixed(2),
+          opening_debit: v.debit || '0.00',
+          opening_credit: v.credit || '0.00',
         }))
-        .filter((e) => e.opening_debit !== '0.00' || e.opening_credit !== '0.00')
-      return (await api.put(`/periods/${periodId}/opening-balances`, { entries }))
-        .data
+      const response = await api.put<OpeningBalancesResponse>(
+        `/periods/${periodId}/opening-balances`, { entries },
+      )
+      return response.data
     },
-    onSuccess: () => {
+    onSuccess: (savedView) => {
       setSaved(true)
       setSaveError('')
-      queryClient.invalidateQueries({ queryKey: ['opening-balances', periodId] })
+      setChanges({})
+      // A correction can refresh the opening of every pre-opened month.
+      queryClient.invalidateQueries({ queryKey: ['opening-balances'], refetchType: 'none' })
+      queryClient.setQueryData(['opening-balances', savedView.period.id], savedView)
       queryClient.invalidateQueries({ queryKey: ['trial-balance'] })
+      queryClient.invalidateQueries({ queryKey: ['period-trial-balance'] })
+      queryClient.invalidateQueries({ queryKey: ['period-check'] })
     },
-    onError: (err: unknown) => {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data
-          ?.detail || '保存失败'
-      setSaveError(detail)
+    onError: (err: AxiosError<Partial<ApiError> & { detail?: string }>) => {
+      const response = err.response?.data
+      setSaveError(response?.error?.message || response?.detail || '保存失败')
     },
   })
 
-  const editable = !!data?.editable && canManage
+  const editable = !!data?.editable && canManage && !saveMutation.isPending
 
   return (
     <div className="p-6 max-w-4xl mx-auto">
@@ -161,12 +166,18 @@ export default function OpeningBalances() {
         <div>
           <h1 className="text-2xl font-bold">期初余额录入</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            新建账套时录入各末级科目的期初余额，借贷合计须平衡
+            在账套首个期间录入末级科目的期初余额。保存时，留空的金额会清零。
           </p>
         </div>
         <select
           value={periodId}
-          onChange={(e) => setPeriodId(e.target.value)}
+          disabled={saveMutation.isPending}
+          onChange={(e) => {
+            setSelectedPeriod(e.target.value)
+            setChanges({})
+            setSaved(false)
+            setSaveError('')
+          }}
           className="rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
         >
           {periods.map((p) => (
@@ -182,7 +193,7 @@ export default function OpeningBalances() {
       {data && !data.editable && (
         <div className="mb-4 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700">
           <Lock size={16} />
-          该期间已结账或已有记账凭证，期初余额只读，不可修改。
+          {data.readonly_reason || '该期间的期初余额只读。'}
         </div>
       )}
 
@@ -232,6 +243,7 @@ export default function OpeningBalances() {
                         <>
                           <td className="py-1 pr-3">
                             <AmountInput
+                              aria-label={`${r.name}期初借方`}
                               value={e.debit}
                               onChange={(v) => setSide(r.account_id, 'debit', v)}
                               disabled={!editable}
@@ -239,6 +251,7 @@ export default function OpeningBalances() {
                           </td>
                           <td className="py-1 pr-4">
                             <AmountInput
+                              aria-label={`${r.name}期初贷方`}
                               value={e.credit}
                               onChange={(v) =>
                                 setSide(r.account_id, 'credit', v)
@@ -305,7 +318,7 @@ export default function OpeningBalances() {
           <div className="mt-4 flex justify-end">
             <button
               onClick={() => saveMutation.mutate()}
-              disabled={!editable || !isBalanced || saveMutation.isPending}
+              disabled={!editable || !isBalanced}
               className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Save size={16} />

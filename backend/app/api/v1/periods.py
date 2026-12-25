@@ -13,16 +13,17 @@ GET  /carry-forward/check     — AI pre-check
 """
 
 from calendar import monthrange
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import exists, func, or_, select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cache_delete_pattern
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
 from app.models.period import AccountBalance, CarryForward, CarryTemplate, Period
@@ -261,8 +262,85 @@ async def _movements_match_ledger(
     return ledger == snapshot
 
 
+async def _trial_balance(db: AsyncSession, period_id: UUID) -> dict:
+    """Reconcile all stored accounts, including disabled accounts and missing postings."""
+    balances = {
+        b.account_id: b for b in await db.scalars(
+            select(AccountBalance).where(AccountBalance.period_id == period_id)
+            .execution_options(populate_existing=True)
+        )
+    }
+    zero = Decimal("0")
+    totals = {}
+    issue = None
+    display = "current"
+    for prefix, label in (("opening", "期初"), ("current", "发生额"), ("closing", "期末")):
+        debit = sum((getattr(b, f"{prefix}_debit") for b in balances.values()), zero)
+        credit = sum((getattr(b, f"{prefix}_credit") for b in balances.values()), zero)
+        totals[prefix] = {"debit": debit, "credit": credit, "difference": abs(debit - credit)}
+        if debit != credit and not issue:
+            display = prefix
+            issue = f"{label}借贷不平衡，借方 {debit}，贷方 {credit}"
+
+    if not issue:
+        for b in balances.values():
+            net = b.net_debit
+            if (b.closing_debit, b.closing_credit) != (max(net, zero), max(-net, zero)):
+                issue = f"科目 {b.account_id} 期初与本期净发生额之和不等于期末余额"
+                break
+    if not issue and not await _movements_match_ledger(db, period_id, balances):
+        issue = "本期发生额与记账分录不一致"
+
+    # Preserve the original summary fields for existing clients. Show the
+    # failing pair when the opening or closing totals are out of balance.
+    return {
+        "is_balanced": issue is None,
+        "total_debit": totals[display]["debit"],
+        "total_credit": totals[display]["credit"],
+        "difference": totals[display]["difference"],
+        "totals": totals,
+        "issue": issue,
+    }
+
+
+@dataclass
+class _CloseChecks:
+    chain: list[Period]
+    period_issue: str | None
+    trial_issue: str | None
+    drafts: int
+    audited: int
+
+    @property
+    def unposted_issue(self) -> str | None:
+        if self.drafts or self.audited:
+            return f"{self.drafts + self.audited} 条未记账凭证（草稿 {self.drafts} 条，已审核 {self.audited} 条）"
+        return None
+
+
 async def _prepare_close(
     db: AsyncSession, period: Period, *, lock: bool = False,
+) -> _CloseChecks:
+    """Use identical blocking conditions in preflight and the locked transaction."""
+    issue, chain = await _prepare_roll_forward(db, period, lock=lock, create_next=True)
+    counts = dict((await db.execute(
+        select(Voucher.status, func.count(Voucher.id))
+        .where(
+            Voucher.period_id == period.id,
+            Voucher.status.in_(("draft", "audited")),
+            Voucher.deleted_at.is_(None),
+        )
+        .group_by(Voucher.status)
+    )).all())
+    trial = await _trial_balance(db, period.id)
+    return _CloseChecks(
+        chain=chain, period_issue=issue, trial_issue=trial["issue"],
+        drafts=counts.get("draft", 0), audited=counts.get("audited", 0),
+    )
+
+
+async def _prepare_roll_forward(
+    db: AsyncSession, period: Period, *, lock: bool, create_next: bool,
 ) -> tuple[str | None, list[Period]]:
     """Check the entire consecutive chain before changing a single balance."""
     issue = await _close_order_issue(db, period)
@@ -282,7 +360,7 @@ async def _prepare_close(
         query = query.with_for_update()
     periods = list(await db.scalars(query))
     year, month = _next_month(period)
-    if len(periods) == 1 or (periods[1].year, periods[1].month) != (year, month):
+    if create_next and (len(periods) == 1 or (periods[1].year, periods[1].month) != (year, month)):
         # Only this month is mandatory. Do not jump gaps or persist it in preflight.
         periods.insert(1, Period(year=year, month=month, status="open", account_balances=[]))
 
@@ -341,35 +419,18 @@ async def close_period(
     if period is None:
         raise HTTPException(status_code=404, detail="Period not found")
 
-    issue, chain = await _prepare_close(db, period, lock=True)
+    checks = await _prepare_close(db, period, lock=True)
+    issue = checks.period_issue or checks.unposted_issue or checks.trial_issue
     if issue:
         raise HTTPException(status_code=409, detail=issue)
 
-    # Check for audited-but-unposted vouchers
-    unposted_count = (
-        await db.execute(
-            select(func.count(Voucher.id)).where(
-                Voucher.period_id == period_id,
-                Voucher.status == "audited",
-            )
-        )
-    ).scalar_one()
-
-    if unposted_count > 0:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot close period: {unposted_count} audited but unposted voucher(s) exist",
-        )
-
-    _roll_forward(db, chain)
+    _roll_forward(db, checks.chain)
     period.status = "closed"
     period.closed_at = datetime.now(timezone.utc)
     period.closed_by = current_user.id
 
     await db.flush()
-    from app.core.cache import cache_delete_pattern
-
-    for updated in chain[1:]:
+    for updated in checks.chain[1:]:
         await cache_delete_pattern(f"trial-balance:{updated.id}*")
     return PeriodSchema.model_validate(period)
 
@@ -422,15 +483,7 @@ async def reopen_period(
                 detail=f"{next_year} 年 {next_month} 月已结账，请先对该期间反结账",
             )
 
-        # Reversing a voucher creates a draft and leaves the original posting in place.
-        has_postings = await db.scalar(
-            select(exists().where(
-                Voucher.period_id == next_period.id,
-                Voucher.deleted_at.is_(None),
-                Voucher.status.in_(("posted", "reversed")),
-            ))
-        )
-        if has_postings or await _period_has_activity(db, next_period.id):
+        if await _period_has_activity(db, next_period.id):
             raise HTTPException(
                 status_code=409,
                 detail=f"{next_year} 年 {next_month} 月已有记账记录，无法对上期反结账",
@@ -471,59 +524,83 @@ async def period_trial_balance_check(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    """Check if the period's trial balance is balanced.
-
-    Returns {is_balanced: bool, total_debit, total_credit, difference}.
-    """
-    # 1. Sum current_debit and current_credit across all accounts for this period
-    result = (
-        await db.execute(
-            select(
-                func.coalesce(func.sum(AccountBalance.current_debit), 0),
-                func.coalesce(func.sum(AccountBalance.current_credit), 0),
-            ).where(AccountBalance.period_id == period_id)
-        )
-    ).one()
-
-    total_debit = Decimal(str(result[0]))
-    total_credit = Decimal(str(result[1]))
-    difference = abs(total_debit - total_credit)
-    is_balanced = difference < Decimal("0.01")
-
-    return {
-        "is_balanced": is_balanced,
-        "total_debit": total_debit,
-        "total_credit": total_credit,
-        "difference": difference,
-    }
+    """Reconcile the same persisted balances and entries used to close."""
+    if not await db.get(Period, period_id):
+        raise HTTPException(status_code=404, detail="会计期间不存在")
+    return await _trial_balance(db, period_id)
 
 
 # ── Opening Balances (期初余额录入) — §2.9 ────────────────────
 
 
-async def _load_leaf_account_ids(db: AsyncSession) -> set[UUID]:
-    """Return the set of account ids that are NOT a parent of any account.
-
-    Only leaf accounts carry directly-entered opening balances; parent totals
-    are aggregated from children by the trial-balance report.
-    """
-    from app.models.account import Account as AccountModel
-
-    parent_ids = (
-        await db.execute(
-            select(AccountModel.parent_id).where(AccountModel.parent_id.isnot(None))
-        )
-    ).scalars().all()
-    return set(parent_ids)
-
-
 async def _period_has_activity(db: AsyncSession, period_id: UUID) -> bool:
-    """Check individual movements so offsetting amounts cannot hide activity."""
-    return await db.scalar(
-        select(exists().where(
+    """Neither a missing snapshot nor offsetting movements permit editing."""
+    return await db.scalar(select(
+        exists().where(
+            Voucher.period_id == period_id,
+            Voucher.deleted_at.is_(None),
+            Voucher.status.in_(("posted", "reversed")),
+        ) | exists().where(
             AccountBalance.period_id == period_id,
             or_(AccountBalance.current_debit != 0, AccountBalance.current_credit != 0),
+        )
+    ))
+
+
+async def _opening_view(
+    db: AsyncSession, period: Period, *, lock_accounts: bool = False,
+) -> OpeningBalancesResponse:
+    from app.models.account import Account
+
+    # Lock after the affected periods. Account creation and enable/disable
+    # must not change which accounts are valid halfway through a replacement.
+    query = select(Account).order_by(Account.code)
+    if lock_accounts:
+        query = query.with_for_update()
+    accounts = list(await db.scalars(query))
+    parents = {a.parent_id for a in accounts if a.parent_id is not None}
+    balances = {
+        b.account_id: b for b in await db.scalars(
+            select(AccountBalance).where(AccountBalance.period_id == period.id)
+            .execution_options(populate_existing=True)
+        )
+    }
+    reason = None
+    if period.status != "open":
+        reason = "会计期间已结账，无法录入期初余额"
+    elif await db.scalar(select(exists().where(
+        Period.year * 12 + Period.month < period.year * 12 + period.month,
+    ))):
+        reason = "本期期初承接前期余额，仅账套首个期间可录入期初"
+    elif await _period_has_activity(db, period.id):
+        reason = "本期已有记账记录，期初余额不可再修改"
+
+    rows = []
+    for account in accounts:
+        balance = balances.get(account.id)
+        debit = balance.opening_debit if balance else Decimal("0")
+        credit = balance.opening_credit if balance else Decimal("0")
+        is_leaf = account.id not in parents
+        if not account.is_enabled and not (debit or credit):
+            continue
+        if not reason and (debit or credit) and (not is_leaf or not account.is_enabled):
+            reason = f"科目 {account.code} 已停用或为非末级科目，请先核对其已有期初余额"
+        rows.append(OpeningBalanceRow(
+            account_id=account.id, code=account.code, name=account.name, dc_type=account.dc_type,
+            is_leaf=is_leaf, opening_debit=debit, opening_credit=credit,
         ))
+
+    # Count persisted direct balances, even for accounts no longer editable.
+    total_debit = sum((b.opening_debit for b in balances.values()), Decimal("0"))
+    total_credit = sum((b.opening_credit for b in balances.values()), Decimal("0"))
+    return OpeningBalancesResponse(
+        period=PeriodSchema.model_validate(period),
+        editable=reason is None,
+        readonly_reason=reason,
+        rows=rows,
+        total_debit=total_debit,
+        total_credit=total_credit,
+        is_balanced=total_debit == total_credit,
     )
 
 
@@ -534,67 +611,11 @@ async def get_opening_balances(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("report:read")),
 ) -> OpeningBalancesResponse:
-    """List enabled accounts with their opening balances for entry (§2.9)."""
-    from app.models.account import Account as AccountModel
-
-    period = (
-        await db.execute(select(Period).where(Period.id == period_id))
-    ).scalar_one_or_none()
+    """Return existing openings and whether the initialization month is editable."""
+    period = await db.get(Period, period_id)
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
-
-    parent_ids = await _load_leaf_account_ids(db)
-
-    accounts = (
-        await db.execute(
-            select(AccountModel)
-            .where(AccountModel.is_enabled == True)
-            .order_by(AccountModel.code)
-        )
-    ).scalars().all()
-
-    balances = {
-        b.account_id: b
-        for b in (
-            await db.execute(
-                select(AccountBalance).where(AccountBalance.period_id == period_id)
-            )
-        ).scalars().all()
-    }
-
-    rows: list[OpeningBalanceRow] = []
-    total_debit = Decimal("0")
-    total_credit = Decimal("0")
-    for acct in accounts:
-        bal = balances.get(acct.id)
-        od = bal.opening_debit if bal else Decimal("0")
-        oc = bal.opening_credit if bal else Decimal("0")
-        is_leaf = acct.id not in parent_ids
-        if is_leaf:
-            total_debit += od
-            total_credit += oc
-        rows.append(
-            OpeningBalanceRow(
-                account_id=acct.id,
-                code=acct.code,
-                name=acct.name,
-                dc_type=acct.dc_type,
-                is_leaf=is_leaf,
-                opening_debit=od,
-                opening_credit=oc,
-            )
-        )
-
-    editable = period.status == "open" and not await _period_has_activity(db, period_id)
-
-    return OpeningBalancesResponse(
-        period=PeriodSchema.model_validate(period),
-        editable=editable,
-        rows=rows,
-        total_debit=total_debit,
-        total_credit=total_credit,
-        is_balanced=abs(total_debit - total_credit) < Decimal("0.01"),
-    )
+    return await _opening_view(db, period)
 
 
 @router.put("/{period_id}/opening-balances", response_model=OpeningBalancesResponse)
@@ -605,98 +626,63 @@ async def set_opening_balances(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("account:manage")),
 ) -> OpeningBalancesResponse:
-    """Bulk upsert opening balances for a period (§2.9).
-
-    Rules: period must be open with no posted activity; each row may only have
-    one side non-zero; only leaf accounts are editable; totals must balance.
-    Sets closing = opening (current is zero at period start).
-    """
-    from app.models.account import Account as AccountModel
-
-    period = (
-        await db.execute(
-            select(Period).where(Period.id == period_id).with_for_update()
-        )
-    ).scalar_one_or_none()
+    """Replace all opening balances. Omitted rows are zero, including an empty list."""
+    await _lock_calendar(db)
+    period = await db.scalar(select(Period).where(Period.id == period_id).with_for_update())
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
-    if period.status != "open":
-        raise HTTPException(status_code=409, detail="会计期间已结账，无法录入期初余额")
-    if await _period_has_activity(db, period_id):
-        raise HTTPException(
-            status_code=409,
-            detail="本期已有记账凭证，期初余额不可再修改",
-        )
+    issue, chain = await _prepare_roll_forward(db, period, lock=True, create_next=False)
+    if issue:
+        raise HTTPException(status_code=409, detail=issue)
+    view = await _opening_view(db, period, lock_accounts=True)
+    if not view.editable:
+        raise HTTPException(status_code=409, detail=view.readonly_reason)
 
-    parent_ids = await _load_leaf_account_ids(db)
-    valid_account_ids = {
-        a.id
-        for a in (
-            await db.execute(
-                select(AccountModel).where(AccountModel.is_enabled == True)
-            )
-        ).scalars().all()
-    }
+    leaf_ids = {row.account_id for row in view.rows if row.is_leaf}
+    entries = {}
+    for entry in body.entries:
+        if entry.account_id in entries:
+            raise HTTPException(status_code=400, detail=f"科目 {entry.account_id} 重复录入")
+        if entry.account_id not in leaf_ids:
+            raise HTTPException(status_code=400, detail=f"科目 {entry.account_id} 不存在、已停用或为非末级科目")
+        if entry.opening_debit and entry.opening_credit:
+            raise HTTPException(status_code=400, detail=f"科目 {entry.account_id} 借贷方不能同时有值")
+        entries[entry.account_id] = (entry.opening_debit, entry.opening_credit)
 
-    # 1. Validate rows and compute totals
-    total_debit = Decimal("0")
-    total_credit = Decimal("0")
-    for e in body.entries:
-        if e.opening_debit != 0 and e.opening_credit != 0:
-            raise HTTPException(
-                status_code=400,
-                detail=f"科目 {e.account_id} 借贷方不能同时有值",
-            )
-        if e.account_id not in valid_account_ids:
-            raise HTTPException(
-                status_code=400, detail=f"科目 {e.account_id} 不存在或已停用"
-            )
-        if e.account_id in parent_ids and (e.opening_debit or e.opening_credit):
-            raise HTTPException(
-                status_code=400,
-                detail=f"科目 {e.account_id} 为非末级科目，余额由下级汇总，不可直接录入",
-            )
-        total_debit += e.opening_debit
-        total_credit += e.opening_credit
+    zero = Decimal("0")
+    if sum((dr - cr for dr, cr in entries.values()), zero):
+        raise HTTPException(status_code=400, detail="期初余额借贷不平衡")
 
-    if abs(total_debit - total_credit) >= Decimal("0.01"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"期初余额借贷不平衡：借方 {total_debit} ≠ 贷方 {total_credit}",
-        )
+    balances = {b.account_id: b for b in period.account_balances}
+    for account_id, amounts in entries.items():
+        if account_id not in balances and any(amounts):
+            balance = AccountBalance(account_id=account_id)
+            period.account_balances.append(balance)
+            balances[account_id] = balance
 
-    # 2. Upsert each entry (closing = opening, current = 0)
-    for e in body.entries:
-        stmt = (
-            insert(AccountBalance)
-            .values(
-                period_id=period_id,
-                account_id=e.account_id,
-                opening_debit=e.opening_debit,
-                opening_credit=e.opening_credit,
-                current_debit=Decimal("0"),
-                current_credit=Decimal("0"),
-                closing_debit=e.opening_debit,
-                closing_credit=e.opening_credit,
-            )
-            .on_conflict_do_update(
-                index_elements=["period_id", "account_id"],
-                set_=dict(
-                    opening_debit=e.opening_debit,
-                    opening_credit=e.opening_credit,
-                    closing_debit=e.opening_debit,
-                    closing_credit=e.opening_credit,
-                ),
-            )
-        )
-        await db.execute(stmt)
-
+    # Preserve zero snapshots as sources for previously carried accounts.
+    for account_id, balance in balances.items():
+        debit, credit = entries.get(account_id, (zero, zero))
+        balance.opening_debit = balance.closing_debit = debit
+        balance.opening_credit = balance.closing_credit = credit
     await db.flush()
 
-    # 3. Return the refreshed view
-    return await get_opening_balances(
-        period_id=period_id, db=db, current_user=current_user, _=True
-    )
+    # Re-read the stored amounts, including any rows outside the payload.
+    saved = await _opening_view(db, period)
+    actual = {
+        row.account_id: (row.opening_debit, row.opening_credit) for row in saved.rows
+        if row.opening_debit or row.opening_credit
+    }
+    expected = {account_id: amounts for account_id, amounts in entries.items() if any(amounts)}
+    trial = await _trial_balance(db, period_id)
+    if actual != expected or not saved.is_balanced or not trial["is_balanced"]:
+        raise HTTPException(status_code=409, detail="期初余额保存后核对失败，已取消本次保存")
+
+    _roll_forward(db, chain)
+    await db.flush()
+    for updated in chain:
+        await cache_delete_pattern(f"trial-balance:{updated.id}*")
+    return saved
 
 
 # ── Carry Forward ─────────────────────────────────────────────
@@ -942,8 +928,6 @@ async def execute_carry_forward(
 
     await db.flush()
     if details:
-        from app.core.cache import cache_delete_pattern
-
         await cache_delete_pattern(f"trial-balance:{period.id}*")
     return CarryForwardResponse(
         executed=len(details),
@@ -971,35 +955,19 @@ async def check_period_before_close(
     checks = []
     pass_count = warn_count = fail_count = 0
 
-    # 1. Unposted vouchers
-    unposted = (
-        await db.execute(
-            select(func.count(Voucher.id)).where(
-                Voucher.period_id == period_id,
-                Voucher.status.in_(["draft", "audited"]),
-            )
-        )
-    ).scalar_one()
-    if unposted == 0:
-        status_1, detail_1 = "pass", "0 条"
-    else:
-        status_1, detail_1 = ("fail", f"{unposted} 条未记账凭证") if unposted > 0 else ("pass", "0 条")
-    checks.append({"id": 1, "name": "未记账凭证", "status": status_1, "detail": detail_1})
+    review = await _prepare_close(db, period)
 
-    # 2. Unaudited vouchers
-    unaudited = (
-        await db.execute(
-            select(func.count(Voucher.id)).where(
-                Voucher.period_id == period_id,
-                Voucher.status == "draft",
-            )
-        )
-    ).scalar_one()
-    if unaudited == 0:
-        s2, d2 = "pass", "0 条"
-    else:
-        s2, d2 = "warn", f"{unaudited} 条草稿凭证"
-    checks.append({"id": 2, "name": "未审核凭证", "status": s2, "detail": d2})
+    # 1–2. Unposted and unaudited vouchers, excluding soft-deleted drafts.
+    checks.append({
+        "id": 1, "name": "未记账凭证",
+        "status": "fail" if review.unposted_issue else "pass",
+        "detail": review.unposted_issue or "0 条",
+    })
+    checks.append({
+        "id": 2, "name": "未审核凭证",
+        "status": "warn" if review.drafts else "pass",
+        "detail": f"{review.drafts} 条草稿凭证",
+    })
 
     # 3. Depreciation check (check if fixed assets have been depreciated this month)
     from app.models.asset import FixedAsset as FixedAssetModel
@@ -1016,20 +984,12 @@ async def check_period_before_close(
         s3, d3 = "warn", f"{asset_count} 项在用固定资产，请确认已计提折旧"
     checks.append({"id": 3, "name": "折旧计提", "status": s3, "detail": d3})
 
-    # 4. Trial balance check
-    bal_result = await db.execute(
-        select(
-            func.coalesce(func.sum(AccountBalance.current_debit), 0),
-            func.coalesce(func.sum(AccountBalance.current_credit), 0),
-        ).where(AccountBalance.period_id == period_id)
-    )
-    total_dr, total_cr = bal_result.one()
-    diff = abs(Decimal(str(total_dr)) - Decimal(str(total_cr)))
-    if diff < Decimal("0.01"):
-        s4, d4 = "pass", f"借方={total_dr}, 贷方={total_cr}, 差额={diff}"
-    else:
-        s4, d4 = "fail", f"试算不平衡: 差额={diff}"
-    checks.append({"id": 4, "name": "试算平衡", "status": s4, "detail": d4})
+    # 4. Trial balance and per-account reconciliation.
+    checks.append({
+        "id": 4, "name": "试算平衡",
+        "status": "fail" if review.trial_issue else "pass",
+        "detail": review.trial_issue or "期初、发生额、期末借贷平衡，科目余额与记账分录一致",
+    })
 
     # 5. Check the actual side, including legacy signed balances.
     closing_net = AccountBalance.closing_debit - AccountBalance.closing_credit
@@ -1086,7 +1046,7 @@ async def check_period_before_close(
     checks.append({"id": 9, "name": "暂估清理", "status": s9, "detail": d9})
 
     # 10. Period status
-    issue, _ = await _prepare_close(db, period)
+    issue = review.period_issue
     s10, d10 = ("fail", issue) if issue else ("pass", "期间已打开")
     checks.append({"id": 10, "name": "期间状态", "status": s10, "detail": d10})
 
