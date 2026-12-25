@@ -4,6 +4,7 @@ import { useState, useEffect, useEffectEvent, useCallback, Fragment } from 'reac
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { postWithDocumentReview } from '@/features/documents/postWithDocumentReview'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { periodDates, voucherDateError } from '@/lib/periodDates'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
@@ -211,6 +212,9 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
   const voucherSaved = useVoucherSaved()
   const createMutation = useMutation({
     mutationFn: async (body: CreateVoucherRequest) => {
+      if (!editing && body.original_document_id) {
+        return (await postWithDocumentReview<Voucher>('/vouchers', body)).data
+      }
       if (!editing) return (await api.post<Voucher>('/vouchers', body)).data
       const { date, attachments, entries, submit_for_review } = body
       return (await api.put<Voucher>('/vouchers/' + editing.id, {

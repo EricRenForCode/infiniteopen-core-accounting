@@ -13,7 +13,6 @@ DELETE /original-documents/{id}                 — delete (only if no active vo
 
 import math
 import re
-import uuid
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Optional
@@ -48,6 +47,7 @@ from app.schemas.original_document import (
     OriginalDocumentResponse,
     UpdateOriginalDocumentRequest,
 )
+from app.services.document_duplicates import check_document_link, storage_name
 from app.services.voucher_numbering import lock_period_for_write, save_numbered_voucher
 
 router = APIRouter()
@@ -181,14 +181,14 @@ async def upload_document(
         )
 
     # Server-generated storage name — never trust the client file name on disk.
-    storage_name = f"{uuid.uuid4().hex}{suffix}"
+    storage_key = storage_name(content, suffix)
     root = _upload_root()
     root.mkdir(parents=True, exist_ok=True)
-    (root / storage_name).write_bytes(content)
+    (root / storage_key).write_bytes(content)
 
     doc = OriginalDocument(
         file_name=file_name,
-        storage_key=storage_name,
+        storage_key=storage_key,
         content_type=file.content_type or "application/octet-stream",
         file_size=len(content),
         document_type=document_type,
@@ -515,6 +515,9 @@ async def create_voucher_draft(
             )
         )
 
+    await check_document_link(
+        db, doc, voucher.id, current_user.id, body.confirmed_duplicate_voucher_ids if body else [],
+    )
     doc.voucher_id = voucher.id
     doc.status = "voucher_created"
     await db.flush()
@@ -550,6 +553,9 @@ async def link_voucher(
     if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
         raise HTTPException(status_code=409, detail="该原始凭证已关联记账凭证或已归档")
 
+    await check_document_link(
+        db, doc, body.voucher_id, current_user.id, body.confirmed_duplicate_voucher_ids,
+    )
     doc.voucher_id = body.voucher_id
     doc.status = "voucher_created"
     await db.flush()
