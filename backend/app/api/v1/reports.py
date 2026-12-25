@@ -355,18 +355,22 @@ async def detail_ledger(
     )
     bal = bal_result.scalar_one_or_none()
 
-    if account.dc_type == "D":
-        opening_balance = (
-            (bal.opening_debit - bal.opening_credit) if bal else Decimal("0")
-        )
-        opening_direction = "借" if opening_balance >= 0 else "贷"
-    else:
-        opening_balance = (
-            (bal.opening_credit - bal.opening_debit) if bal else Decimal("0")
-        )
-        opening_direction = "贷" if opening_balance >= 0 else "借"
+    from sqlalchemy import func
 
-    # 4. Query posted entries
+    def parse_bound(value: str | None):
+        if not value:
+            return None
+        try:
+            return datetime.strptime(value, "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"日期格式错误: {value}")
+
+    start, end = parse_bound(date_from), parse_bound(date_to)
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="起始日期不能晚于截止日期")
+
+    # A range limits displayed rows and turnover. Earlier entries in this
+    # same period still determine the opening balance of the selected range.
     query = (
         select(VoucherEntry, Voucher)
         .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
@@ -376,19 +380,17 @@ async def detail_ledger(
             Voucher.in_ledger(),
         )
     )
-
-    if date_from:
-        try:
-            start = datetime.strptime(date_from, "%Y-%m-%d").date()
-            query = query.where(Voucher.date >= start)
-        except ValueError:
-            raise HTTPException(status_code=400, detail=f"日期格式错误: {date_from}")
-    if date_to:
-        try:
-            end = datetime.strptime(date_to, "%Y-%m-%d").date()
-            query = query.where(Voucher.date <= end)
-        except ValueError:
-            raise HTTPException(status_code=400, detail=f"日期格式错误: {date_to}")
+    net = bal.opening_debit - bal.opening_credit if bal else Decimal("0")
+    if start:
+        earlier = query.where(Voucher.date < start).with_only_columns(
+            func.sum(VoucherEntry.debit_amount - VoucherEntry.credit_amount)
+        )
+        net += await db.scalar(earlier) or Decimal("0")
+        query = query.where(Voucher.date >= start)
+    if end:
+        query = query.where(Voucher.date <= end)
+    opening_balance = net if account.dc_type == "D" else -net
+    opening_direction = ("借" if account.dc_type == "D" else "贷") if net == 0 else ("借" if net > 0 else "贷")
 
     query = query.order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
 
