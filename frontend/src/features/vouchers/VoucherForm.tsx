@@ -5,7 +5,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
 import { AuxPicker } from '@/components/AuxPicker'
-import { AmountInput } from '@/components/AmountInput'
+import { fen, yuan } from '@/lib/money'
+import { AmountInput, type AmountMode } from '@/components/AmountInput'
 import { BalanceBar } from '@/components/BalanceBar'
 import { Plus, Trash2, ArrowUpDown } from 'lucide-react'
 import type { AuxTypeValue } from '@/lib/constants'
@@ -65,6 +66,9 @@ export default function VoucherForm() {
   const [error, setError] = useState('')
   const [lastSummary, setLastSummary] = useState('')
   const [sourceDocumentName, setSourceDocumentName] = useState('')
+
+  const [amountMode, setAmountMode] = useState<AmountMode>('yuan')
+  const [documentTotal, setDocumentTotal] = useState<string | null>(null)
 
   // Fetch current period
   useEffect(() => {
@@ -130,6 +134,7 @@ export default function VoucherForm() {
       .then(([dRes, aRes]) => {
         const doc = dRes.data as {
           file_name: string
+          total_amount?: string | null
           issue_date?: string | null
           summary?: string | null
           recognized_fields?: {
@@ -142,6 +147,7 @@ export default function VoucherForm() {
           } | null
         }
         setSourceDocumentName(doc.file_name)
+        setDocumentTotal(doc.total_amount || null)
         if (doc.issue_date) setDate(doc.issue_date)
         setAttachments(1)
 
@@ -152,8 +158,8 @@ export default function VoucherForm() {
         )
         const rows: EntryRow[] = (doc.recognized_fields?.suggested_entries ?? []).map((e) => {
           const acct = byCode.get(e.account_code)
-          const debit = parseFloat(e.debit_amount || '0')
-          const credit = parseFloat(e.credit_amount || '0')
+          const debit = fen(e.debit_amount)
+          const credit = fen(e.credit_amount)
           return {
             ...emptyRow(),
             accountId: acct?.id ?? '',
@@ -161,8 +167,8 @@ export default function VoucherForm() {
             accountName: acct?.name ?? '',
             auxTypes: acct?.aux_types ?? [],
             summary: e.summary || doc.summary || '',
-            debitAmount: debit > 0 ? String(debit) : '',
-            creditAmount: credit > 0 ? String(credit) : '',
+            debitAmount: debit > 0n ? yuan(debit, false) : '',
+            creditAmount: credit > 0n ? yuan(credit, false) : '',
           }
         })
         if (rows.length > 0) {
@@ -173,9 +179,9 @@ export default function VoucherForm() {
   }, [search?.documentId])
 
   // Calculate totals
-  const totalDebit = entries.reduce((sum, e) => sum + (parseFloat(e.debitAmount) || 0), 0)
-  const totalCredit = entries.reduce((sum, e) => sum + (parseFloat(e.creditAmount) || 0), 0)
-  const isBalanced = entries.length >= 2 && Math.abs(totalDebit - totalCredit) < 0.01 && totalDebit > 0
+  const totalDebit = entries.reduce((sum, e) => sum + fen(e.debitAmount), 0n)
+  const totalCredit = entries.reduce((sum, e) => sum + fen(e.creditAmount), 0n)
+  const isBalanced = entries.length >= 2 && totalDebit === totalCredit && totalDebit > 0n
 
   // Create voucher mutation
   const createMutation = useMutation({
@@ -340,8 +346,8 @@ export default function VoucherForm() {
         row_number: i + 1,
         account_id: e.accountId,
         summary: e.summary.trim(),
-        debit_amount: e.debitAmount || '0',
-        credit_amount: e.creditAmount || '0',
+        debit_amount: yuan(fen(e.debitAmount), false),
+        credit_amount: yuan(fen(e.creditAmount), false),
         auxiliaries: e.auxiliaries.map((a) =>
           auxiliaryInput(a.aux_type as AuxTypeValue, a.aux_entity_id),
         ),
@@ -418,6 +424,17 @@ export default function VoucherForm() {
               className="w-24 rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent text-right"
             />
           </div>
+          <label className="text-xs text-muted-foreground">
+            金额录入
+            <select
+              value={amountMode}
+              onChange={(e) => setAmountMode(e.target.value as AmountMode)}
+              className="mt-1 block rounded-md border bg-white px-2 py-2 text-sm text-foreground"
+            >
+              <option value="yuan">按元 · 1000 → 1,000.00</option>
+              <option value="fen">末两位为分 · 1000 → 10.00</option>
+            </select>
+          </label>
           <div className="ml-auto text-xs text-muted-foreground">
             <kbd className="rounded border px-1 py-0.5 text-xs">Ctrl+N</kbd> 新增行
             {' · '}
@@ -465,6 +482,8 @@ export default function VoucherForm() {
                     </td>
                     <td className="px-1 py-1">
                       <AmountInput
+                        mode={amountMode}
+                        aria-label={`第 ${idx + 1} 行借方金额`}
                         value={entry.debitAmount}
                         onChange={(v) => updateRow(entry.id, 'debitAmount', v)}
                         placeholder="0.00"
@@ -473,6 +492,8 @@ export default function VoucherForm() {
                     </td>
                     <td className="px-1 py-1">
                       <AmountInput
+                        mode={amountMode}
+                        aria-label={`第 ${idx + 1} 行贷方金额`}
                         value={entry.creditAmount}
                         onChange={(v) => updateRow(entry.id, 'creditAmount', v)}
                         placeholder="0.00"
@@ -570,7 +591,7 @@ export default function VoucherForm() {
 
       {/* Balance bar */}
       <div className="mb-4">
-        <BalanceBar totalDebit={totalDebit} totalCredit={totalCredit} />
+        <BalanceBar totalDebit={totalDebit} totalCredit={totalCredit} documentTotal={documentTotal} />
       </div>
 
       {/* Action buttons */}

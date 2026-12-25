@@ -46,10 +46,10 @@ it('omits cleared rows, keeps unedited amounts and invalidates affected periods'
   }))
   const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { ...view, rows } })
   change('现金期初借方', '')
-  change('银行期初借方', '9999')
+  change('银行期初借方', '99.99')
   const save = screen.getByRole('button', { name: '保存期初余额' })
   expect(save).toBeDisabled()
-  change('银行期初借方', '10000')
+  change('银行期初借方', '100.00')
   fireEvent.click(save)
   expect(await screen.findByText('期初余额已保存')).toBeInTheDocument()
   expect(put).toHaveBeenCalledWith('/periods/may/opening-balances', { entries: [
