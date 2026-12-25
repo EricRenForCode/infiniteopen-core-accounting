@@ -22,7 +22,7 @@ export interface VoucherEntry {
   id: string
   row_number: number
   account_id: string
-  account: { id: string; code: string; name: string; dc_type: string; aux_types: string[] } | null
+  account: { id: string; code: string; name: string; dc_type: string; aux_types: string[]; is_quantity?: boolean } | null
   quantity?: string | null
   price?: string | null
   summary: string

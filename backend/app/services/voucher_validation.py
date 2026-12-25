@@ -59,7 +59,7 @@ def validate_account(account: Account, is_parent: bool, row: int | None = None) 
 
 
 def validate_entry(
-    raw: dict | VoucherEntry | VoucherEntrySchema, account: Account, is_parent: bool,
+    raw: dict | VoucherEntry | VoucherEntrySchema, account: Account, is_parent: bool, *, reversal: bool = False,
 ) -> VoucherEntrySchema:
     """Apply the single-voucher schema before any database rounding can occur."""
     row = raw["row_number"] if isinstance(raw, dict) else raw.row_number
@@ -87,6 +87,10 @@ def validate_entry(
     validate_account(account, is_parent, row)
     if not account.code.strip() or not account.name.strip():
         raise VoucherValidationError("科目编码或名称缺失", row)
+
+    # An immutable full reversal must mirror even a legacy amount-only entry.
+    if account.is_quantity and not reversal and not entry.quantity:
+        raise VoucherValidationError(f"数量核算科目 {account.code} 必须填写正数数量（quantity）", row)
 
     supplied = set()
     for aux in entry.auxiliaries:
@@ -121,7 +125,7 @@ def validate_group(period: Period, voucher_date: date, entries: list[VoucherEntr
 
 async def validate_voucher(
     db: AsyncSession, period: Period, voucher_date: date,
-    entries: Sequence[VoucherEntry | VoucherEntrySchema],
+    entries: Sequence[VoucherEntry | VoucherEntrySchema], *, reversal: bool = False,
 ) -> None:
     """Validate a voucher under its open period lock. Load ORM auxiliaries first."""
     validate_date(period, voucher_date)
@@ -136,7 +140,7 @@ async def validate_voucher(
             raise VoucherValidationError(
                 f"科目不存在: {raw.account_id}", raw.row_number, missing_account=True
             )
-        entry = validate_entry(raw, *accounts[raw.account_id])
+        entry = validate_entry(raw, *accounts[raw.account_id], reversal=reversal)
         checked.append(entry)
         for aux in entry.auxiliaries:
             attr, _ = AUXILIARIES[aux.aux_type]

@@ -698,7 +698,33 @@ async def quantity_ledger(
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
 
-    # 3. Query posted entries with quantity
+    # Amount openings already include the initial trial balance. Rebuild the
+    # missing quantity side only from earlier posted periods, including reversals.
+    from sqlalchemy import case, func
+
+    opening_amt = await db.scalar(
+        select(AccountBalance.opening_debit - AccountBalance.opening_credit)
+        .where(AccountBalance.period_id == period_id, AccountBalance.account_id == account_id)
+    ) or Decimal("0")
+    prior_qty, prior_amt, missing = (await db.execute(
+        select(
+            func.sum(case((VoucherEntry.debit_amount > 0, VoucherEntry.quantity), else_=-VoucherEntry.quantity)),
+            func.sum(VoucherEntry.debit_amount - VoucherEntry.credit_amount),
+            func.sum(case((func.coalesce(VoucherEntry.quantity, 0) <= 0, 1), else_=0)),
+        )
+        .select_from(VoucherEntry)
+        .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
+        .join(Period, Voucher.period_id == Period.id)
+        .where(
+            VoucherEntry.account_id == account_id,
+            Voucher.in_ledger(),
+            Period.year * 12 + Period.month < period.year * 12 + period.month,
+        )
+    )).one()
+    opening_qty = prior_qty or Decimal("0")
+    incomplete = bool(missing) or (prior_amt or Decimal("0")) != opening_amt
+
+    # Only show this month’s movements in the detail rows.
     result = await db.execute(
         select(VoucherEntry, Voucher)
         .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
@@ -711,13 +737,12 @@ async def quantity_ledger(
     )
 
     rows: list[QuantityLedgerRow] = []
-    qty_bal = Decimal("0")
-    amt_bal = Decimal("0")
-    opening_qty = Decimal("0")  # Could be tracked in a separate snapshot
-    opening_amt = Decimal("0")
+    qty_bal = opening_qty
+    amt_bal = opening_amt
 
     for entry, voucher in result:
         qty = entry.quantity or Decimal("0")
+        incomplete |= qty <= 0
         price = entry.price or Decimal("0")
         debit = entry.debit_amount
         credit = entry.credit_amount
@@ -766,6 +791,14 @@ async def quantity_ledger(
         unit=account.quantity_unit or "",
         opening_quantity=opening_qty,
         opening_amount=opening_amt,
+        quantity_warning=(
+            "数量只汇总已记录的分录。期初金额与历史发生额不符或分录缺少数量，请核对期初和历史凭证。"
+            if incomplete else None
+        ),
+        total_quantity_in=sum((r.quantity_in for r in rows), Decimal("0")),
+        total_amount_in=sum((r.amount_in for r in rows), Decimal("0")),
+        total_quantity_out=sum((r.quantity_out for r in rows), Decimal("0")),
+        total_amount_out=sum((r.amount_out for r in rows), Decimal("0")),
         rows=rows,
         closing_quantity=qty_bal,
         closing_amount=amt_bal,

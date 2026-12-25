@@ -88,6 +88,7 @@ def _entry_to_response(entry: VoucherEntry) -> VoucherEntryResponse:
             "code": account.code,
             "name": account.name,
             "dc_type": account.dc_type,
+            "is_quantity": bool(account.is_quantity),
             "aux_types": account.aux_types or [],
         } if account else None,
         summary=entry.summary,
@@ -211,10 +212,10 @@ async def _lock_voucher_for_transition(
 
 async def _validate_draft(
     db: AsyncSession, period: Period, voucher_date: date,
-    entries: list[VoucherEntrySchema] | list[VoucherEntry],
+    entries: list[VoucherEntrySchema] | list[VoucherEntry], *, reversal: bool = False,
 ) -> None:
     try:
-        await validate_voucher(db, period, voucher_date, entries)
+        await validate_voucher(db, period, voucher_date, entries, reversal=reversal)
     except VoucherValidationError as exc:
         row = f"第{exc.row_number}行" if exc.row_number is not None else ""
         raise HTTPException(status_code=404 if exc.missing_account else 400, detail=f"{row}{exc}") from exc
@@ -229,7 +230,9 @@ def _new_entry(entry: VoucherEntrySchema) -> VoucherEntry:
 
 async def _validate_locked_voucher(db: AsyncSession, voucher: Voucher, period: Period) -> None:
     try:
-        await validate_voucher(db, period, voucher.date, voucher.entries)
+        await validate_voucher(
+            db, period, voucher.date, voucher.entries, reversal=voucher.reversed_voucher_id is not None,
+        )
     except VoucherValidationError as exc:
         row = f"第{exc.row_number}行" if exc.row_number is not None else ""
         raise HTTPException(status_code=409, detail=f"凭证 {voucher.voucher_no} {row}{exc}") from exc
@@ -382,7 +385,7 @@ async def update_voucher(
 
     voucher_date = body.date or voucher.date
     entries = body.entries if body.entries is not None else voucher.entries
-    await _validate_draft(db, period, voucher_date, entries)
+    await _validate_draft(db, period, voucher_date, entries, reversal=voucher.reversed_voucher_id is not None)
     voucher.date = voucher_date
     voucher.status = "submitted" if body.submit_for_review else "draft"
     if body.attachments is not None:
@@ -786,7 +789,7 @@ def _read_import_groups(content: bytes) -> dict[str, list[tuple[int, dict[str, s
     from openpyxl import load_workbook
 
     required = ("voucher_no", "date", "account_code", "summary", "debit_amount", "credit_amount")
-    optional = [attr + "_code" for attr, _ in AUXILIARIES.values()]
+    optional = ["quantity", "price", *(attr + "_code" for attr, _ in AUXILIARIES.values())]
     groups = {}
     try:
         with closing(load_workbook(io.BytesIO(content), read_only=True)) as wb:
@@ -863,6 +866,8 @@ def _import_entry(
         "summary": row["summary"],
         "debit_amount": row["debit_amount"] or "0",
         "credit_amount": row["credit_amount"] or "0",
+        "quantity": row.get("quantity") or None,
+        "price": row.get("price") or None,
         "auxiliaries": auxiliaries,
     }, account, is_parent)
 
@@ -878,6 +883,7 @@ async def import_vouchers(
     """Import complete drafts grouped by voucher_no.
 
     Required: voucher_no, date, account_code, summary, debit_amount, credit_amount.
+    Supply a positive quantity on quantity-enabled accounts. Price is optional.
     Auxiliary archive codes: department_code, individual_code, counterparty_code,
     project_code. Supply all types required by each account.
     """
