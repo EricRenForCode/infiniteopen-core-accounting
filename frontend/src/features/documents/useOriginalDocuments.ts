@@ -151,7 +151,8 @@ export function useOriginalDocument(id: string) {
 
 function useInvalidateDocuments() {
   const queryClient = useQueryClient()
-  return (id?: string) => {
+  return (id?: string, saved?: OriginalDocument) => {
+    if (id && saved) queryClient.setQueryData(['original-document', id], saved)
     queryClient.invalidateQueries({ queryKey: ['original-documents'] })
     if (id) queryClient.invalidateQueries({ queryKey: ['original-document', id] })
   }
@@ -180,7 +181,7 @@ export function useRecognizeDocument() {
       const { data } = await api.post<OriginalDocument>(`/original-documents/${id}/recognize`)
       return data
     },
-    onSuccess: (_data, id) => invalidate(id),
+    onSuccess: (saved, id) => invalidate(id, saved),
   })
 }
 
@@ -191,20 +192,33 @@ export function useUpdateDocument() {
       const { data } = await api.put<OriginalDocument>(`/original-documents/${id}`, body)
       return data
     },
-    onSuccess: (_data, { id }) => invalidate(id),
+    onSuccess: (saved, { id }) => invalidate(id, saved),
   })
+}
+
+interface DraftPeriod {
+  period_id: string
+  voucher_date: string
+  issue_date: string | null
+  confirm_date_change: boolean
 }
 
 export function useCreateVoucherDraft() {
   const invalidate = useInvalidateDocuments()
+  const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (id: string) => {
+    mutationFn: async ({ id, body }: { id: string; body: DraftPeriod }) => {
       const { data } = await api.post<{ voucher_id: string; voucher_no: string; message: string }>(
-        `/original-documents/${id}/create-voucher-draft`,
+        `/original-documents/${id}/create-voucher-draft`, body,
       )
       return data
     },
-    onSuccess: (_data, id) => invalidate(id),
+    onSuccess: (_data, { id }) => {
+      invalidate(id)
+      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] })
+      queryClient.invalidateQueries({ queryKey: ['period-check'] })
+    },
   })
 }
 

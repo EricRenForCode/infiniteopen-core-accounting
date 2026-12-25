@@ -3,7 +3,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { Upload } from 'lucide-react'
 
-import type { Period } from '@/types/period'
+import { usePeriodDateRange } from '@/hooks/usePeriodDateRange'
+import { useJournalPeriod } from './useJournalPeriod'
 import JournalFilters from './JournalFilters'
 import JournalTable from './JournalTable'
 import { journalError, type JournalData } from './journal'
@@ -11,10 +12,9 @@ import { journalError, type JournalData } from './journal'
 export default function BankJournal() {
   const queryClient = useQueryClient()
   const [accountId, setAccountId] = useState('')
-  const [period, setPeriod] = useState<Period>()
+  const { period, setPeriod, ready } = useJournalPeriod()
   const periodId = period?.id ?? ''
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
+  const { dateFrom, dateTo, setDateFrom, setDateTo } = usePeriodDateRange(periodId)
 
   const { data, isLoading, isError } = useQuery<JournalData>({
     queryKey: ['bank-journals', accountId, periodId, dateFrom, dateTo],
@@ -26,7 +26,7 @@ export default function BankJournal() {
       const { data } = await api.get<JournalData>('/bank-journals', { params })
       return data
     },
-    enabled: !!accountId,
+    enabled: !!accountId && ready,
   })
 
   const [input, setInput] = useState<string | null>(null)
@@ -43,7 +43,7 @@ export default function BankJournal() {
   })
 
   function handleImport() {
-    if (!input?.trim() || importMut.isPending) return
+    if (!input?.trim() || period?.status !== 'open' || importMut.isPending) return
     try {
       const rows = JSON.parse(input)
       setParseError('')

@@ -160,7 +160,12 @@ async def test_create_reverse_document_and_two_templates_use_the_same_sequence(
     assert reverse.status_code == 201, reverse.text
     assert reverse.json()["voucher_no"] == stem + "1000"
 
-    from_document = await client.post(_document_url(document), headers=auth_headers)
+    unconfirmed = await client.post(_document_url(document), headers=auth_headers)
+    assert unconfirmed.status_code == 409, unconfirmed.text
+    from_document = await client.post(_document_url(document), headers=auth_headers, json={
+        "issue_date": "2026-05-20", "period_id": str(test_period.id),
+        "voucher_date": "2026-06-01", "confirm_date_change": True,
+    })
     assert from_document.status_code == 201, from_document.text
     assert from_document.json()["voucher_no"] == stem + "1001"
     draft = await async_session.get(Voucher, UUID(from_document.json()["voucher_id"]))

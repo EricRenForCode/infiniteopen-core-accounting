@@ -1,6 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
+import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { AccountPicker } from '@/components/AccountPicker'
-import api from '@/lib/api'
 import type { Period } from '@/types/period'
 
 interface Props {
@@ -12,11 +11,7 @@ interface Props {
 }
 
 export default function JournalFilters({ accountId, onAccount, periodId, onPeriod, required }: Props) {
-  const { data } = useQuery<{ periods: Period[] }>({
-    queryKey: ['periods'],
-    queryFn: async () => (await api.get('/periods')).data,
-  })
-  const periods = data?.periods ?? []
+  const { periods } = useCurrentPeriod()
   return (
     <>
       <div className="w-56">
@@ -33,7 +28,7 @@ export default function JournalFilters({ accountId, onAccount, periodId, onPerio
         onChange={(e) => onPeriod(periods.find((p) => p.id === e.target.value))}
         className="rounded-md border px-3 py-1.5 text-sm"
       >
-        <option value="">{required ? '选择期间' : '全部期间'}</option>
+        <option value="" disabled={required}>{required ? '选择期间' : '全部期间'}</option>
         {periods.map((p) => (
           <option key={p.id} value={p.id}>
             {p.year}年{p.month}月{p.status === 'closed' ? '（已结账）' : ''}

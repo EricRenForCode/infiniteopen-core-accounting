@@ -1,7 +1,7 @@
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { useUserStore } from '@/stores/userStore'
 import { formatPeriod } from '@/lib/utils'
-import { Calendar, ChevronDown, User } from 'lucide-react'
+import { Calendar, User } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface HeaderProps {
@@ -9,7 +9,7 @@ interface HeaderProps {
 }
 
 export function Header({ className }: HeaderProps) {
-  const { currentPeriod } = useCurrentPeriod()
+  const { periods, periodId, selectPeriod, provisional, isLoading, isError } = useCurrentPeriod()
   const { user } = useUserStore()
 
   return (
@@ -32,15 +32,29 @@ export function Header({ className }: HeaderProps) {
       {/* Right: Period selector + User */}
       <div className="flex items-center gap-4">
         {/* Current Period */}
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border bg-gray-50 text-sm">
+        {provisional && (
+          <span role="status" className="text-xs text-amber-800">前期未结，期初余额暂定</span>
+        )}
+        <label className="flex items-center gap-2 px-3 py-1.5 rounded-md border bg-gray-50 text-sm">
           <Calendar size={14} className="text-muted-foreground" />
-          <span className="font-medium">
-            {currentPeriod
-              ? formatPeriod(currentPeriod.year, currentPeriod.month)
-              : '加载中...'}
-          </span>
-          <ChevronDown size={12} className="text-muted-foreground" />
-        </div>
+          <span className="hidden lg:inline text-muted-foreground">工作期间</span>
+          <select
+            aria-label="工作期间"
+            className="font-medium bg-transparent"
+            disabled={!periods.length}
+            value={periodId}
+            onChange={event => selectPeriod(event.target.value)}
+          >
+            {!periods.length && <option value="">
+              {isLoading ? '加载中…' : isError ? '期间加载失败' : '暂无会计期间'}
+            </option>}
+            {periods.map(period => (
+              <option key={period.id} value={period.id}>
+                {formatPeriod(period.year, period.month)}{period.status === 'closed' ? '（已结账）' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
 
         {/* User Avatar + Role */}
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-md hover:bg-gray-50 cursor-pointer text-sm">

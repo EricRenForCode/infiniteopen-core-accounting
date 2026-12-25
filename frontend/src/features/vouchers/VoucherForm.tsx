@@ -3,6 +3,8 @@ import { useState, useEffect, useCallback, Fragment } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { periodDates, voucherDateError } from '@/lib/periodDates'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
 import { AuxPicker } from '@/components/AuxPicker'
 import { fen, yuan } from '@/lib/money'
@@ -47,22 +49,15 @@ function emptyRow(): EntryRow {
   }
 }
 
-interface CurrentPeriod {
-  id: string
-  year: number
-  month: number
-  status: string
-}
-
 export default function VoucherForm() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const search = useSearch({ strict: false }) as { templateId?: string; documentId?: string }
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const { currentPeriod, isLoading: periodLoading, isError: periodError } = useCurrentPeriod()
+  const [editedDate, setDate] = useState<string | null>(null)
+  const [sourceIssueDate, setSourceIssueDate] = useState<string | null>(null)
   const [attachments, setAttachments] = useState(0)
   const [entries, setEntries] = useState<EntryRow[]>([emptyRow(), emptyRow()])
-  const [currentPeriod, setCurrentPeriod] = useState<CurrentPeriod | null>(null)
-  const [periodLoading, setPeriodLoading] = useState(true)
   const [error, setError] = useState('')
   const [lastSummary, setLastSummary] = useState('')
   const [sourceDocumentName, setSourceDocumentName] = useState('')
@@ -70,22 +65,10 @@ export default function VoucherForm() {
   const [amountMode, setAmountMode] = useState<AmountMode>('yuan')
   const [documentTotal, setDocumentTotal] = useState<string | null>(null)
 
-  // Fetch current period
-  useEffect(() => {
-    api.get('/periods/current')
-      .then(({ data }) => {
-        setCurrentPeriod(data)
-        // Set date to first day of current period if within
-        const today = new Date()
-        const periodStart = new Date(data.year, data.month - 1, 1)
-        const periodEnd = new Date(data.year, data.month, 0)
-        if (today >= periodStart && today <= periodEnd) {
-          setDate(today.toISOString().slice(0, 10))
-        }
-      })
-      .catch(() => { /* no period open */ })
-      .finally(() => setPeriodLoading(false))
-  }, [])
+  const limits = currentPeriod && periodDates(currentPeriod)
+  const date = editedDate ?? (search?.documentId ? sourceIssueDate ?? '' : limits?.defaultDate ?? '')
+  const dateError = periodError ? '期间加载失败，请刷新后重试' : voucherDateError(currentPeriod, date)
+  const sourcePending = !!search?.documentId && !sourceDocumentName
 
   // Prefill entries from a voucher template (模板生成凭证 — P6)
   useEffect(() => {
@@ -148,7 +131,7 @@ export default function VoucherForm() {
         }
         setSourceDocumentName(doc.file_name)
         setDocumentTotal(doc.total_amount || null)
-        if (doc.issue_date) setDate(doc.issue_date)
+        setSourceIssueDate(doc.issue_date ?? null)
         setAttachments(1)
 
         const byCode = new Map<string, { id: string; code: string; name: string; aux_types: string[] | null }>(
@@ -175,7 +158,7 @@ export default function VoucherForm() {
           setEntries(rows.length >= 2 ? rows : [...rows, emptyRow()])
         }
       })
-      .catch(() => setError('原始凭证加载失败，已打开空白凭证'))
+      .catch(() => setError('原始凭证加载失败，请刷新后重试'))
   }, [search?.documentId])
 
   // Calculate totals
@@ -217,8 +200,8 @@ export default function VoucherForm() {
       navigate({ to: '/vouchers', params: {} })
     },
     onError: (err: unknown) => {
-      const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || '创建凭证失败'
-      setError(msg)
+      const data = (err as { response?: { data?: { error?: { message?: string }; detail?: unknown } } })?.response?.data
+      setError(data?.error?.message || (typeof data?.detail === 'string' ? data.detail : '创建凭证失败'))
     },
   })
 
@@ -293,12 +276,8 @@ export default function VoucherForm() {
   }, [])
 
   const handleSubmit = (_saveAsDraft: boolean) => {
+    if (!currentPeriod || dateError || createMutation.isPending || sourcePending) return
     setError('')
-
-    if (!currentPeriod) {
-      setError('当前没有打开的会计期间')
-      return
-    }
 
     // Validate entries
     if (entries.length < 2) {
@@ -354,6 +333,9 @@ export default function VoucherForm() {
       })),
     }
 
+    if (search?.documentId && date !== sourceIssueDate && !window.confirm(
+      `票据日期为${sourceIssueDate ?? '未填写'}，拟按 ${date} 记入 ${currentPeriod.year}年${currentPeriod.month}月，确认继续？`,
+    )) return
     createMutation.mutate(body)
   }
 
@@ -372,7 +354,7 @@ export default function VoucherForm() {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [entries, date, attachments, currentPeriod, isBalanced])
+  }, [entries, date, attachments, currentPeriod, isBalanced, dateError, sourceIssueDate, sourcePending, createMutation.isPending])
 
   if (periodLoading) {
     return (
@@ -391,7 +373,7 @@ export default function VoucherForm() {
         {currentPeriod
           ? `当前期间: ${currentPeriod.year}年${currentPeriod.month}月`
           : '⚠️ 当前没有打开的会计期间'}
-        {sourceDocumentName && ` · 来自原始凭证「${sourceDocumentName}」`}
+        {sourceDocumentName && ` · 来自原始凭证「${sourceDocumentName}」 · 票据日期 ${sourceIssueDate ?? '未填写'}`}
       </p>
 
       {error && (
@@ -410,9 +392,13 @@ export default function VoucherForm() {
               value={date}
               onChange={(e) => setDate(e.target.value)}
               className="rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
-              min={currentPeriod ? `${currentPeriod.year}-${String(currentPeriod.month).padStart(2, '0')}-01` : undefined}
-              max={currentPeriod ? `${currentPeriod.year}-${String(currentPeriod.month).padStart(2, '0')}-${new Date(currentPeriod.year, currentPeriod.month, 0).getDate()}` : undefined}
+              min={limits?.min}
+              max={limits?.max}
+              aria-label="凭证日期"
+              aria-invalid={!!dateError}
+              aria-describedby={dateError ? 'voucher-date-error' : undefined}
             />
+            {dateError && <p role="alert" id="voucher-date-error" className="mt-1 text-xs text-red-600">{dateError}</p>}
           </div>
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-1">附单据数</label>
@@ -607,7 +593,7 @@ export default function VoucherForm() {
           <button
             type="button"
             onClick={() => handleSubmit(true)}
-            disabled={createMutation.isPending || !currentPeriod}
+            disabled={createMutation.isPending || !!dateError || sourcePending}
             className="rounded-md border border-accent px-6 py-2 text-sm text-accent font-medium hover:bg-accent/5 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {createMutation.isPending ? '保存中...' : '保存草稿'}
@@ -615,7 +601,7 @@ export default function VoucherForm() {
           <button
             type="button"
             onClick={() => handleSubmit(false)}
-            disabled={createMutation.isPending || !isBalanced || !currentPeriod}
+            disabled={createMutation.isPending || !isBalanced || !!dateError || sourcePending}
             className="rounded-md bg-accent px-6 py-2 text-sm text-white font-medium hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {createMutation.isPending ? '提交中...' : '提交审核'}

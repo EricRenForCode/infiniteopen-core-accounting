@@ -116,7 +116,9 @@ it('displays all pages of a voucher’s attachments before enabling review', asy
 
 it('blocks batch audit when even one selected voucher lacks its preparer', async () => {
   const items = [record(), { ...record(), id: 'v2', voucher_no: 'JZ-002', creator_name: null }]
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { items, total: 2 } })
+  vi.spyOn(api, 'get').mockImplementation(async url => ({
+    data: url === '/periods' ? { periods: [{ id: 'june', year: 2026, month: 6, status: 'open' }] } : { items, total: 2 },
+  }))
   mount(<VoucherList />)
   fireEvent.click((await screen.findAllByRole('checkbox'))[0])
   expect(screen.getByRole('alert')).toHaveTextContent('JZ-002 制单人资料缺失')

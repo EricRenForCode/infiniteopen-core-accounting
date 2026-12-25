@@ -1,34 +1,37 @@
 import { useQuery } from '@tanstack/react-query'
 import { useAppStore } from '@/stores/appStore'
+import { useUserStore } from '@/stores/userStore'
 import api from '@/lib/api'
 import type { Period } from '@/types/period'
-import { useEffect } from 'react'
 
-/**
- * Hook for accessing the current accounting period.
- * Fetches from /periods/current and syncs to app store.
- */
+/** GET /periods returns the complete calendar, newest first. Keep only the
+ * selected ID in the store so a refetch always supplies the current status. */
 export function useCurrentPeriod() {
-  const { currentPeriod, setCurrentPeriod } = useAppStore()
-
-  const query = useQuery<Period>({
-    queryKey: ['current-period'],
-    queryFn: async () => {
-      const { data } = await api.get('/periods/current')
-      return data
-    },
-    staleTime: 5 * 60 * 1000, // 5 min — period changes rarely
+  const userId = useUserStore(s => s.user?.id)
+  const selection = useAppStore(s => s.periodSelection)
+  const setSelection = useAppStore(s => s.setPeriodSelection)
+  const query = useQuery({
+    queryKey: ['periods'],
+    queryFn: async () => (await api.get<{ periods: Period[] }>('/periods')).data,
   })
+  const periods = query.data?.periods ?? []
+  const firstOpen = periods.findLast(p => p.status === 'open')
+  const selected = selection && selection.userId === userId
+    ? periods.find(p => p.id === selection.id) : undefined
+  const currentPeriod = selected ?? firstOpen ?? periods[0]
 
-  useEffect(() => {
-    if (query.data) {
-      setCurrentPeriod(query.data)
-    }
-  }, [query.data, setCurrentPeriod])
+  function selectPeriod(id: string) {
+    if (periods.some(p => p.id === id)) setSelection({ userId, id })
+  }
 
   return {
-    currentPeriod: currentPeriod || query.data,
+    periods,
+    currentPeriod,
+    periodId: currentPeriod?.id ?? '',
+    selectPeriod,
+    provisional: currentPeriod?.status === 'open' && currentPeriod.id !== firstOpen?.id,
     isLoading: query.isLoading,
+    isError: query.isError,
     error: query.error,
   }
 }

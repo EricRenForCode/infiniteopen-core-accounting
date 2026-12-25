@@ -43,6 +43,7 @@ from app.schemas.period import (
     PeriodSchema,
 )
 from app.services.carry_forward import build_carry_entries
+from app.services.working_period import default_period
 from app.services.voucher_numbering import lock_period_for_write, save_numbered_voucher
 from app.services.voucher_validation import VoucherValidationError
 
@@ -175,34 +176,10 @@ async def get_current_period(
     If no period is open, returns the latest period.
     Priority: open period with the earliest month.
     """
-    # 1. Try to find the earliest open period
-    open_period = (
-        await db.execute(
-            select(Period)
-            .where(Period.status == "open")
-            .order_by(Period.year.asc(), Period.month.asc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-
-    if open_period:
-        return PeriodSchema.model_validate(open_period)
-
-    # 2. Fallback: return the latest period by year DESC, month DESC
-    latest_period = (
-        await db.execute(
-            select(Period)
-            .order_by(Period.year.desc(), Period.month.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-
-    if latest_period is None:
-        raise HTTPException(
-            status_code=404, detail="No accounting periods found"
-        )
-
-    return PeriodSchema.model_validate(latest_period)
+    period = await default_period(db)
+    if period is None:
+        raise HTTPException(status_code=404, detail="No accounting periods found")
+    return PeriodSchema.model_validate(period)
 
 
 async def _close_order_issue(db: AsyncSession, period: Period) -> str | None:

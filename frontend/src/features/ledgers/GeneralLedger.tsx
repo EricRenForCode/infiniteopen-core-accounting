@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
-import type { Period } from '@/types/period'
+import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import LedgerPeriodPicker from './LedgerPeriodPicker'
 
 interface GeneralLedgerRow {
   date: string
@@ -36,24 +37,8 @@ function num(n: number | string): number {
 }
 
 export default function GeneralLedger() {
-  const [periodId, setPeriodId] = useState('')
+  const { periodId } = useCurrentPeriod()
   const [account, setAccount] = useState<SelectedAccount | null>(null)
-
-  const { data: periodsData } = useQuery<{ periods: Period[] }>({
-    queryKey: ['periods'],
-    queryFn: async () => {
-      const { data } = await api.get('/periods')
-      return data
-    },
-  })
-  const periods = periodsData?.periods || []
-
-  // Default to the most recent period once the list loads
-  useEffect(() => {
-    if (!periodId && periods.length > 0) {
-      setPeriodId(periods[0].id)
-    }
-  }, [periods, periodId])
 
   const accountId = account?.id || ''
 
@@ -103,18 +88,7 @@ export default function GeneralLedger() {
               placeholder="选择科目..."
             />
           </div>
-          <select
-            value={periodId}
-            onChange={(e) => setPeriodId(e.target.value)}
-            className="rounded-md border px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
-          >
-            <option value="">选择期间</option>
-            {periods.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.year}年{p.month}月
-              </option>
-            ))}
-          </select>
+          <LedgerPeriodPicker />
         </div>
       </div>
 

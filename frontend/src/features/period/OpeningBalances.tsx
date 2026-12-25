@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/Skeleton'
 import { ErrorCard } from '@/components/ErrorCard'
 import { usePermission } from '@/hooks/usePermission'
 import { CheckCircle, AlertTriangle, Save, Lock } from 'lucide-react'
+import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import type { Period } from '@/types/period'
 
 interface OpeningBalanceRow {
@@ -50,24 +51,13 @@ export default function OpeningBalances() {
   const { can } = usePermission()
   const canManage = can('account:manage')
 
-  const [selectedPeriod, setSelectedPeriod] = useState('')
+  const { periodId, periods, selectPeriod } = useCurrentPeriod()
+  const [editingPeriod, setEditingPeriod] = useState('')
   const [changes, setChanges] = useState<EditState>({})
   const [saveError, setSaveError] = useState('')
   const [saved, setSaved] = useState(false)
 
-  // 1. Load periods for the selector
-  const { data: periodsData } = useQuery<{ periods: Period[] }>({
-    queryKey: ['periods'],
-    queryFn: async () => (await api.get('/periods')).data,
-  })
-  const periods = periodsData?.periods || []
-
-  const firstOpen = periods
-    .filter((p) => p.status === 'open')
-    .sort((a, b) => a.year - b.year || a.month - b.month)[0]
-  const periodId = selectedPeriod || firstOpen?.id || periods[0]?.id || ''
-
-  // 2. Load opening balances for the selected period
+  // Load opening balances for the selected period
   const { data, isLoading, isError } = useQuery<OpeningBalancesResponse>({
     queryKey: ['opening-balances', periodId],
     queryFn: async () =>
@@ -81,14 +71,14 @@ export default function OpeningBalances() {
     const rows: EditState = {}
     for (const row of data?.rows ?? []) {
       if (!row.is_leaf) continue
-      const change = data?.editable ? changes[row.account_id] : undefined
+      const change = data?.editable && editingPeriod === periodId ? changes[row.account_id] : undefined
       rows[row.account_id] = change ?? {
         debit: toNum(row.opening_debit) ? row.opening_debit : '',
         credit: toNum(row.opening_credit) ? row.opening_credit : '',
       }
     }
     return rows
-  }, [changes, data])
+  }, [changes, data, editingPeriod, periodId])
 
   const { totalDebit, totalCredit, isBalanced } = useMemo(() => {
     if (data && !data.editable) {
@@ -112,7 +102,7 @@ export default function OpeningBalances() {
     side: 'debit' | 'credit',
     value: string,
   ) => {
-    setSelectedPeriod(periodId)
+    setEditingPeriod(periodId)
     setSaved(false)
     setSaveError('')
     setChanges((prev) => {
@@ -120,7 +110,7 @@ export default function OpeningBalances() {
       // Entering one side clears the other (constraint: one side must be zero).
       const other = side === 'debit' ? 'credit' : 'debit'
       return {
-        ...prev,
+        ...(editingPeriod === periodId ? prev : {}),
         [accountId]: { ...row, [side]: value, [other]: value ? '' : row[other] },
       }
     })
@@ -173,7 +163,7 @@ export default function OpeningBalances() {
           value={periodId}
           disabled={saveMutation.isPending}
           onChange={(e) => {
-            setSelectedPeriod(e.target.value)
+            selectPeriod(e.target.value)
             setChanges({})
             setSaved(false)
             setSaveError('')
@@ -303,12 +293,12 @@ export default function OpeningBalances() {
             </div>
           </div>
 
-          {saveError && (
+          {saveError && editingPeriod === periodId && (
             <div className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600">
               {saveError}
             </div>
           )}
-          {saved && (
+          {saved && editingPeriod === periodId && (
             <div className="mt-3 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">
               期初余额已保存
             </div>
@@ -317,7 +307,7 @@ export default function OpeningBalances() {
           {/* Save */}
           <div className="mt-4 flex justify-end">
             <button
-              onClick={() => saveMutation.mutate()}
+              onClick={() => { setEditingPeriod(periodId); saveMutation.mutate() }}
               disabled={!editable || !isBalanced}
               className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >

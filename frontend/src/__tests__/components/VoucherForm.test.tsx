@@ -55,7 +55,7 @@ describe('VoucherForm', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockApi.get.mockResolvedValue({
-      data: { id: 'p1', year: 2026, month: 6, status: 'open' },
+      data: { periods: [{ id: 'p1', year: 2026, month: 6, status: 'open' }] },
     })
     mockApi.post.mockResolvedValue({ data: { id: 'v1', status: 'draft' } })
     mockApi.put.mockResolvedValue({ data: {} })

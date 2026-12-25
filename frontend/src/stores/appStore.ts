@@ -1,18 +1,27 @@
 import { create } from 'zustand'
-import type { Period } from '@/types/period'
+import { createJSONStorage, persist } from 'zustand/middleware'
+
+interface PeriodSelection {
+  userId?: string
+  id: string
+}
 
 interface AppState {
   sidebarOpen: boolean
   toggleSidebar: () => void
   setSidebarOpen: (open: boolean) => void
-  currentPeriod: Period | null
-  setCurrentPeriod: (period: Period) => void
+  periodSelection: PeriodSelection | null
+  setPeriodSelection: (selection: PeriodSelection) => void
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>()(persist((set) => ({
   sidebarOpen: true,
   toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
-  currentPeriod: null,
-  setCurrentPeriod: (period) => set({ currentPeriod: period }),
+  periodSelection: null,
+  setPeriodSelection: (periodSelection) => set({ periodSelection }),
+}), {
+  name: 'accounting-work-period',
+  storage: createJSONStorage(() => sessionStorage),
+  partialize: ({ periodSelection }) => ({ periodSelection }),
 }))

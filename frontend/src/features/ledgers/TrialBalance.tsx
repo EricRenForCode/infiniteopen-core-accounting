@@ -1,9 +1,10 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { ExportButton } from '@/components/ExportButton'
-import type { Period } from '@/types/period'
+import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import LedgerPeriodPicker from './LedgerPeriodPicker'
 
 interface TrialBalanceRow {
   account_id: string
@@ -93,25 +94,10 @@ function RowItem({
 }
 
 export default function TrialBalance() {
-  const [periodId, setPeriodId] = useState('')
+  const { periodId, periods, isLoading: periodsLoading } = useCurrentPeriod()
   const [level, setLevel] = useState<number | undefined>(undefined)
   const [includeZero, setIncludeZero] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-
-  const { data: periodsData, isLoading: periodsLoading } = useQuery<{ periods: Period[] }>({
-    queryKey: ['periods'],
-    queryFn: async () => {
-      const { data } = await api.get('/periods')
-      return data
-    },
-  })
-  const periods = periodsData?.periods || []
-
-  useEffect(() => {
-    if (!periodId && periods.length > 0) {
-      setPeriodId(periods[0].id)
-    }
-  }, [periods, periodId])
 
   const { data, isLoading, isError } = useQuery<TrialBalanceData>({
     queryKey: ['trial-balance', periodId, level, includeZero],
@@ -162,18 +148,7 @@ export default function TrialBalance() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <select
-            value={periodId}
-            onChange={(e) => setPeriodId(e.target.value)}
-            className="rounded-md border px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
-          >
-            <option value="">选择期间</option>
-            {periods.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.year}年{p.month}月
-              </option>
-            ))}
-          </select>
+          <LedgerPeriodPicker />
 
           {/* Level filter */}
           <select

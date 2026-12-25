@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 
 class OriginalDocumentResponse(BaseModel):
@@ -50,6 +50,15 @@ class UpdateOriginalDocumentRequest(BaseModel):
     invoice_no: Optional[str] = Field(None, max_length=100)
     summary: Optional[str] = Field(None, max_length=200)
     recognized_fields: Optional[dict] = None
+
+
+class CreateVoucherDraftRequest(BaseModel):
+    """The source date is a snapshot of what the operator reviewed."""
+
+    period_id: UUID
+    voucher_date: date
+    issue_date: date | None
+    confirm_date_change: StrictBool = False
 
 
 class LinkVoucherRequest(BaseModel):

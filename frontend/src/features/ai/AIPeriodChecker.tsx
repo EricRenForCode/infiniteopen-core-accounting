@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useMutation } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import api from '@/lib/api'
 import {
@@ -9,7 +9,8 @@ import {
   Loader2,
   PlayCircle,
 } from 'lucide-react'
-import type { Period, PeriodCheckResponse } from '@/types/period'
+import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import type { PeriodCheckResponse } from '@/types/period'
 
 const STATUS_META = {
   pass: { icon: CheckCircle, cls: 'text-green-600 bg-green-50', label: '通过' },
@@ -19,24 +20,9 @@ const STATUS_META = {
 
 export default function AIPeriodCheckerPage() {
   const navigate = useNavigate()
-  const [periodId, setPeriodId] = useState('')
+  const { periodId, periods, selectPeriod } = useCurrentPeriod()
   const [result, setResult] = useState<PeriodCheckResponse | null>(null)
   const [error, setError] = useState('')
-
-  const { data: periodsData } = useQuery<{ periods: Period[] }>({
-    queryKey: ['periods'],
-    queryFn: async () => {
-      const { data } = await api.get('/periods')
-      return data
-    },
-  })
-  const periods = periodsData?.periods || []
-
-  useEffect(() => {
-    if (!periodId && periods.length > 0) {
-      setPeriodId(periods[0].id)
-    }
-  }, [periods, periodId])
 
   const mutation = useMutation({
     mutationFn: async (pid: string) => {
@@ -71,7 +57,7 @@ export default function AIPeriodCheckerPage() {
         <select
           value={periodId}
           onChange={(e) => {
-            setPeriodId(e.target.value)
+            selectPeriod(e.target.value)
             setResult(null)
           }}
           className="rounded-md border px-3 py-1.5 text-sm"
@@ -108,7 +94,7 @@ export default function AIPeriodCheckerPage() {
         </div>
       )}
 
-      {result && (
+      {result && result.period_id === periodId && (
         <div className="space-y-4">
           {/* Verdict banner */}
           <div

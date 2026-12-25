@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { CheckCircle, XCircle } from 'lucide-react'
 import JournalFilters from './JournalFilters'
 import { journalError } from './journal'
@@ -21,13 +22,14 @@ function fmt(n: number | string): string {
 
 export default function BankReconcile() {
   const [accountId, setAccountId] = useState('')
-  const [periodId, setPeriodId] = useState('')
+  const { periodId, selectPeriod } = useCurrentPeriod()
 
   const reconMut = useMutation({
     mutationFn: (body: { account_id: string; period_id: string }) =>
       api.post<ReconData>('/bank-reconcile', body),
   })
-  const data = reconMut.data?.data
+  const forCurrentPeriod = reconMut.variables?.period_id === periodId
+  const data = forCurrentPeriod ? reconMut.data?.data : undefined
 
   function handleReconcile() {
     reconMut.mutate({ account_id: accountId, period_id: periodId })
@@ -46,7 +48,7 @@ export default function BankReconcile() {
             accountId={accountId}
             periodId={periodId}
             onAccount={(id) => { setAccountId(id); reconMut.reset() }}
-            onPeriod={(period) => { setPeriodId(period?.id ?? ''); reconMut.reset() }}
+            onPeriod={(period) => { if (period) selectPeriod(period.id); reconMut.reset() }}
           />
           <button onClick={handleReconcile} disabled={!accountId || !periodId || reconMut.isPending} className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 disabled:opacity-50">
             {reconMut.isPending ? '对账中...' : '开始对账'}
@@ -54,8 +56,8 @@ export default function BankReconcile() {
         </div>
       </div>
 
-      {reconMut.isError && <p role="alert" className="text-red-600">{journalError(reconMut.error)}</p>}
-      {reconMut.isIdle && (
+      {forCurrentPeriod && reconMut.isError && <p role="alert" className="text-red-600">{journalError(reconMut.error)}</p>}
+      {(!forCurrentPeriod || reconMut.isIdle) && (
         <div className="rounded-lg border bg-card p-12 text-center text-muted-foreground">
           <p className="text-lg">请选择银行科目和会计期间开始对账</p>
         </div>
