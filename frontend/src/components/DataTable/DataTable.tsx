@@ -28,6 +28,7 @@ interface DataTableProps<T> {
   rowActions?: (row: T) => ReactNode
   onRowClick?: (row: T) => void
   selectable?: boolean
+  canSelectRow?: (row: T) => boolean
   selectedRows?: string[]
   onSelectionChange?: (ids: string[]) => void
   getId?: (row: T) => string
@@ -43,6 +44,7 @@ export function DataTable<T extends { id?: unknown }>({
   rowActions,
   onRowClick,
   selectable,
+  canSelectRow,
   selectedRows = [],
   onSelectionChange,
   getId = (row) => (String(row.id)) || '',
@@ -52,14 +54,15 @@ export function DataTable<T extends { id?: unknown }>({
   footer,
   emptyMessage = '暂无数据',
 }: DataTableProps<T>) {
-  const allSelected = data.length > 0 && data.every((row) => selectedRows.includes(getId(row)))
+  const eligible = canSelectRow ? data.filter(canSelectRow) : data
+  const allSelected = eligible.length > 0 && eligible.every((row) => selectedRows.includes(getId(row)))
   const someSelected = selectedRows.length > 0 && !allSelected
 
   const handleSelectAll = () => {
     if (allSelected) {
       onSelectionChange?.([])
     } else {
-      onSelectionChange?.(data.map((row) => getId(row)))
+      onSelectionChange?.(eligible.map((row) => getId(row)))
     }
   }
 
@@ -118,6 +121,8 @@ export function DataTable<T extends { id?: unknown }>({
                 <th className="w-10 px-0 py-3 text-center">
                   <input
                     type="checkbox"
+                    aria-label="全选本页可操作记录"
+                    disabled={!eligible.length}
                     checked={allSelected}
                     ref={(el) => {
                       if (el) el.indeterminate = someSelected
@@ -174,6 +179,7 @@ export function DataTable<T extends { id?: unknown }>({
                       <td className="w-10 px-0 py-3 text-center" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
+                          disabled={canSelectRow && !canSelectRow(row)}
                           checked={isSelected}
                           onChange={() => handleSelectRow(id)}
                           className="rounded border-gray-300"
@@ -199,9 +205,9 @@ export function DataTable<T extends { id?: unknown }>({
               })
             )}
           </tbody>
-          {footer && <tfoot className="border-t bg-gray-50">{footer}</tfoot>}
         </table>
       </div>
+      {footer && <div className="border-t bg-gray-50">{footer}</div>}
     </div>
   )
 }

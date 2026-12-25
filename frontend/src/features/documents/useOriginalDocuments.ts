@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { queryOptions, useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import api from '@/lib/api'
 
 // ─── Types ───────────────────────────────────────────
@@ -233,8 +233,8 @@ export function useDeleteDocument() {
 }
 
 // Documents linked to a voucher (VoucherDetail 反查)
-export function useVoucherDocuments(voucherId: string) {
-  return useQuery<PaginatedDocuments>({
+export function voucherDocumentOptions(voucherId: string) {
+  return queryOptions<PaginatedDocuments>({
     queryKey: ['original-documents', 'voucher', voucherId],
     queryFn: async ({ signal }) => {
       // Never treat a partial first page as the entire review packet.
@@ -257,4 +257,8 @@ export function useVoucherDocuments(voucherId: string) {
     },
     enabled: !!voucherId,
   })
+}
+
+export function useVoucherDocuments(voucherId: string) {
+  return useQuery(voucherDocumentOptions(voucherId))
 }
