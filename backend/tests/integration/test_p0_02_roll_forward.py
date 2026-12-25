@@ -7,7 +7,9 @@ from uuid import UUID
 import pytest
 from sqlalchemy import select
 
-from app.models.period import AccountBalance, Period
+from app.models.account import Account
+from app.models.period import AccountBalance, CarryForward, Period
+from app.models.voucher import Voucher
 
 
 async def _open(client, headers, year, month):
@@ -140,3 +142,65 @@ async def test_concurrent_manual_and_automatic_creation_of_next_month(
     assert created.status_code in (201, 409), created.text
     february, = (await async_session.scalars(select(Period).where(Period.month == 2))).all()
     await _assert_balance(client, auth_headers, async_session, {"id": str(february.id)}, cash, (100, 0, 0, 100))
+
+
+@pytest.mark.parametrize("scenario", ["preopened", "reopened", "concurrent"])
+async def test_carry_waits_for_prior_close_and_uses_final_openings(
+    engine, client, async_session, auth_headers, auth_headers_user2, test_cash_account, scenario,
+):
+    if scenario == "concurrent" and engine.dialect.name != "postgresql":
+        pytest.skip("Requires independent PostgreSQL transactions")
+
+    revenue = Account(code="6001", name="主营业务收入", type="revenue", level=1, dc_type="C")
+    profit = Account(code="4103", name="本年利润", type="equity", level=1, dc_type="C")
+    async_session.add_all([revenue, profit])
+    await async_session.commit()
+    template = await client.post("/api/v1/carry-forward/templates", headers=auth_headers, json={
+        "name": "结转损益", "rules": {"from_accounts": [str(revenue.id)], "to_account": str(profit.id)},
+    })
+    assert template.status_code == 201, template.text
+
+    async def carry(period):
+        return await client.post("/api/v1/carry-forward/execute", headers=auth_headers, json={
+            "period_id": period["id"], "template_ids": [template.json()["id"]],
+        })
+
+    june = await _open(client, auth_headers, 2026, 6)
+    await _voucher(client, auth_headers, auth_headers_user2, june, test_cash_account, revenue, 1000)
+    july = await _open(client, auth_headers, 2026, 7)
+    june_url = f"/api/v1/periods/{june['id']}"
+    if scenario == "reopened":
+        for action in ["close", "reopen"]:
+            response = await client.post(f"{june_url}/{action}", headers=auth_headers)
+            assert response.status_code == 200, response.text
+    await _voucher(client, auth_headers, auth_headers_user2, july, test_cash_account, revenue, 400)
+
+    early = await carry(july)
+    assert early.status_code == 409, early.text
+    assert "请先结账 2026 年 6 月" in early.json()["error"]["message"]
+    assert await async_session.scalar(select(CarryForward.id)) is None
+    assert await async_session.scalar(select(Voucher.id).where(Voucher.source == "template")) is None
+    opening = 0 if scenario == "reopened" else -1000
+    await _assert_balance(client, auth_headers, async_session, july, revenue, (opening, 0, 400, opening - 400))
+    await async_session.commit()
+
+    assert (await carry(june)).json()["executed"] == 1
+    close = client.post(f"{june_url}/close", headers=auth_headers)
+    if scenario == "concurrent":
+        closed, result = await asyncio.wait_for(asyncio.gather(close, carry(july)), timeout=15)
+        if result.status_code == 409:  # July obtained the calendar lock first.
+            assert "请先结账" in result.json()["error"]["message"]
+            result = await carry(july)
+    else:
+        closed, result = await close, await carry(july)
+    assert closed.status_code == 200, closed.text
+    assert result.status_code == 200 and result.json()["executed"] == 1, result.text
+
+    closed = await client.post(f"/api/v1/periods/{july['id']}/close", headers=auth_headers)
+    assert closed.status_code == 200, closed.text
+    august = (await client.get("/api/v1/periods/current", headers=auth_headers)).json()
+    assert (august["year"], august["month"]) == (2026, 8)
+    await _assert_balance(client, auth_headers, async_session, july, revenue, (0, 400, 400, 0))
+    await _assert_balance(client, auth_headers, async_session, july, profit, (-1000, 0, 400, -1400))
+    await _assert_balance(client, auth_headers, async_session, august, revenue, (0, 0, 0, 0))
+    await _assert_balance(client, auth_headers, async_session, august, profit, (-1400, 0, 0, -1400))
