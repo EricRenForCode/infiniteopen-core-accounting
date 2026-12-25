@@ -44,6 +44,7 @@ from app.schemas.period import (
     PeriodSchema,
 )
 from app.services.carry_forward import build_carry_entries
+from app.services.carry_review import CarryReview, carry_accounts, review_carry
 from app.services.working_period import default_period
 from app.services.voucher_numbering import lock_period_for_write, save_numbered_voucher
 from app.services.voucher_validation import VoucherValidationError
@@ -289,6 +290,7 @@ class _CloseChecks:
     chain: list[Period]
     period_issue: str | None
     trial_issue: str | None
+    carry: CarryReview
     drafts: int
     submitted: int
     rejected: int
@@ -310,7 +312,7 @@ class _CloseChecks:
 
 
 async def _prepare_close(
-    db: AsyncSession, period: Period, *, lock: bool = False,
+    db: AsyncSession, period: Period, *, lock: bool = False, show_amounts: bool = False,
 ) -> _CloseChecks:
     """Use identical blocking conditions in preflight and the locked transaction."""
     issue, chain = await _prepare_roll_forward(db, period, lock=lock, create_next=True)
@@ -326,6 +328,7 @@ async def _prepare_close(
     trial = await _trial_balance(db, period.id)
     return _CloseChecks(
         chain=chain, period_issue=issue, trial_issue=trial["issue"],
+        carry=await review_carry(db, period, show_amounts=show_amounts),
         drafts=counts.get("draft", 0), audited=counts.get("audited", 0),
         submitted=counts.get("submitted", 0), rejected=counts.get("rejected", 0),
     )
@@ -429,7 +432,7 @@ async def close_period(
         raise HTTPException(status_code=404, detail="Period not found")
 
     checks = await _prepare_close(db, period, lock=True)
-    issue = checks.period_issue or checks.unposted_issue or checks.trial_issue
+    issue = checks.period_issue or checks.unposted_issue or checks.trial_issue or checks.carry.issue
     if issue:
         raise HTTPException(status_code=409, detail=issue)
 
@@ -732,6 +735,14 @@ async def list_carry_templates(
     ]
 
 
+def _validate_carry_policy(body: dict) -> None:
+    rules = body.get("rules", {})
+    if not isinstance(rules, dict):
+        raise HTTPException(status_code=400, detail="结转规则应为对象")
+    if "required_on_close" in rules and not isinstance(rules["required_on_close"], bool):
+        raise HTTPException(status_code=400, detail="required_on_close 必须是布尔值")
+
+
 @carry_forward_router.post("/templates", status_code=201)
 async def create_carry_template(
     body: dict,
@@ -744,6 +755,8 @@ async def create_carry_template(
     if not name:
         raise HTTPException(status_code=400, detail="模板名称不能为空")
 
+    _validate_carry_policy(body)
+    await _lock_calendar(db)
     template = CarryTemplate(
         name=name,
         description=body.get("description"),
@@ -772,6 +785,8 @@ async def update_carry_template(
     _: bool = Depends(require_permission("period:close")),
 ) -> dict:
     """Update a carry-forward template."""
+    _validate_carry_policy(body)
+    await _lock_calendar(db)
     result = await db.execute(
         select(CarryTemplate).where(CarryTemplate.id == template_id)
     )
@@ -840,19 +855,10 @@ async def execute_carry_forward(
             raise HTTPException(status_code=409, detail=f"结转模板 {template.name} 已停用")
 
         rules = template.rules if isinstance(template.rules, dict) else {}
-        from_accounts = rules.get("from_accounts")
-        to_account_id = rules.get("to_account")
-        if not isinstance(from_accounts, list) or not from_accounts or not to_account_id:
-            raise HTTPException(status_code=400, detail=f"结转模板 {template.name} 缺少来源或目标科目")
-
-        # Lock the snapshots used to build the voucher, including its destination.
         try:
-            source_ids = list(dict.fromkeys(UUID(value) for value in from_accounts))
-            target_id = UUID(to_account_id)
-        except (ValueError, TypeError, AttributeError):
-            raise HTTPException(status_code=400, detail="结转模板科目 ID 无效")
-        if target_id in source_ids:
-            raise HTTPException(status_code=400, detail="结转来源不能包含目标科目")
+            source_ids, target_id = carry_accounts(rules)
+        except VoucherValidationError as exc:
+            raise HTTPException(status_code=400, detail=f"结转模板 {template.name}：{exc}") from exc
 
         result = await db.execute(
             select(AccountBalance)
@@ -958,7 +964,7 @@ async def check_period_before_close(
     checks = []
     pass_count = warn_count = fail_count = 0
 
-    review = await _prepare_close(db, period)
+    review = await _prepare_close(db, period, show_amounts="ledger:read" in permissions)
 
     # 1–2. Unposted and unaudited vouchers, excluding soft-deleted drafts.
     outstanding = []
@@ -1042,31 +1048,8 @@ async def check_period_before_close(
     s6, d6 = await bank_reconciliation_check(db, period_id)
     checks.append({"id": 6, "name": "银行未达账", "status": s6, "detail": d6})
 
-    # An extra execution of one template cannot cover a different one.
-    executed = exists(
-        select(CarryForward.id)
-        .join(Voucher, Voucher.id == CarryForward.voucher_id)
-        .where(
-            CarryForward.period_id == period_id,
-            CarryForward.template_id == CarryTemplate.id,
-            Voucher.status == "posted",
-            Voucher.deleted_at.is_(None),
-        )
-    )
-    templates = (await db.execute(
-        select(CarryTemplate.name, executed)
-        .where(CarryTemplate.is_enabled.is_(True))
-        .order_by(CarryTemplate.sort_order, CarryTemplate.name)
-    )).all()
-    pending = [name for name, done in templates if not done]
-    checks.append({
-        "id": 7, "name": "结转模板执行", "status": "warn" if pending else "pass",
-        "detail": (
-            f"{len(pending)} 项结转模板无有效结转凭证，请核对是否需要执行" if pending
-            else f"已执行 {len(templates)} 项结转" if templates else "无结转模板"
-        ),
-        "items": pending,
-    })
+    # 7. The same residuals block the actual close under the period lock.
+    checks.append(review.carry.check())
 
     # 8. Tax accrual
     s8, d8 = "warn", "请确认本月税金已计提（所得税、增值税等）"
