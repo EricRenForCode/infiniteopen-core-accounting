@@ -1,5 +1,6 @@
 import { queryOptions, useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { postWithDocumentReview } from './postWithDocumentReview'
 
 // ─── Types ───────────────────────────────────────────
 
@@ -208,7 +209,7 @@ export function useCreateVoucherDraft() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async ({ id, body }: { id: string; body: DraftPeriod }) => {
-      const { data } = await api.post<{ voucher_id: string; voucher_no: string; message: string }>(
+      const { data } = await postWithDocumentReview<{ voucher_id: string; voucher_no: string; message: string }>(
         `/original-documents/${id}/create-voucher-draft`, body,
       )
       return data
@@ -227,7 +228,7 @@ export function useLinkVoucher() {
   const invalidate = useInvalidateDocuments()
   return useMutation({
     mutationFn: async ({ id, voucherId }: { id: string; voucherId: string }) => {
-      const { data } = await api.post<OriginalDocument>(`/original-documents/${id}/link-voucher`, {
+      const { data } = await postWithDocumentReview<OriginalDocument>(`/original-documents/${id}/link-voucher`, {
         voucher_id: voucherId,
       })
       return data

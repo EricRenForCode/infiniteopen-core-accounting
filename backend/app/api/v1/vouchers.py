@@ -45,6 +45,7 @@ from app.schemas.voucher import (
     VoucherListParams,
     VoucherResponse,
 )
+from app.services.document_duplicates import check_document_link
 from app.services.voucher_numbering import (
     MAX_VOUCHER_NO_LENGTH,
     lock_period_for_write,
@@ -332,6 +333,9 @@ async def create_voucher(
             raise HTTPException(status_code=409, detail="票据日期已变更，请刷新并核对后重试")
         if doc.issue_date != body.date and not body.confirm_date_change:
             raise HTTPException(status_code=409, detail="凭证日期与票据日期不同，请核对并确认后重试")
+        await check_document_link(
+            db, doc, voucher.id, current_user.id, body.confirmed_duplicate_voucher_ids,
+        )
         doc.voucher_id = voucher.id
         doc.status = "voucher_created"
     return await _commit_review_change(db, voucher)

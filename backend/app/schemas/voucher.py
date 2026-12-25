@@ -87,6 +87,7 @@ class CreateVoucherRequest(BaseModel):
     original_document_id: Optional[UUID] = None
     issue_date: Optional[Date] = None
     confirm_date_change: bool = False
+    confirmed_duplicate_voucher_ids: list[UUID] = Field(default_factory=list)
     attachments: int = Field(default=0, ge=0)
     entries: List[VoucherEntrySchema] = Field(..., min_length=2)
 

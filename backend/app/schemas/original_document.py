@@ -59,12 +59,14 @@ class CreateVoucherDraftRequest(BaseModel):
     voucher_date: date
     issue_date: date | None
     confirm_date_change: StrictBool = False
+    confirmed_duplicate_voucher_ids: list[UUID] = Field(default_factory=list)
 
 
 class LinkVoucherRequest(BaseModel):
     """POST /original-documents/{id}/link-voucher body."""
 
     voucher_id: UUID
+    confirmed_duplicate_voucher_ids: list[UUID] = Field(default_factory=list)
 
 
 class OriginalDocumentListParams(BaseModel):
