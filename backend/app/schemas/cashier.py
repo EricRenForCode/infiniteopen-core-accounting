@@ -146,8 +146,8 @@ class FixedAssetCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     category: str = Field(..., min_length=1, max_length=50)
     purchase_date: date
-    purchase_amount: Decimal = Field(..., gt=0)
-    salvage_value: Decimal = Decimal("0")
+    purchase_amount: Decimal = Field(..., gt=0, max_digits=18, decimal_places=2)
+    salvage_value: Decimal = Field(Decimal("0"), ge=0, max_digits=18, decimal_places=2)
     useful_life_months: int = Field(..., gt=0)
     depreciation_method: str = Field(default="straight", pattern="^(straight|double_declining|sum_of_years)$")
     dept_id: Optional[UUID] = None
@@ -158,8 +158,9 @@ class FixedAssetUpdate(BaseModel):
     code: Optional[str] = Field(None, min_length=1, max_length=20)
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     category: Optional[str] = Field(None, min_length=1, max_length=50)
-    purchase_amount: Optional[Decimal] = Field(None, gt=0)
-    salvage_value: Optional[Decimal] = None
+    purchase_date: Optional[date] = None
+    purchase_amount: Optional[Decimal] = Field(None, gt=0, max_digits=18, decimal_places=2)
+    salvage_value: Optional[Decimal] = Field(None, ge=0, max_digits=18, decimal_places=2)
     useful_life_months: Optional[int] = Field(None, gt=0)
     depreciation_method: Optional[str] = Field(None, pattern="^(straight|double_declining|sum_of_years)$")
     dept_id: Optional[UUID] = None
@@ -184,6 +185,9 @@ class FixedAssetResponse(BaseModel):
     dept_id: Optional[UUID] = None
     created_at: datetime
     depreciation_status: Optional[str] = None
+    disposal_date: Optional[date] = None
+    disposal_amount: Optional[Decimal] = None
+    disposal_period_id: Optional[UUID] = None
 
     model_config = {"from_attributes": True}
 
@@ -218,7 +222,7 @@ class DisposeRequest(BaseModel):
     """POST /fixed-assets/{id}/dispose request."""
     period_id: UUID
     disposal_date: date
-    disposal_amount: Decimal = Decimal("0")
+    disposal_amount: Decimal = Field(Decimal("0"), ge=0, max_digits=18, decimal_places=2)
 
 
 class AssetReportResponse(BaseModel):
@@ -229,5 +233,6 @@ class AssetReportResponse(BaseModel):
     total_accumulated_depreciation: Decimal
     total_net_value: Decimal
     legacy_balance_count: int = 0
+    undated_disposal_count: int = 0
     by_category: List[dict]  # {category, count, original, depreciation, net}
     by_status: List[dict]    # {status, count, net_value}

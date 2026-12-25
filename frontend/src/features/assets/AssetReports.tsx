@@ -7,6 +7,7 @@ interface AssetReport {
   period: { year: number; month: number }
   total_assets: number
   legacy_balance_count: number
+  undated_disposal_count: number
   total_original_value: number
   total_accumulated_depreciation: number
   total_net_value: number
@@ -66,6 +67,11 @@ export default function AssetReports() {
           {data.legacy_balance_count > 0 && (
             <p role="status" className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-800">
               {data.legacy_balance_count} 张旧卡片缺少本期折旧明细。报表保留了原累计金额，请对照历史记录核实。
+            </p>
+          )}
+          {data.undated_disposal_count > 0 && (
+            <p role="status" className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-800">
+              {data.undated_disposal_count} 张旧卡片缺少处置日期，暂按卡片现有状态统计，请核实历史状态。
             </p>
           )}
           {/* Summary Cards */}
