@@ -107,3 +107,16 @@ it('uses the selected open month and the entered date and proceeds for disposal'
   fireEvent.change(screen.getByRole('combobox', { name: '折旧期间' }), { target: { value: 'may' } })
   expect(await screen.findByRole('button', { name: '处置设备' })).toBeDisabled()
 })
+
+it('requires manual confirmation before filling a gap ahead of existing charges', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {} })
+  renderCard('catch_up_review')
+  const button = await screen.findByRole('button', { name: '核对并补提' })
+  fireEvent.click(button)
+  expect(post).not.toHaveBeenCalled()
+  fireEvent.click(button)
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/fixed-assets/asset-id/depreciate', {
+    period_id: 'jun', confirm_catch_up: true,
+  }))
+})

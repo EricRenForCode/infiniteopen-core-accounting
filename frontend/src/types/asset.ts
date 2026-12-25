@@ -11,7 +11,9 @@ export interface FixedAsset {
   useful_life_months: number
   depreciation_method: DepreciationMethodValue
   depreciation_status?: 'available' | 'recorded' | 'legacy_review' | 'later_recorded'
-    | 'closed' | 'before_purchase' | 'inactive' | 'fully_depreciated' | null
+    | 'closed' | 'before_purchase' | 'inactive' | 'fully_depreciated'
+    | 'earlier_missing' | 'expired_review' | 'catch_up_review' | null
+  missing_depreciation_month?: string | null
   disposal_date?: string | null
   disposal_amount?: string | null
   disposal_period_id?: string | null
