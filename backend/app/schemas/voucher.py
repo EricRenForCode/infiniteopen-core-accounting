@@ -1,6 +1,6 @@
 """Voucher request/response schemas (§3.3, §3.4)."""
 
-from datetime import date, datetime
+from datetime import date as Date, datetime
 from decimal import Decimal
 from typing import List, Optional
 from pydantic import BaseModel, Field, model_validator
@@ -81,7 +81,7 @@ class VoucherEntryResponse(BaseModel):
 class CreateVoucherRequest(BaseModel):
     """POST /vouchers request body (§3.3)."""
 
-    date: date
+    date: Date
     period_id: UUID
     attachments: int = Field(default=0, ge=0)
     entries: List[VoucherEntrySchema] = Field(..., min_length=2)
@@ -101,7 +101,7 @@ class CreateVoucherRequest(BaseModel):
 class UpdateVoucherRequest(BaseModel):
     """PUT /vouchers/{id} request body — only draft vouchers."""
 
-    date: Optional[date] = None
+    date: Optional[Date] = None
     attachments: Optional[int] = Field(None, ge=0)
     entries: Optional[List[VoucherEntrySchema]] = None
 
@@ -111,7 +111,7 @@ class VoucherResponse(BaseModel):
 
     id: UUID
     voucher_no: str
-    date: date
+    date: Date
     period_id: UUID
     attachments: int
     status: str
@@ -136,8 +136,8 @@ class VoucherListParams(BaseModel):
     page_size: int = Field(default=20, ge=1, le=100)
     sort: str = Field(default="date")
     order: str = Field(default="desc", pattern="^(asc|desc)$")
-    date_from: Optional[date] = None
-    date_to: Optional[date] = None
+    date_from: Optional[Date] = None
+    date_to: Optional[Date] = None
     status: Optional[str] = None
     keyword: Optional[str] = None
     period_id: Optional[UUID] = None
@@ -154,8 +154,8 @@ class ExportVoucherRequest(BaseModel):
     """GET /vouchers/export query params."""
 
     format: str = Field(default="excel", pattern="^(excel|pdf)$")
-    date_from: Optional[date] = None
-    date_to: Optional[date] = None
+    date_from: Optional[Date] = None
+    date_to: Optional[Date] = None
     status: Optional[str] = None
     keyword: Optional[str] = None
     period_id: Optional[UUID] = None
