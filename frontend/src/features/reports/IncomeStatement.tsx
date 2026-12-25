@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSearch } from '@tanstack/react-router'
 import api from '@/lib/api'
@@ -14,15 +15,10 @@ import type {
 function fmt(n: number | string): string {
   const val = typeof n === 'string' ? parseFloat(n) : n
   if (isNaN(val)) return '—'
-  return Math.abs(val).toLocaleString('zh-CN', {
+  return val.toLocaleString('zh-CN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })
-}
-
-function isNegative(n: number | string): boolean {
-  const val = typeof n === 'string' ? parseFloat(n) : n
-  return val < 0
 }
 
 export default function IncomeStatementPage() {
@@ -114,10 +110,10 @@ export default function IncomeStatementPage() {
           </thead>
           <tbody>
             {data.sections.map(
-              (section: BalanceSheetSection, si: number) => (
-                <>
+              (section: BalanceSheetSection) => (
+                <Fragment key={section.label}>
                   {/* Section label */}
-                  <tr key={`h-${si}`} className="bg-muted/20">
+                  <tr className="bg-muted/20">
                     <td
                       colSpan={colCount}
                       className="py-1.5 pl-4 font-semibold text-xs text-muted-foreground"
@@ -126,45 +122,25 @@ export default function IncomeStatementPage() {
                     </td>
                   </tr>
                   {/* Items */}
-                  {section.items.map(
-                    (item: BalanceSheetItem, ii: number) => {
-                      const neg = isNegative(item.closing)
-                      return (
-                        <tr
-                          key={`${si}-${ii}`}
-                          className="border-b border-dashed last:border-b-0 hover:bg-gray-50/30"
-                        >
-                          <td className="py-1.5 pl-8">
-                            {item.name}
-                            {neg && (
-                              <span className="text-xs text-muted-foreground ml-1">
-                                (减)
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-1.5 pr-3 text-right tabular-nums">
-                            {neg
-                              ? `-${fmt(item.closing)}`
-                              : fmt(item.closing)}
-                          </td>
-                          {hasPrior && (
-                            <td className="py-1.5 pr-3 text-right tabular-nums text-muted-foreground">
-                              {item.prior != null
-                                ? isNegative(item.prior)
-                                  ? `-${fmt(item.prior)}`
-                                  : fmt(item.prior)
-                                : '—'}
-                            </td>
-                          )}
-                          <td className="py-1.5 pr-2 text-right tabular-nums text-muted-foreground">
-                            {neg
-                              ? `-${fmt(item.opening)}`
-                              : fmt(item.opening)}
-                          </td>
-                        </tr>
-                      )
-                    },
-                  )}
+                  {section.items.map((item: BalanceSheetItem) => (
+                    <tr
+                      key={item.name}
+                      className="border-b border-dashed last:border-b-0 hover:bg-gray-50/30"
+                    >
+                      <td className="py-1.5 pl-8">{item.name}</td>
+                      <td className="py-1.5 pr-3 text-right tabular-nums">
+                        {fmt(item.closing)}
+                      </td>
+                      {hasPrior && (
+                        <td className="py-1.5 pr-3 text-right tabular-nums text-muted-foreground">
+                          {item.prior != null ? fmt(item.prior) : '—'}
+                        </td>
+                      )}
+                      <td className="py-1.5 pr-2 text-right tabular-nums text-muted-foreground">
+                        {fmt(item.opening)}
+                      </td>
+                    </tr>
+                  ))}
                   {/* Subtotal */}
                   <tr className="border-t font-medium">
                     <td className="py-1.5 pl-8">小计</td>
@@ -182,7 +158,7 @@ export default function IncomeStatementPage() {
                       {fmt(section.subtotal.opening)}
                     </td>
                   </tr>
-                </>
+                </Fragment>
               ),
             )}
 

@@ -1048,6 +1048,78 @@ async def balance_sheet(
     )
 
 
+# Account prefixes take precedence over the two fallback rows, even when
+# the specific line (e.g. income tax) comes later in the printed statement.
+_INCOME_SECTIONS = {
+    "一、营业收入": {"6001": "营业收入", "6051": "其他业务收入"},
+    "减：营业成本": {
+        "6401": "营业成本", "6402": "其他业务成本", "6403": "税金及附加",
+        "6601": "销售费用", "6602": "管理费用", "6603": "财务费用",
+        "6701": "信用减值损失", "expense": "其他费用",
+    },
+    "加：其他收益": {
+        "6111": "投资收益", "6101": "公允价值变动收益",
+        "6301": "营业外收入", "revenue": "其他收益",
+    },
+    "减：营业外支出": {"6711": "营业外支出"},
+    "减：所得税费用": {"6801": "所得税费用"},
+}
+
+
+def _income_activity(period_ids: set[UUID]):
+    """Signed monthly activity, excluding posted carry entries and their reversals."""
+    from sqlalchemy import func
+    from app.models.account import Account
+    from app.models.period import AccountBalance, CarryForward
+
+    # A template can also create ordinary business vouchers. Only the recorded
+    # carry voucher and its posted reversal chain are closing adjustments.
+    posted = (
+        Voucher.period_id.in_(period_ids),
+        Voucher.status.in_(("posted", "reversed")),
+        Voucher.deleted_at.is_(None),
+    )
+    carry = (
+        select(Voucher.id.label("voucher_id"))
+        .join(CarryForward, CarryForward.voucher_id == Voucher.id)
+        .where(*posted, CarryForward.period_id == Voucher.period_id)
+        .cte("income_carry", recursive=True)
+    )
+    # UNION deduplicates vouchers even if a carry has multiple source records.
+    carry = carry.union(
+        select(Voucher.id)
+        .join(carry, Voucher.reversed_voucher_id == carry.c.voucher_id)
+        .where(*posted)
+    )
+    adjustments = (
+        select(
+            Voucher.period_id, VoucherEntry.account_id,
+            func.sum(VoucherEntry.credit_amount - VoucherEntry.debit_amount).label("net"),
+        )
+        .join(VoucherEntry, VoucherEntry.voucher_id == Voucher.id)
+        .join(carry, carry.c.voucher_id == Voucher.id)
+        .group_by(Voucher.period_id, VoucherEntry.account_id)
+        .subquery()
+    )
+
+    # Read snapshots and adjustments in one statement so a concurrent carry
+    # cannot appear on only one side. Preserve activity from snapshot-only data.
+    net = AccountBalance.current_credit - AccountBalance.current_debit
+    return (
+        select(
+            Account.code, Account.type, AccountBalance.period_id,
+            (net - func.coalesce(adjustments.c.net, 0)).label("amount"),
+        )
+        .join(AccountBalance, AccountBalance.account_id == Account.id)
+        .outerjoin(
+            adjustments,
+            (adjustments.c.account_id == AccountBalance.account_id)
+            & (adjustments.c.period_id == AccountBalance.period_id),
+        )
+        .where(Account.type.in_(("revenue", "expense")), AccountBalance.period_id.in_(period_ids))
+    )
+
+
 @statement_router.get("/income", response_model=IncomeStatementResponse)
 async def income_statement(
     period_id: UUID = Query(...),
@@ -1056,336 +1128,68 @@ async def income_statement(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("report:read")),
 ) -> IncomeStatementResponse:
-    """利润表 — income / profit & loss statement (§3.7).
+    """利润表 — monthly activity, calendar YTD and the previous month's activity."""
+    from app.models.period import Period
 
-    Computes: 营业收入 → 营业利润 → 利润总额 → 净利润.
-    Shows current period and cumulative (year-to-date) amounts.
-    """
-    from app.models.period import AccountBalance, Period
-    from app.models.account import Account as AccountModel
-
-    # 1. Get period
-    period_result = await db.execute(
-        select(Period).where(Period.id == period_id)
-    )
-    period = period_result.scalar_one_or_none()
-    if not period:
+    period = await db.get(Period, period_id)
+    if period is None:
         raise HTTPException(status_code=404, detail="会计期间不存在")
 
-    # 2. Get all enabled revenue/expense accounts with balances for this period
-    rows_result = await db.execute(
-        select(AccountModel, AccountBalance)
-        .outerjoin(
-            AccountBalance,
-            (AccountBalance.account_id == AccountModel.id)
-            & (AccountBalance.period_id == period_id),
-        )
-        .where(
-            AccountModel.is_enabled == True,
-            AccountModel.type.in_(["revenue", "expense"]),
-        )
-        .order_by(AccountModel.code)
+    # December is a comparison month for January, never part of January's YTD.
+    prior_year, prior_month = (
+        (period.year, period.month - 1) if period.month > 1 else (period.year - 1, 12)
     )
-    rows = rows_result.all()
-
-    template = {"name": "一般企业", "id": "default"}
-
-    # Build account->balance lookup
-    balance_map: dict[str, tuple[AccountModel, AccountBalance | None]] = {}
-    for acct, bal in rows:
-        balance_map[str(acct.id)] = (acct, bal)
-
-    # 2b. Prior period balances (上期对比列, P6) — None if no prior period.
-    if period.month == 1:
-        prior_year, prior_month = period.year - 1, 12
-    else:
-        prior_year, prior_month = period.year, period.month - 1
-    prior_period = (
-        await db.execute(
-            select(Period).where(
-                Period.year == prior_year, Period.month == prior_month
-            )
+    periods = await db.execute(
+        select(Period.id, Period.year, Period.month).where(
+            ((Period.year == period.year) & (Period.month <= period.month))
+            | ((Period.year == prior_year) & (Period.month == prior_month))
         )
-    ).scalar_one_or_none()
-    prior_bal_map: dict[str, AccountBalance] = {}
-    if prior_period is not None:
-        prior_rows = await db.execute(
-            select(AccountBalance).where(
-                AccountBalance.period_id == prior_period.id
-            )
-        )
-        prior_bal_map = {
-            str(b.account_id): b for b in prior_rows.scalars().all()
-        }
-    has_prior = prior_period is not None
+    )
+    month_ids = {(year, month): pid for pid, year, month in periods}
+    prior_id = month_ids.get((prior_year, prior_month))
+    year_ids = {pid for (year, month), pid in month_ids.items() if year == period.year}
 
-    assigned_ids: set[str] = set()
-
-    # 3. 本期金额 (current period only) — this period's activity (current_*).
-    #    revenue → positive (credit side), expense → positive on debit side.
-    def _net_amount(acct: AccountModel, bal: AccountBalance | None) -> Decimal:
-        if bal is None:
-            return Decimal("0")
-        if acct.type == "revenue":
-            return bal.current_credit - bal.current_debit
-        else:  # expense
-            return bal.current_debit - bal.current_credit
-
-    # 本年累计 (year-to-date) — opening (prior periods this year) + current = closing.
-    def _cumulative_amount(acct: AccountModel, bal: AccountBalance | None) -> Decimal:
-        if bal is None:
-            return Decimal("0")
-        if acct.type == "revenue":
-            return bal.closing_credit - bal.closing_debit
-        else:
-            return bal.closing_debit - bal.closing_credit
-
-    # 4. Template definition
-    income_template = [
-        {
-            "label": "一、营业收入",
-            "items": [
-                {
-                    "name": "营业收入",
-                    "prefixes": ["6001"],
-                    "sign": 1,
-                },  # 主营业务收入
-                {
-                    "name": "其他业务收入",
-                    "prefixes": ["6051"],
-                    "sign": 1,
-                },
-            ],
-        },
-        {
-            "label": "减：营业成本",
-            "items": [
-                {
-                    "name": "营业成本",
-                    "prefixes": ["6401"],
-                    "sign": -1,
-                },  # 主营业务成本
-                {
-                    "name": "其他业务成本",
-                    "prefixes": ["6402"],
-                    "sign": -1,
-                },
-                {
-                    "name": "税金及附加",
-                    "prefixes": ["6403"],
-                    "sign": -1,
-                },
-                {
-                    "name": "销售费用",
-                    "prefixes": ["6601"],
-                    "sign": -1,
-                },
-                {
-                    "name": "管理费用",
-                    "prefixes": ["6602"],
-                    "sign": -1,
-                },
-                {
-                    "name": "财务费用",
-                    "prefixes": ["6603"],
-                    "sign": -1,
-                },
-                {
-                    "name": "信用减值损失",
-                    "prefixes": ["6701"],
-                    "sign": -1,
-                },
-                {
-                    "name": "其他费用",
-                    "prefixes": [],
-                    "sign": -1,
-                    "catch_all": "expense",
-                },
-            ],
-        },
-        {
-            "label": "加：其他收益",
-            "items": [
-                {
-                    "name": "投资收益",
-                    "prefixes": ["6111"],
-                    "sign": 1,
-                },
-                {
-                    "name": "公允价值变动收益",
-                    "prefixes": ["6101"],
-                    "sign": 1,
-                },
-                {
-                    "name": "营业外收入",
-                    "prefixes": ["6301"],
-                    "sign": 1,
-                },
-                {
-                    "name": "其他收益",
-                    "prefixes": [],
-                    "sign": 1,
-                    "catch_all": "revenue",
-                },
-            ],
-        },
-        {
-            "label": "减：营业外支出",
-            "items": [
-                {
-                    "name": "营业外支出",
-                    "prefixes": ["6711"],
-                    "sign": -1,
-                },
-            ],
-        },
-        {
-            "label": "减：所得税费用",
-            "items": [
-                {
-                    "name": "所得税费用",
-                    "prefixes": ["6801"],
-                    "sign": -1,
-                },
-            ],
-        },
-    ]
-
-    # 5. Build result
-    result_sections: list[StatementSection] = []
-    running_total_current = Decimal("0")
-    running_total_cumulative = Decimal("0")
-    running_total_prior = Decimal("0")
-    # Stage totals for key subtotals
-    revenue_total = Decimal("0")
-    revenue_cumulative = Decimal("0")
-    revenue_prior = Decimal("0")
-
-    for tmpl_section in income_template:
-        section_items: list[StatementItem] = []
-        section_current = Decimal("0")
-        section_cumulative = Decimal("0")
-        section_prior = Decimal("0")
-
-        for item_def in tmpl_section["items"]:
-            item_current = Decimal("0")
-            item_cumulative = Decimal("0")
-            item_prior = Decimal("0")
-            prefixes = item_def.get("prefixes", [])
-            catch_all = item_def.get("catch_all")
-            sign = item_def.get("sign", 1)
-
-            if prefixes:
-                for aid, (acct, bal) in balance_map.items():
-                    if aid in assigned_ids:
-                        continue
-                    if any(acct.code.startswith(p) for p in prefixes):
-                        amt = _net_amount(acct, bal)
-                        cum = _cumulative_amount(acct, bal)
-                        item_current += amt
-                        item_cumulative += cum
-                        item_prior += _net_amount(acct, prior_bal_map.get(aid))
-                        assigned_ids.add(aid)
-            elif catch_all:
-                for aid, (acct, bal) in balance_map.items():
-                    if aid in assigned_ids:
-                        continue
-                    if catch_all == "expense" and acct.type != "expense":
-                        continue
-                    if catch_all == "revenue" and acct.type != "revenue":
-                        continue
-                    amt = _net_amount(acct, bal)
-                    cum = _cumulative_amount(acct, bal)
-                    item_current += amt
-                    item_cumulative += cum
-                    item_prior += _net_amount(acct, prior_bal_map.get(aid))
-                    assigned_ids.add(aid)
-
-            # Apply sign: revenue items already positive, expense items already negative
-            # sign indicates whether this is an add(+) or subtract(-) line in the P&L
-            display_current = item_current * sign if sign == 1 else abs(item_current) * sign
-            display_cumulative = item_cumulative * sign if sign == 1 else abs(item_cumulative) * sign
-            display_prior = item_prior * sign if sign == 1 else abs(item_prior) * sign
-
-            section_items.append(StatementItem(
-                name=item_def["name"],
-                closing=display_current,
-                opening=display_cumulative,
-                prior=display_prior if has_prior else None,
-            ))
-            section_current += display_current
-            section_cumulative += display_cumulative
-            section_prior += display_prior
-
-        running_total_current += section_current
-        running_total_cumulative += section_cumulative
-        running_total_prior += section_prior
-
-        # Track revenue subtotal for display
-        if tmpl_section["label"] == "一、营业收入":
-            revenue_total = section_current
-            revenue_cumulative = section_cumulative
-            revenue_prior = section_prior
-
-        subtotal = {
-            "closing": str(section_current),
-            "opening": str(section_cumulative),
-        }
-        if has_prior:
-            subtotal["prior"] = str(section_prior)
-        result_sections.append(StatementSection(
-            label=tmpl_section["label"],
-            items=section_items,
-            subtotal=subtotal,
-        ))
-
-    # 6. Compute key totals: 营业利润, 利润总额, 净利润
-    # These are running totals from the sections
-    net_profit_current = running_total_current
-    net_profit_cumulative = running_total_cumulative
-
-    totals = {
-        "revenue": {
-            "closing": str(revenue_total),
-            "opening": str(revenue_cumulative),
-        },
-        "operating_profit": {
-            "closing": str(
-                revenue_total
-                + sum(
-                    Decimal(s.subtotal["closing"]) for s in result_sections
-                    if "营业成本" in s.label
-                )
-            ),
-            "opening": str(
-                revenue_cumulative
-                + sum(
-                    Decimal(s.subtotal["opening"]) for s in result_sections
-                    if "营业成本" in s.label
-                )
-            ),
-        },
-        "net_profit": {
-            "closing": str(net_profit_current),
-            "opening": str(net_profit_cumulative),
-        },
+    # Preserve the API column names: closing = 本期, opening = 本年累计.
+    columns = ("closing", "opening", "prior") if prior_id else ("closing", "opening")
+    amounts = {
+        key: {column: Decimal("0") for column in columns}
+        for items in _INCOME_SECTIONS.values() for key in items
     }
-    if has_prior:
-        totals["revenue"]["prior"] = str(revenue_prior)
-        totals["operating_profit"]["prior"] = str(
-            revenue_prior
-            + sum(
-                Decimal(s.subtotal["prior"]) for s in result_sections
-                if "营业成本" in s.label and "prior" in s.subtotal
-            )
-        )
-        totals["net_profit"]["prior"] = str(running_total_prior)
+    rows = await db.execute(_income_activity(set(month_ids.values())))
+    for code, account_type, pid, amount in rows:
+        line = amounts[code[:4]] if code[:4] in amounts else amounts[account_type]
+        # Credit minus debit is the signed contribution to profit for both
+        # revenues and expenses, including refunds on either side.
+        if pid == period_id:
+            line["closing"] += amount
+        if pid in year_ids:
+            line["opening"] += amount
+        if pid == prior_id:
+            line["prior"] += amount
 
+    def subtotal(keys):
+        return {
+            column: str(sum((amounts[key][column] for key in keys), Decimal("0")))
+            for column in columns
+        }
+
+    sections = [
+        StatementSection(
+            label=label,
+            items=[StatementItem(name=name, **amounts[key]) for key, name in items.items()],
+            subtotal=subtotal(items),
+        )
+        for label, items in _INCOME_SECTIONS.items()
+    ]
     return IncomeStatementResponse(
         period={"year": period.year, "month": period.month},
-        template=template,
-        sections=result_sections,
-        totals=totals,
+        template={"name": "一般企业", "id": "default"},
+        sections=sections,
+        totals={
+            "revenue": subtotal(_INCOME_SECTIONS["一、营业收入"]),
+            "operating_profit": subtotal(amounts.keys() - {"6301", "6711", "6801"}),
+            "net_profit": subtotal(amounts),
+        },
     )
 
 
