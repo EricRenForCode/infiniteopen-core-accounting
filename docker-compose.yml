@@ -1,10 +1,8 @@
-# Core Accounting — Docker Compose (Development)
-# Usage:
-#   docker compose up -d             # Start all services
-#   docker compose up -d db redis    # Start infrastructure only
-#   docker compose down -v           # Teardown (removes volumes)
-
-version: "3.9"
+# Local infrastructure only. Keep the development project separate from production.
+# docker compose -p core-accounting-dev up -d db redis
+# docker compose -p core-accounting-dev stop
+# Older dev installs can select their existing project with -p after checking its volumes.
+name: core-accounting-dev
 
 services:
   # ── PostgreSQL 15 ──────────────────────────────────────
@@ -18,7 +16,7 @@ services:
     # uvicorn, pytest, a DB GUI) can connect, while dodging the default 5432
     # that other local stacks grab. Container-to-container still uses db:5432.
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -33,7 +31,7 @@ services:
     # Published on a non-default host port (see db note above); dodges the
     # default 6379 other local stacks grab. Container-to-container uses redis:6379.
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
       - redisdata:/data
     healthcheck:

@@ -65,6 +65,10 @@ detect_public_url() {
     return
   fi
   local port="${NGINX_PORT:-80}"
+  if [[ "$port" == 127.0.0.1:* ]]; then
+    printf 'http://core-accounting.private:%s' "${port#*:}"
+    return
+  fi
   local ip=""
   if command -v hostname >/dev/null 2>&1; then
     ip="$(hostname -I 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i !~ /^127\./ && $i !~ /:/) {print $i; exit}}' || true)"
@@ -204,7 +208,7 @@ require_env_keys() {
 
 browser_url() {
   local public="$1"
-  local port="$2"
+  local port="${2##*:}"
   case "$public" in
     http://core-accounting.private|http://core-accounting.private:*)
       if [[ "$port" == "80" ]]; then
@@ -242,11 +246,11 @@ if [[ "$WRITE_ENV_ONLY" == "0" ]]; then
   fi
 fi
 
-if [[ -n "${NGINX_PORT:-}" && ! "$NGINX_PORT" =~ ^[0-9]+$ ]]; then
-  die "NGINX_PORT must be a number."
+if [[ -n "${NGINX_PORT:-}" && ! "$NGINX_PORT" =~ ^(127[.]0[.]0[.]1:)?[0-9]+$ ]]; then
+  die "NGINX_PORT must be a number or 127.0.0.1:PORT."
 fi
-if [[ -n "${BACKEND_PORT:-}" && ! "$BACKEND_PORT" =~ ^[0-9]+$ ]]; then
-  die "BACKEND_PORT must be a number."
+if [[ -n "${BACKEND_PORT:-}" && ! "$BACKEND_PORT" =~ ^(127[.]0[.]0[.]1:)?[0-9]+$ ]]; then
+  die "BACKEND_PORT must be a number or 127.0.0.1:PORT."
 fi
 
 CREATED=0
@@ -334,7 +338,7 @@ EOF
 
 if [[ "$UI" != "$PUBLIC" ]]; then
   cat <<EOF
-  No LAN address was detected, so startup recorded PUBLIC_URL=${PUBLIC}.
+  Using a local browser address. Startup recorded PUBLIC_URL=${PUBLIC}.
   Open the Web UI above on this machine. Same-origin requests do not need that name to resolve.
   For a domain or another host, re-run with PUBLIC_URL=https://your.domain ./scripts/install.sh
 
@@ -360,11 +364,11 @@ AI and OCR are optional. The app runs without them; those features stay unavaila
 
   Stop:     docker compose -f docker-compose.prod.yml stop
   Start:    docker compose -f docker-compose.prod.yml start
-  Update:   git pull && ./scripts/install.sh
-  Backup:   ./backups/backup.sh
+  Update:   Follow document/upgrade-guide.md (back up before pulling).
+  Backup:   See document/backup-restore.md for a full snapshot (database, uploads, .env).
   Logs:     docker compose -f docker-compose.prod.yml logs -f
 
 Data lives in this Compose project's named Docker volumes. Keep the same checkout directory and COMPOSE_PROJECT_NAME when updating. 'stop' and 'down' keep volumes; 'down -v' deletes them.
 
-This stack speaks HTTP. Terminate TLS in a proxy in front of Nginx and set PUBLIC_URL to the https origin.
+Direct API host port: $(read_env BACKEND_PORT). Restrict access to that port. This stack speaks HTTP. Terminate TLS in a proxy in front of Nginx and set PUBLIC_URL to the https origin.
 EOF

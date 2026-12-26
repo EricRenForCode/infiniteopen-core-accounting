@@ -18,9 +18,9 @@ Chinese accounting system UI built with React 19, Vite 8, and TypeScript.
 
 ## Prerequisites
 
-- Node.js 18+
-- pnpm 9+ (this repo is pnpm-based — a `pnpm-lock.yaml` is committed; do **not** use `npm install`, it corrupts pnpm's `node_modules`)
-- Backend running at `http://localhost:8000`
+- Node.js 22.13+
+- pnpm 10, matching CI and the Docker build. Keep the committed `pnpm-lock.yaml`.
+- Backend running at `http://127.0.0.1:8000`
 
 ### Getting pnpm (via Corepack)
 
@@ -40,7 +40,7 @@ As a fallback, the standalone installer also works: `curl -fsSL https://get.pnpm
 
 ```bash
 cd frontend
-pnpm install          # or: corepack pnpm install
+pnpm install --frozen-lockfile
 ```
 
 ### 2. Start the development server
@@ -116,28 +116,14 @@ frontend/
 | `pnpm test:coverage` | Run tests with coverage report |
 | `pnpm format` | Format source files with Prettier |
 
-## Route Overview
+## API and deployment
 
-| Section | Path | Status |
-|---|---|---|
-| Dashboard | `/` | Implemented |
-| Login | `/login` | Implemented |
-| Vouchers | `/vouchers/*` | Placeholder |
-| Ledgers | `/ledgers/*` | Placeholder |
-| Reports | `/reports/*` | Placeholder |
-| Period | `/period/*` | Placeholder |
-| Cashier | `/cashier/*` | Placeholder |
-| Assets | `/assets/*` | Placeholder |
-| AI | `/ai/*` | Placeholder |
-| Admin | `/admin/*` | Placeholder |
-
-## Environment
-
-The frontend connects to the backend API at `http://localhost:8000` by default (configured in the Axios client). Make sure the backend is running before using the app.
-
-To run everything together via Docker Compose:
+Axios uses `/api/v1` on the same origin. Vite proxies `/api` to `http://127.0.0.1:8000` during development. If you start the API on another port, set the target when starting Vite.
 
 ```bash
-# From the project root
-docker compose up -d --profile full
+DEV_API_TARGET=http://127.0.0.1:8002 pnpm dev
 ```
+
+Check [the proxied health endpoint](http://localhost:5173/api/v1/health) for `db` and `redis` both reporting `ok`. The development build can log in with the local test account. Never point it at production.
+
+The [production installer](../document/deployment-guide.md) builds the frontend with [the Nginx Dockerfile](../deploy/nginx/Dockerfile). Nginx serves the static files and proxies `/api` to the backend container. `DEV_API_TARGET` has no effect on production routing.

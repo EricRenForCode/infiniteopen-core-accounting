@@ -24,71 +24,23 @@ Enterprise-grade Chinese accounting system API built with FastAPI.
 
 ## Quick Start
 
-### 1. Start infrastructure with Docker Compose
-
-From the project root (`core-accounting/`):
+Follow the [local development steps](../README.md#本地开发启动) for initial setup and the AI read-only grants. The commands below assume a new checkout and a separate development database.
 
 ```bash
-docker compose up -d db redis
-```
-
-This starts PostgreSQL on `:5432` and Redis on `:6379`.
-
-### 2. Set up environment variables
-
-```bash
+# From the repository root. Keep any existing backend/.env.
+test -f backend/.env || cp backend/.env.example backend/.env
+docker compose -p core-accounting-dev up -d --wait db redis
 cd backend
-cp .env.example .env
-```
-
-Edit `.env` and update the key values:
-
-| Variable | What to set |
-|---|---|
-| `DATABASE_URL` | `postgresql+asyncpg://accounting:accounting@localhost:5432/core_accounting` |
-| `AI_READONLY_DATABASE_URL` | `postgresql+asyncpg://accounting:accounting@localhost:5432/core_accounting` |
-| `JWT_SECRET` | Run `openssl rand -hex 32` and paste the output |
-| `DEEPSEEK_API_KEY` | Your DeepSeek API key (for AI features) |
-| `DEEPSEEK_MODEL` | `deepseek-chat` |
-| `DEEPSEEK_FALLBACK_MODEL` | `deepseek-chat` |
-
-### 3. Install dependencies
-
-```bash
-uv sync              # creates .venv and installs from uv.lock
-uv sync --extra dev  # add the test/dev tools (pytest, etc.)
-```
-
-`uv` manages the virtual environment for you — no manual `venv`/`activate`
-needed. Prefix commands with `uv run` to execute them inside it.
-
-### 4. Run database migrations
-
-```bash
+# Replace JWT_SECRET and the accounting_ro password in .env first.
+uv sync --extra dev
 uv run alembic upgrade head
-```
-
-### 5. Start the development server
-
-```bash
+uv run python seed.py
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-The API is now live at [http://localhost:8000](http://localhost:8000).
+The host connects to PostgreSQL at `127.0.0.1:5433` and Redis at `127.0.0.1:6380`. The container ports `5432` and `6379` are internal. Use `accounting_ro` for `AI_READONLY_DATABASE_URL`. Never use the database owner for the read-only connection.
 
-- Swagger UI: [http://localhost:8000/docs](http://localhost:8000/docs)
-- ReDoc: [http://localhost:8000/redoc](http://localhost:8000/redoc)
-- Health check: [http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health)
-
-## Running with Docker (full stack)
-
-To run backend, frontend, DB, Redis, and Celery worker together:
-
-```bash
-docker compose up -d --profile full
-```
-
-The backend will be at `:8000` and frontend at `:5173`.
+Open [Swagger UI](http://localhost:8000/docs), [ReDoc](http://localhost:8000/redoc) or [health](http://localhost:8000/api/v1/health). Start the web client separately using the [frontend instructions](../frontend/README.md). For the complete production stack follow the [deployment guide](../document/deployment-guide.md).
 
 ## Project Structure
 
@@ -125,15 +77,7 @@ backend/
 
 ## Creating the initial admin user
 
-After migrations, seed an admin user manually via SQL:
-
-```sql
--- Generate password hash first:
--- python -c "from passlib.context import CryptContext; pwd = CryptContext(schemes=['bcrypt'], bcrypt__rounds=12); print(pwd.hash('your_password'))"
-
-INSERT INTO users (id, username, password_hash, display_name, role_id, is_enabled)
-VALUES (gen_random_uuid(), 'admin', '$2b$12$...', '系统管理员', '<admin_role_uuid>', true);
-```
+`uv run python seed.py` initializes roles, the administrator and reference accounts. Only the local development setup uses `admin / admin123`. The production installer generates a unique password and runs migrations and seeding on startup. Re-running the installer preserves existing admin credentials.
 
 ## Useful Commands
 
@@ -150,12 +94,4 @@ uv run pytest --cov=app
 
 ### 财务回归测试（PostgreSQL）
 
-在 `backend/` 下指定独立测试库运行。库名须以 `ca_test_` 开头，测试用户需要该库的建 schema 权限。
-
-```bash
-createdb ca_test_finance
-CA_TEST_POSTGRES_URL=postgresql+asyncpg://localhost/ca_test_finance \
-  uv run pytest -q -k 'test_p0_ or test_balance_posting'
-```
-
-每个用例创建独立 schema，执行 Alembic 迁移，结束后删除该 schema。未提供 `CA_TEST_POSTGRES_URL` 时，测试仍使用内存 SQLite。并发锁和数据库约束应在 PostgreSQL 上验证。
+参见[根目录开发检查](../README.md#开发检查)。测试使用 `CA_TEST_POSTGRES_URL` 指向 `ca_test_*` 专用数据库。每个用例会创建独立 schema、执行迁移，结束时删除该 schema。未设置时默认使用 SQLite。

@@ -16,7 +16,9 @@ cd infiniteopen-core-accounting
 ./scripts/install.sh
 ```
 
-脚本会生成 `.env`、构建并启动 Web、API、PostgreSQL、Redis、Celery 与 Nginx，然后打印访问地址和初始管理员密码。说明见 [生产部署](#生产部署)。本机开发请走 [本地开发启动](#本地开发启动)，两条路径使用不同的 Compose 项目，数据卷互不影响。
+新装时脚本生成根目录 `.env`，启动 Nginx、API、PostgreSQL、Redis 和 Celery，打印访问地址与初始管理员密码。默认发布 HTTP `80` 和 API `8000`。对外开放前请先按[生产部署指南](document/deployment-guide.md)限制直连端口并配置 HTTPS。
+
+**已有账套请先看[升级与回滚](document/upgrade-guide.md)和[备份与恢复](document/backup-restore.md)。** 本机开发使用[独立的开发项目](#本地开发启动)，不要复用生产项目名。
 
 ## 产品演示
 
@@ -56,7 +58,9 @@ cd infiniteopen-core-accounting
 
 制单人可从首页的「草稿凭证」或「已退回」打开原单，修改后提交审核。另一名有审核权限的用户从「待审核」进入，核对后通过或填写驳回意见。原单保留每次退回的原因、审核人和时间。草稿、待审核、已退回及已审核但尚未记账的凭证都会阻止结账。
 
-升级时先在 `backend` 运行 `uv run alembic upgrade head`，再同步更新前后端。迁移 `008` 保留已有草稿。使用 API 的客户端在创建或修改凭证时可传 `submit_for_review: true` 一并送审，省略时保存为草稿。已有草稿或退回稿由制单人调用 `POST /api/v1/vouchers/{id}/submit` 进入 `submitted`。审核人仅可对待审核凭证调用 `/audit` 或 `/reject`，驳回需提交 `{"reason":"请补齐票据"}`。通过 `original_document_id` 关联原票时同时传入核对过的 `issue_date`，无票据日期请传 `null`。改期需在用户确认后传 `confirm_date_change: true`。存在待审、退回或历史退回记录时，迁移会阻止降级到 `007`，以保留审核数据。
+生产 Docker 由 API 容器自动迁移。本机开发在 `backend/` 执行 `uv run alembic upgrade head`。迁移 `008` 保留已有草稿，`009` 新增固定资产处置历史。已有处置记录时不能直接降回 `008`，详见[升级说明](document/upgrade-guide.md)。
+
+使用 API 的客户端在创建或修改凭证时可传 `submit_for_review: true` 一并送审，省略时保存为草稿。已有草稿或退回稿由制单人调用 `POST /api/v1/vouchers/{id}/submit` 进入 `submitted`。审核人仅可对待审核凭证调用 `/audit` 或 `/reject`，驳回需提交 `{"reason":"请补齐票据"}`。通过 `original_document_id` 关联原票时同时传入核对过的 `issue_date`，无票据日期请传 `null`。改期需在用户确认后传 `confirm_date_change: true`。存在待审、退回或历史退回记录时，迁移会阻止降级到 `007`，以保留审核数据。
 
 ## 本地部署与数据边界
 
@@ -72,21 +76,23 @@ cd infiniteopen-core-accounting
 
 ### 1. 准备工具并获取代码
 
-需要 Git、Docker 与 Docker Compose、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js 22.13+（或满足项目依赖要求的更新版本）与 pnpm 9+。前端使用 pnpm 锁文件。
+需要 Git、Docker 与 Docker Compose、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js 22.13+（或满足项目依赖要求的更新版本）与 pnpm 10。前端使用 pnpm 锁文件。
 
 ```bash
 git clone https://github.com/EricRenForCode/infiniteopen-core-accounting.git
 cd infiniteopen-core-accounting
-docker compose up -d db redis
-cp backend/.env.example backend/.env
+test -f backend/.env || cp backend/.env.example backend/.env
+docker compose -p core-accounting-dev up -d --wait db redis
 ```
 
-当前开发 Compose 将 PostgreSQL 映射到宿主机 **5433**，Redis 映射到 **6380**。编辑 `backend/.env`，使本机运行的后端使用以下地址：
+开发 Compose 默认项目名为 `core-accounting-dev`。命令显式指定 `-p`，避免继承生产的 `COMPOSE_PROJECT_NAME`。若此前用目录名运行过开发库，先用 `docker compose ls -a` 和 `docker volume ls` 核实数据卷，确认独立后再沿用旧项目名。切换项目名会选择另一组卷。
+
+开发 PostgreSQL 和 Redis 仅监听本机 `5433` 和 `6380`。在 `backend/.env` 中核对连接并替换密码占位符。
 
 ```dotenv
-DATABASE_URL=postgresql+asyncpg://accounting:accounting@localhost:5433/core_accounting
-AI_READONLY_DATABASE_URL=postgresql+asyncpg://accounting_ro:YOUR_READONLY_PASSWORD@localhost:5433/core_accounting
-REDIS_URL=redis://localhost:6380/0
+DATABASE_URL=postgresql+asyncpg://accounting:accounting@127.0.0.1:5433/core_accounting
+AI_READONLY_DATABASE_URL=postgresql+asyncpg://accounting_ro:YOUR_READONLY_PASSWORD@127.0.0.1:5433/core_accounting
+REDIS_URL=redis://127.0.0.1:6380/0
 CORS_ORIGINS=["http://localhost:5173"]
 ENVIRONMENT=development
 ```
@@ -107,7 +113,7 @@ uv run python seed.py
 启用财务问答前，还需创建 `.env` 对应的只读数据库账户。在仓库根目录运行：
 
 ```bash
-docker compose exec db psql -U accounting -d core_accounting
+docker compose -p core-accounting-dev exec db psql -U accounting -d core_accounting
 ```
 
 在数据库控制台中执行以下示例，将密码占位符替换为你选择的实际密码，并与 `.env` 保持一致：
@@ -138,140 +144,36 @@ uv run celery -A app.tasks worker --loglevel=info
 在新的终端进入仓库的 `frontend/`：
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-访问 [http://localhost:5173](http://localhost:5173)。默认连接本机 `8000` 端口的后端；如调整端口，请同时核对前端 API 地址与后端 CORS 配置。
+访问 [http://localhost:5173](http://localhost:5173)。Vite 将 `/api` 转发至 `http://127.0.0.1:8000`。浏览器打开 [/api/v1/health](http://localhost:5173/api/v1/health)，确认 `db` 和 `redis` 都是 `ok`。若本机生产栈占用 `8000`，请为开发后端改用 `--port 8002`，前端相应执行 `DEV_API_TARGET=http://127.0.0.1:8002 pnpm dev`。开发模式会尝试测试账户登录，只应连接开发库。
+
+用完后在仓库根目录运行 `docker compose -p core-accounting-dev stop`。开发流程只启动 `db` 和 `redis` 两个容器，前后端按上述步骤在宿主机运行。
 
 ## 生产部署
 
-这条路径给已经装好 Docker 的机器用。它启动完整生产栈：Nginx 上的 Web 界面和 API、FastAPI、Celery、PostgreSQL、Redis。数据库和 Redis 不映射到宿主机端口，只在 Compose 网络内可达。默认沿用 Compose 既有的项目名，使升级能够复用原来的数据库与 Redis 卷。
+| 操作 | 关键步骤 |
+| --- | --- |
+| [全新安装与上线验收](document/deployment-guide.md) | 运行 `./scripts/install.sh`，核对端口、密码、健康状态和制单审核流程 |
+| [已有账套升级与回滚](document/upgrade-guide.md) | 记录版本和项目名，停写、备份、升级，再核对迁移和数据 |
+| [完整备份与灾难恢复](document/backup-restore.md) | 停写后运行 `./backups/backup.sh --full`，在独立空项目恢复数据库、附件和配置 |
 
-软件本身免费。DeepSeek 与阿里云 OCR 仍是外部服务；不填密钥时应用可以启动，对应的 AI / 云端识别不可用。本仓库不包含已经验收的离线模型安装包。
-
-### 前提
-
-- Docker Engine
-- Docker Compose v2（命令是 `docker compose`，不是旧的 `docker-compose`）
-- 克隆仓库时需要 Git
-
-不需要在宿主机安装 Python、Node 或 pnpm。
-
-### 安装
-
-在仓库根目录：
-
-```bash
-git clone https://github.com/EricRenForCode/infiniteopen-core-accounting.git
-cd infiniteopen-core-accounting
-./scripts/install.sh
-```
-
-也可以合成一条命令：
-
-```bash
-git clone https://github.com/EricRenForCode/infiniteopen-core-accounting.git && cd infiniteopen-core-accounting && ./scripts/install.sh
-```
-
-还没有仓库、又希望由脚本自己克隆时：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/EricRenForCode/infiniteopen-core-accounting/master/scripts/install.sh | bash
-```
-
-首次运行会写入根目录 `.env`（权限 `600`，已在 `.gitignore` 中），生成数据库密码、JWT 密钥和初始管理员密码，然后执行 `docker compose -f docker-compose.prod.yml up -d --build`，并等待健康检查。结束时打印：
-
-- Web 地址（默认端口 80）
-- 健康检查 `/api/v1/health` 与 API 文档 `/docs`
-- 首次登录用户 `admin` 和密码（同时记在 `.env` 的 `INITIAL_ADMIN_PASSWORD`）
-
-登录后请立刻修改管理员密码。脚本再次运行不会重置已有管理员。
-
-想指定访问地址或端口时，在第一次运行前加上变量：
-
-```bash
-PUBLIC_URL=https://accounting.example.com NGINX_PORT=80 ./scripts/install.sh
-```
-
-`PUBLIC_URL` 不要使用 `localhost` 或 `127.0.0.1`，生产启动校验会拒绝。界面和 API 由同一个 Nginx 提供，用脚本打印的地址打开即可。若机器没有局域网地址，脚本会把校验用的 `PUBLIC_URL` 写成 `http://core-accounting.private`，并提示用 `http://127.0.0.1` 打开。
-
-手工安装（不经过脚本）时：
-
-```bash
-cp .env.example .env
-# 替换 DB_PASSWORD、DB_RO_PASSWORD、JWT_SECRET、PUBLIC_URL、CORS_ORIGINS、INITIAL_ADMIN_PASSWORD
-docker compose -f docker-compose.prod.yml up -d --build
-```
-
-占位符 `CHANGE_ME` 和默认 JWT 密钥无法通过生产启动校验。密码请用 `openssl rand -hex 32` 生成，避免 `$`、引号和空格。
-
-API 容器启动时会执行迁移、创建只读数据库角色 `accounting_ro`（仅 SELECT，供 AI 查询），并写入基础角色、管理员和会计科目。票据文件保存在名为 `uploads` 的卷里。
-
-升级时沿用原来的目录和 Compose 项目名（包括已有的 `COMPOSE_PROJECT_NAME` 或 `-p` 参数），以便复用原来的数据库与 Redis 卷。安装脚本不会强制更换项目名；使用 `-p` 的已有部署可通过同名的 `COMPOSE_PROJECT_NAME` 运行脚本。若要同时运行独立的开发栈，请为开发栈另指定项目名，例如 `docker compose -p core-accounting-dev up -d db redis`。
-
-开发 Compose 的 `frontend` 服务仍然引用不存在的 `frontend/Dockerfile`，`docker compose --profile full up` 不是生产安装，也不是当前支持的本地开发方式。
-
-### AI 与票据识别
-
-编辑 `.env` 后重新执行安装脚本（已有密钥不会轮换，除非你导出了同名变量）：
-
-```bash
-DEEPSEEK_API_KEY=sk-你的密钥 ./scripts/install.sh
-```
-
-```bash
-ALIYUN_OCR_ACCESS_KEY_ID=你的AccessKeyId \
-ALIYUN_OCR_ACCESS_KEY_SECRET=你的AccessKeySecret \
-./scripts/install.sh
-```
-
-也可以直接改 `.env` 里的 `DEEPSEEK_API_KEY`、`ALIYUN_OCR_ACCESS_KEY_ID`、`ALIYUN_OCR_ACCESS_KEY_SECRET`，再运行 `./scripts/install.sh`。留空或保持 `sk-CHANGE_ME` 时，应用会启动并在日志里警告，对应功能不可用。
-
-### 停止、更新、备份
-
-```bash
-docker compose -f docker-compose.prod.yml stop    # 停止，保留数据卷
-docker compose -f docker-compose.prod.yml start   # 再次启动
-docker compose -f docker-compose.prod.yml logs -f
-```
-
-更新代码并重建：
-
-```bash
-git pull
-./scripts/install.sh
-```
-
-备份与恢复（生产栈需在运行）：
-
-```bash
-./backups/backup.sh
-./backups/backup.sh --restore backups/core_accounting_YYYYMMDD-HHMMSS.sql.gz
-```
-
-备份与恢复默认使用数据库容器中的 `POSTGRES_USER` 和 `POSTGRES_DB`，因此也适用于 `.env` 中自定义的 `DB_USER` / `DB_NAME`；需要临时覆盖时，可在运行备份脚本时显式设置这两个变量。使用自定义 Compose 项目名的部署，备份时也要沿用同一个 `COMPOSE_PROJECT_NAME`。
-
-`docker compose -f docker-compose.prod.yml down` 会删掉容器，但保留数据库、Redis 和上传文件卷。`down -v` 会删掉这些卷，账套数据无法从卷里恢复。
-
-这套栈对外是 HTTP。需要 HTTPS 时，在 Nginx 前面加 TLS 代理，并把 `PUBLIC_URL` 和 `CORS_ORIGINS` 改成浏览器里的 `https://` 源，然后重新运行 `./scripts/install.sh`。
+`./backups/backup.sh` 不带参数时仍只备份数据库。`docker compose down -v` 会删除对应项目的数据卷。请将完整快照加密保存在其他设备，并定期演练恢复。
 
 ## 开发检查
 
-后端，在 `backend/`：
+在 `backend/` 执行 `uv run pytest -q`，默认使用内存 SQLite。并发锁、迁移和数据库约束需要真实 PostgreSQL。首次在仓库根目录为测试创建独立数据库，再运行全套测试。
 
 ```bash
-uv run pytest
+docker compose -p core-accounting-dev exec -T db createdb -U accounting ca_test_finance
+cd backend
+CA_TEST_POSTGRES_URL=postgresql+asyncpg://accounting:accounting@127.0.0.1:5433/ca_test_finance \
+  uv run pytest -q
 ```
 
-前端，在 `frontend/`：
-
-```bash
-pnpm test
-pnpm build
-```
-
-后端测试使用模拟与内存数据库覆盖部分业务逻辑，不替代实际 PostgreSQL、模型服务和企业环境验收。
+测试库名必须以 `ca_test_` 开头，测试用户需有建 schema 权限。不要连接实际账套。前端在 `frontend/` 执行 `pnpm test` 和 `pnpm build`。
 
 ## 仓库结构
 
@@ -279,7 +181,7 @@ pnpm build
 backend/                 FastAPI、财务业务、AI、迁移与测试
 frontend/                React 财务应用
 document/                设计、工程说明与功能规划
-backups/                 数据库备份脚本
+backups/                 数据库及完整快照备份与恢复脚本
 scripts/install.sh       生产环境一条命令安装
 deploy/nginx/Dockerfile  生产前端构建与 Nginx 镜像
 .github/workflows/       CI 配置

@@ -1,94 +1,152 @@
-#!/bin/bash
-# Core Accounting database backup (production Compose project).
-# Usage, from the repository root, with the production stack running:
-#   ./backups/backup.sh
-#   ./backups/backup.sh --restore backups/core_accounting_YYYYMMDD-HHMMSS.sql.gz
-#
-# DB_CONTAINER, when set, uses `docker exec` against that container instead of
-# `docker compose exec` (older installs).
-# Database identifiers default to the running container's POSTGRES_USER/DB,
-# including custom values from .env. Explicit DB_USER/DB_NAME overrides win.
-
+#!/usr/bin/env bash
+# See document/backup-restore.md. Never source a backup's .env as shell code.
 set -euo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BACKUP_DIR="${BACKUP_DIR:-$ROOT/backups}"
 COMPOSE_FILE="${COMPOSE_FILE:-$ROOT/docker-compose.prod.yml}"
-TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-BACKUP_FILE="${BACKUP_DIR}/core_accounting_${TIMESTAMP}.sql.gz"
+STAMP="$(date +%Y%m%d-%H%M%S)"
 
-GREEN='\033[0;32m'
-RED='\033[0;31m'
-NC='\033[0m'
-
-log()  { echo -e "${GREEN}[$(date +%H:%M:%S)]${NC} $*"; }
-error(){ echo -e "${RED}[ERROR]${NC} $*"; exit 1; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+compose() { docker compose -f "$COMPOSE_FILE" "$@"; }
 
 db_exec() {
     if [[ -n "${DB_CONTAINER:-}" ]]; then
-        docker exec -i "${DB_CONTAINER}" "$@"
+        docker exec -i "$DB_CONTAINER" "$@"
     else
-        docker compose -f "${COMPOSE_FILE}" exec -T db "$@"
+        compose exec -T db "$@"
     fi
 }
 
-dump_cmd() {
-    # Expand container variables inside the container, never by sourcing .env
-    # as shell code on the host. Pass operator overrides as literal arguments.
-    db_exec sh -c 'exec pg_dump \
-        -U "${1:-${POSTGRES_USER:-accounting}}" \
-        -d "${2:-${POSTGRES_DB:-core_accounting}}" \
-        --no-owner --no-acl --clean --if-exists' \
-        sh "${DB_USER:-}" "${DB_NAME:-}"
+# Default to the identifiers of the running container, including custom installs.
+dump_db() {
+    db_exec sh -c 'exec pg_dump -U "${1:-${POSTGRES_USER:-accounting}}" \
+        -d "${2:-${POSTGRES_DB:-core_accounting}}" --no-owner --no-acl --clean --if-exists' \
+        sh "${DB_USER:-}" "${DB_NAME:-}" | gzip
 }
 
-restore_cmd() {
-    db_exec sh -c 'exec psql \
-        -U "${1:-${POSTGRES_USER:-accounting}}" \
-        -d "${2:-${POSTGRES_DB:-core_accounting}}"' \
-        sh "${DB_USER:-}" "${DB_NAME:-}"
+sql() {
+    db_exec sh -c 'user=${1:-${POSTGRES_USER:-accounting}}
+        database=${2:-${POSTGRES_DB:-core_accounting}}
+        shift 2
+        exec psql -U "$user" -d "$database" -X -v ON_ERROR_STOP=1 "$@"' \
+        sh "${DB_USER:-}" "${DB_NAME:-}" "$@"
 }
 
-do_backup() {
-    log "Starting database backup..."
-    mkdir -p "${BACKUP_DIR}"
-
-    dump_cmd | gzip > "${BACKUP_FILE}"
-
-    log "Backup saved: ${BACKUP_FILE} ($(du -h "${BACKUP_FILE}" | cut -f1))"
-
-    find "${BACKUP_DIR}" -name "core_accounting_*.sql.gz" -mtime +30 -delete
-    log "Cleaned up backups older than 30 days"
+restore_db() {
+    gzip -dc "$1" | sql --single-transaction -f -
 }
 
-do_restore() {
-    local restore_file="$1"
-    if [[ ! -f "${restore_file}" ]]; then
-        error "File not found: ${restore_file}"
+confirm() {
+    local reply
+    read -r -p "$1 [y/N] " reply || exit 1
+    [[ "$reply" == y || "$reply" == Y ]] || die "Cancelled."
+}
+
+database_backup() {
+    local dir="${BACKUP_DIR:-$ROOT/backups}" file
+    mkdir -p "$dir"
+    file="$dir/core_accounting_$STAMP.sql.gz"
+    echo "Database only. Use --full during maintenance to include uploads and .env." >&2
+    [[ ! -e "$file" ]] || die "Backup already exists: $file"
+    local tmp
+    tmp="$(mktemp "$dir/.dump.XXXXXXXX")"
+    if ! dump_db > "$tmp" || ! gzip -t "$tmp"; then
+        rm -f "$tmp"
+        die "Database backup failed."
     fi
+    mv "$tmp" "$file"
+    echo "Database backup: $file"
+    find "$dir" -maxdepth 1 -name 'core_accounting_*.sql.gz' -mtime +30 -type f -delete
+}
 
-    log "WARNING: This will overwrite current database!"
-    log "Restoring from: ${restore_file}"
-    read -p "Continue? [y/N] " -n 1 -r
-    echo
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        log "Aborted."
-        exit 0
+# Use a one-off container with the production backend's uploads mount and UID.
+# Do not run the API entrypoint (migrations/seed) during a snapshot or restore.
+uploads() {
+    compose run --rm --no-deps -T --entrypoint sh backend -ec 'cd /app/uploads; exec "$@"' sh "$@"
+}
+
+maintenance() {
+    local running
+    [[ -z "${DB_CONTAINER:-}" ]] || die "Full snapshots require Compose, not DB_CONTAINER."
+    [[ -s "$ROOT/.env" ]] || die "Missing $ROOT/.env. Prepare the deployment configuration first."
+    running="$(compose ps --status running --services)"
+    grep -qx db <<<"$running" || die "Start the target Compose db first."
+    if grep -Eq '^(backend|celery-worker)$' <<<"$running"; then
+        die "Stop backend and celery-worker first. See document/backup-restore.md."
     fi
+}
 
-    gunzip -c "${restore_file}" | restore_cmd
+# Generate a fresh manifest with fixed filenames. Never interpret paths from a supplied manifest.
+checksums() (
+    cd "$1"
+    if command -v sha256sum >/dev/null; then
+        sha256sum database.sql.gz uploads.tar.gz .env
+    else
+        shasum -a 256 database.sql.gz uploads.tar.gz .env
+    fi
+)
 
-    log "Restore complete."
+verify() {
+    local dir="$1"
+    [[ -s "$dir/.env" && -f "$dir/SHA256SUMS" ]] || die "Incomplete snapshot: $dir"
+    checksums "$dir" | cmp -s - "$dir/SHA256SUMS" || die "Snapshot checksum mismatch."
+    gzip -t "$dir/database.sql.gz"
+    tar -tzf "$dir/uploads.tar.gz" >/dev/null
+    echo "Snapshot verified: $dir"
+}
+
+full_backup() (
+    local dir="${BACKUP_DIR:-$ROOT/private-backups}" staging final
+    maintenance
+    # A mistyped project name must never create a blank uploads volume on backup.
+    compose ps --all --services | grep -x backend >/dev/null ||
+        die "No deployed backend in this project. Check the project name and uploads volume."
+    mkdir -p "$dir"
+    staging="$(mktemp -d "$dir/.partial.XXXXXXXX")"
+    trap 'rm -f "$staging/database.sql.gz" "$staging/uploads.tar.gz" "$staging/.env" "$staging/SHA256SUMS"; rmdir "$staging"' EXIT
+    final="$dir/core_accounting_${STAMP}_${staging##*.}"
+    cp "$ROOT/.env" "$staging/.env"
+    chmod 600 "$staging/.env"
+    dump_db > "$staging/database.sql.gz"
+    uploads tar -czf - . < /dev/null > "$staging/uploads.tar.gz"
+    checksums "$staging" > "$staging/SHA256SUMS"
+    verify "$staging"
+    mv "$staging" "$final"
+    trap - EXIT
+    echo "Full snapshot (contains secrets): $final"
+)
+
+restore_full() {
+    local dir="$1" empty
+    verify "$dir"
+    maintenance
+    empty="$(sql -Atc "SELECT NOT EXISTS (
+        SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'
+    )" < /dev/null)"
+    [[ "$empty" == t ]] || die "Restore requires an empty database. Use a new Compose project."
+    uploads sh -ec 'test -z "$(ls -A)"' < /dev/null || die "Restore requires an empty uploads volume."
+    confirm "Restore database and uploads to this empty project? Existing .env will be kept."
+    restore_db "$dir/database.sql.gz"
+    uploads tar -xzf - --no-same-owner < "$dir/uploads.tar.gz"
+    echo "Restored database and uploads. Run ./scripts/install.sh and check grants and attachments."
 }
 
 case "${1:-backup}" in
+    backup|--db-only) database_backup ;;
+    --full) full_backup ;;
+    --verify) verify "${2:?Specify a full snapshot directory}" ;;
     --restore)
-        if [[ -z "${2:-}" ]]; then
-            error "Usage: $0 --restore <filename>"
-        fi
-        do_restore "$2"
-        ;;
-    backup|*)
-        do_backup
-        ;;
+        file="${2:?Specify a full snapshot directory or a .sql.gz dump}"
+        if [[ -d "$file" ]]; then
+            restore_full "$file"
+        else
+            [[ -f "$file" ]] || die "Missing dump: $file"
+            gzip -t "$file"
+            confirm "Overwrite current database ONLY? Stop writes and back up first."
+            restore_db "$file"
+            echo "Database restored. Reapply read-only grants before use."
+        fi ;;
+    *) die "Usage: $0 [--db-only | --full | --verify DIR | --restore DIR_OR_SQL_GZ]" ;;
 esac
