@@ -134,8 +134,168 @@ if program == "pg_dump":
     assert actual["program"] == ("psql" if restore else "pg_dump")
     if restore:
         assert actual["sql"] == "-- test restore\n"
+        assert actual["args"][4:] == ["-X", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-f", "-"]
     else:
         assert actual["args"][4:] == ["--no-owner", "--no-acl", "--clean", "--if-exists"]
         archives = list((tmp_path / "dumps").glob("*.sql.gz"))
         assert len(archives) == 1
         assert gzip.decompress(archives[0].read_bytes()) == b"-- test database dump\n"
+
+
+def test_local_project_and_ports_do_not_reuse_production(tmp_path):
+    if not shutil.which("docker") or subprocess.run(
+        ["docker", "compose", "version"], capture_output=True
+    ).returncode:
+        pytest.skip("Requires Compose config rendering only")
+
+    (tmp_path / "backend").mkdir()
+    shutil.copyfile(ROOT / "backend/.env.example", tmp_path / "backend/.env")
+    shutil.copyfile(ROOT / "docker-compose.yml", tmp_path / "docker-compose.yml")
+    config = json.loads(subprocess.check_output(
+        ["docker", "compose", "config", "--format", "json"],
+        cwd=tmp_path, env=deployment_env(), text=True,
+    ))
+    assert config["name"] == "core-accounting-dev"
+    for volume in ("pgdata", "redisdata"):
+        assert config["volumes"][volume]["name"] == f"core-accounting-dev_{volume}"
+    for service, port in (("db", "5433"), ("redis", "6380")):
+        binding, = config["services"][service]["ports"]
+        assert (binding["host_ip"], binding["published"]) == ("127.0.0.1", port)
+
+
+@pytest.fixture
+def snapshot_project(tmp_path):
+    """Use real shell, gzip, tar and SHA-256 tools. Fake only the Docker boundary."""
+    (tmp_path / "backups").mkdir()
+    script = tmp_path / "backups/backup.sh"
+    shutil.copyfile(ROOT / "backups/backup.sh", script)
+    (tmp_path / ".env").write_text("DB_NAME=snapshot_fixture\n")
+    (tmp_path / "uploads").mkdir()
+    docker = tmp_path / "docker"
+    docker.write_text("""#!/bin/sh
+set -eu
+test "$1" = compose
+shift 3
+case "$1" in
+    ps)
+        echo db
+        if [ "$2" = --all ]; then echo "${DEPLOYED-backend}"; else echo "${WRITER:-}"; fi ;;
+    exec)
+        case "$*" in
+            *pg_dump*) echo 'SELECT 1234;'; exit "${DUMP_STATUS:-0}" ;;
+            *-Atc*) echo "${EMPTY:-t}" ;;
+            *psql*) cat > restored.sql; exit "${SQL_STATUS:-0}" ;;
+            *) exit 80 ;;
+        esac ;;
+    run)
+        while [ "$1" != backend ]; do shift; done
+        shift 4
+        cd uploads
+        exec "$@" ;;
+    *) exit 81 ;;
+esac
+""")
+    docker.chmod(0o755)
+
+    def run(*args, ok=True, **extra):
+        env = deployment_env()
+        env.pop("BACKUP_DIR", None)
+        env.update(PATH=str(tmp_path) + os.pathsep + env["PATH"], **extra)
+        result = subprocess.run(
+            ["bash", str(script), *args], cwd=tmp_path, env=env, input="y\n",
+            capture_output=True, text=True,
+        )
+        assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
+        return result
+
+    return run
+
+
+def test_full_snapshot_round_trip(tmp_path, snapshot_project):
+    receipt = tmp_path / "uploads/银行回单.pdf"
+    receipt.write_bytes(b"%PDF-1.4\x00\xff")
+    snapshot_project("--full")
+    snapshot, = (tmp_path / "private-backups").glob("core_accounting_*")
+    assert (snapshot.stat().st_mode & 0o777) == 0o700
+    assert (snapshot / ".env").stat().st_mode & 0o777 == 0o600
+    assert (snapshot / ".env").read_bytes() == (tmp_path / ".env").read_bytes()
+    snapshot_project("--verify", snapshot)
+    snapshot_project("--restore", snapshot, ok=False)  # non-empty uploads
+    receipt.unlink()
+    snapshot_project("--restore", snapshot, EMPTY="f", ok=False)
+    assert not (tmp_path / "restored.sql").exists()
+    snapshot_project("--restore", snapshot, SQL_STATUS="3", ok=False)
+    assert not receipt.exists()
+    (tmp_path / ".env").write_text("DB_NAME=new_target\n")
+    snapshot_project("--restore", snapshot)
+    assert (tmp_path / "restored.sql").read_text() == "SELECT 1234;\n"
+    assert receipt.read_bytes() == b"%PDF-1.4\x00\xff"
+    assert (tmp_path / ".env").read_text() == "DB_NAME=new_target\n"
+
+
+@pytest.mark.parametrize("member", ["database.sql.gz", "uploads.tar.gz", ".env", "SHA256SUMS"])
+def test_bad_snapshot_rejected_before_writing(tmp_path, snapshot_project, member):
+    snapshot_project("--full")
+    snapshot, = (tmp_path / "private-backups").glob("core_accounting_*")
+    (snapshot / member).write_bytes(b"tampered")
+    snapshot_project("--verify", snapshot, ok=False)
+    snapshot_project("--restore", snapshot, ok=False)
+    assert not (tmp_path / "restored.sql").exists()
+
+
+def test_writers_and_failed_dump_never_publish_snapshot(tmp_path, snapshot_project):
+    for service in ("backend", "celery-worker"):
+        snapshot_project("--full", WRITER=service, ok=False)
+    snapshot_project("--full", DEPLOYED="", ok=False)
+    snapshot_project("--full", DUMP_STATUS="1", ok=False)
+    snapshot_project("--db-only", DUMP_STATUS="1", ok=False)
+    assert not list((tmp_path / "private-backups").glob("core_accounting_*"))
+    assert not list((tmp_path / "backups").glob("*.sql.gz"))
+
+
+@pytest.mark.parametrize("value", [None, "", "admin123", "CHANGE_ME", "12345"])
+def test_new_production_admin_requires_explicit_password(monkeypatch, value):
+    from seed import initial_admin_password
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    if value is None:
+        monkeypatch.delenv("INITIAL_ADMIN_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("INITIAL_ADMIN_PASSWORD", value)
+    with pytest.raises(SystemExit, match="INITIAL_ADMIN_PASSWORD"):
+        initial_admin_password()
+
+
+def test_local_admin_and_explicit_production_password(monkeypatch):
+    from seed import initial_admin_password
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("INITIAL_ADMIN_PASSWORD", raising=False)
+    assert initial_admin_password() == "admin123"
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("INITIAL_ADMIN_PASSWORD", "unique-test-fixture")
+    assert initial_admin_password() == "unique-test-fixture"
+
+
+def test_installer_loopback_ports_and_persistent_secrets(tmp_path):
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts/install.sh"
+    shutil.copyfile(ROOT / "scripts/install.sh", script)
+    (tmp_path / "docker-compose.prod.yml").touch()
+    env = {
+        "PATH": os.environ["PATH"],
+        "NGINX_PORT": "127.0.0.1:18080",
+        "BACKEND_PORT": "127.0.0.1:18000",
+    }
+    cmd = ["bash", str(script), "--write-env-only"]
+    subprocess.run(cmd, cwd=tmp_path, env=env, check=True, capture_output=True)
+    config = tmp_path / ".env"
+    values = dict(line.split("=", 1) for line in config.read_text().splitlines() if "=" in line)
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert values["NGINX_PORT"] == env["NGINX_PORT"]
+    assert values["BACKEND_PORT"] == env["BACKEND_PORT"]
+    assert values["PUBLIC_URL"] == "http://core-accounting.private:18080"
+    assert len(values["INITIAL_ADMIN_PASSWORD"]) == 64
+    before = config.read_bytes()
+    subprocess.run(cmd, cwd=tmp_path, env=env, check=True, capture_output=True)
+    assert config.read_bytes() == before

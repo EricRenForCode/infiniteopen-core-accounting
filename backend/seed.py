@@ -93,6 +93,15 @@ async def get_or_create_role(db: AsyncSession, name: str, perms: dict) -> str:
     return rid
 
 
+def initial_admin_password() -> str:
+    password = os.environ.get("INITIAL_ADMIN_PASSWORD", "admin123")
+    if Settings().is_production and (password == "admin123" or "CHANGE_ME" in password):
+        raise SystemExit("Set a unique INITIAL_ADMIN_PASSWORD before installing in production")
+    if len(password.strip()) < 6:
+        raise SystemExit("INITIAL_ADMIN_PASSWORD must be at least 6 characters")
+    return password
+
+
 async def seed():
     engine = create_async_engine(DATABASE_URL)
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -115,12 +124,9 @@ async def seed():
             text("SELECT id FROM users WHERE username = :u"), {"u": "admin"}
         )
         admin_created = False
-        # Production install sets INITIAL_ADMIN_PASSWORD. Dev keeps admin123.
-        # Existing admin passwords are never overwritten.
-        admin_password = os.environ.get("INITIAL_ADMIN_PASSWORD", "admin123")
-        if len(admin_password) < 6:
-            raise SystemExit("INITIAL_ADMIN_PASSWORD must be at least 6 characters")
+        # Reinstalling or restoring must not change the existing password.
         if result.scalar() is None:
+            admin_password = initial_admin_password()
             await db.execute(
                 text("INSERT INTO users (id, username, password_hash, display_name, role_id, is_enabled) VALUES (:id, :username, :ph, :dn, :rid, :enabled)"),
                 {"id": str(uuid4()), "username": "admin", "ph": hash_password(admin_password),

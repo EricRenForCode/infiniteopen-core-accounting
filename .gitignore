@@ -50,3 +50,6 @@ backend/uploads/
 # Database dumps produced by backups/backup.sh
 backups/*.sql
 backups/*.sql.gz
+
+# Private database, uploads and configuration snapshots
+private-backups/

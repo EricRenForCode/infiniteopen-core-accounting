@@ -8,9 +8,8 @@ import { useUserStore } from './stores/userStore'
 import type { Permission } from './lib/constants'
 import './index.css'
 
-// ⚠️ DEV：渲染前恢复已登录用户状态（有 token 但 store 为空）或自动登录。
-// 实现真实 LoginPage 后请删除 devAutoLogin 及其调用。
-async function devAutoLogin() {
+// Restore existing sessions in all builds. Only local development uses the seeded login.
+async function restoreSession() {
   const existingToken = localStorage.getItem('access_token')
 
   // If token exists, restore user from /auth/me (store is empty after refresh)
@@ -30,11 +29,13 @@ async function devAutoLogin() {
       })
       return
     } catch {
-      // Token expired or invalid — clear and fall through to auto-login
+      // Token expired or invalid — clear the local session
       localStorage.removeItem('access_token')
       localStorage.removeItem('refresh_token')
     }
   }
+
+  if (!import.meta.env.DEV) return
 
   // No valid token — auto-login with dev credentials
   try {
@@ -85,7 +86,7 @@ declare module '@tanstack/react-router' {
   }
 }
 
-devAutoLogin().finally(() => {
+restoreSession().finally(() => {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
