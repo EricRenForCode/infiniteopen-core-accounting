@@ -15,6 +15,7 @@ Router map:
 - /ai           → AI features (§3.12)
 - /admin        → system administration (§3.13)
 - /dashboard    → dashboard summary (§3.14)
+- /help         → authenticated guide download
 - /health       → health check (§3.14)
 """
 
@@ -31,6 +32,7 @@ from app.api.v1 import (
     cash_journals,
     dashboard,
     fixed_assets,
+    guide,
     health,
     original_documents,
     periods,
@@ -91,6 +93,8 @@ api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
 
 # §3.14 — Dashboard
 api_router.include_router(dashboard.router, prefix="/dashboard", tags=["dashboard"])
+
+api_router.include_router(guide.router, prefix="/help", tags=["help"])
 
 # §3.14 — Health
 api_router.include_router(health.router, prefix="/health", tags=["health"])

@@ -2,10 +2,20 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { HelpMenu } from '@/components/layout/HelpMenu'
 
-it('opens the guide separately and downloads the same local PDF as the reader', () => {
+const { mode, get } = vi.hoisted(() => ({ mode: { isDemo: false }, get: vi.fn() }))
+vi.mock('@/demo/mode', () => mode)
+vi.mock('@/lib/api', () => ({ default: { get } }))
+
+afterEach(() => {
+  mode.isDemo = false
+  get.mockReset()
+  vi.restoreAllMocks()
+})
+
+it('opens a separate web guide with local illustrations and no public PDF', () => {
   render(<HelpMenu />)
   const help = screen.getByRole('button', { name: '帮助' })
   expect(help).toHaveAttribute('aria-expanded', 'false')
@@ -13,12 +23,9 @@ it('opens the guide separately and downloads the same local PDF as the reader', 
   fireEvent.click(help)
 
   const web = screen.getByRole<HTMLAnchorElement>('link', { name: /查看网页版/ })
-  const pdf = screen.getByRole<HTMLAnchorElement>('link', { name: '下载 PDF' })
   expect(web).toHaveAttribute('href', '/help/user-guide.html')
   expect(web).toHaveAttribute('target', '_blank')
   expect(web.relList.contains('noopener')).toBe(true)
-  expect(pdf).toHaveAttribute('href', '/help/user-guide.pdf')
-  expect(pdf.download).toMatch(/使用指南\.pdf$/)
 
   const html = readFileSync('public' + web.pathname, 'utf8')
   const guide = new DOMParser().parseFromString(html, 'text/html')
@@ -30,9 +37,39 @@ it('opens the guide separately and downloads the same local PDF as the reader', 
     expect(src.origin).toBe(web.origin)
     expect(existsSync('public' + src.pathname), src.pathname).toBe(true)
   }
-  const download = guide.querySelector('a[download]')!.getAttribute('href')!
-  expect(new URL(download, web.href).href).toBe(pdf.href)
-  expect(readFileSync('public' + pdf.pathname).subarray(0, 5).toString()).toBe('%PDF-')
+  expect(guide.querySelector('a[download], a[href$=".pdf"]')).toBeNull()
+  expect(existsSync('public/help/user-guide.pdf')).toBe(false)
+})
+
+it('offers only online reading in demo mode', async () => {
+  mode.isDemo = true
+  render(<HelpMenu />)
+  fireEvent.click(screen.getByRole('button', { name: '帮助' }))
+  expect(screen.queryByText('下载 PDF')).toBeNull()
+  expect(screen.getByRole('link', { name: /查看网页版/ })).toBeVisible()
+  expect(screen.getByText('体验版仅支持在线阅读')).toBeVisible()
+  expect(get).not.toHaveBeenCalled()
+})
+
+it('requests the PDF from the authenticated API and allows retry after failure', async () => {
+  const user = userEvent.setup()
+  const blob = new Blob(['%PDF-'], { type: 'application/pdf' })
+  get.mockResolvedValueOnce({ data: new Blob(['error'], { type: 'text/html' }) })
+    .mockResolvedValueOnce({ data: blob })
+  const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:guide')
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  render(<HelpMenu />)
+  await user.click(screen.getByRole('button', { name: '帮助' }))
+  const download = screen.getByRole('button', { name: '下载 PDF' })
+  expect(get).not.toHaveBeenCalled()
+  await user.click(download)
+  expect(get).toHaveBeenCalledWith('/help/user-guide.pdf', expect.objectContaining({ responseType: 'blob' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('下载失败')
+  expect(click).not.toHaveBeenCalled()
+  await user.click(download)
+  expect(createUrl).toHaveBeenCalledWith(blob)
+  expect(click).toHaveBeenCalledOnce()
+  expect(click.mock.contexts[0]).toHaveProperty('download', 'Core-Accounting-财务人员使用指南.pdf')
 })
 
 it('supports keyboard access, Escape, tabbing out and outside clicks', async () => {

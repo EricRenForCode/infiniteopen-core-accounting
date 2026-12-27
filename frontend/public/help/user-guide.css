@@ -960,28 +960,6 @@ dialog img {
     --img: 100%;
   }
 }
-.toolbar .pdf {
-  margin-left: auto;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--teal);
-  white-space: nowrap;
-}
-.toolbar .pdf:hover {
-  text-decoration: underline;
-}
-.toolbar #print {
-  margin: 0;
-  white-space: nowrap;
-}
-@media screen and (max-width: 680px) {
-  .toolbar .pdf {
-    font-size: 13px;
-  }
-  .toolbar #print {
-    display: none;
-  }
-}
 @media screen and (max-width: 359px) {
   .toolbar .logo svg {
     display: none;

@@ -14,10 +14,6 @@
     document.body.classList.remove('menu')
     nav.setAttribute('aria-expanded', 'false')
   }
-  $('#print').onclick = () => {
-    document.body.classList.remove('onlyList')
-    window.print()
-  }
   addEventListener('afterprint', () => document.body.classList.remove('onlyList'))
   q.oninput = () => {
     const text = q.value.toLowerCase().replace(/\s/g, '')
