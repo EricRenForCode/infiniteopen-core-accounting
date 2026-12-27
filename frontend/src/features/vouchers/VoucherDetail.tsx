@@ -250,7 +250,7 @@ export default function VoucherDetail() {
       </button>
 
       <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-3">
+        <div className={isDemo ? 'flex flex-wrap items-center gap-3' : 'flex items-center gap-3'}>
           <h2 className="text-2xl font-bold font-mono">{voucher.voucher_no}</h2>
           <StatusBadge status={voucher.status} label={VoucherStatusLabels[voucher.status] || voucher.status} />
         </div>
@@ -325,7 +325,7 @@ export default function VoucherDetail() {
       {/* Entries Table */}
       <div className="rounded-lg border bg-card mb-4 overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full">
+          <table className={isDemo ? 'w-full min-w-[44rem]' : 'w-full'}>
             <thead>
               <tr className="border-b bg-gray-50">
                 <th className="w-10 px-3 py-2.5 text-center text-xs font-medium text-muted-foreground">#</th>

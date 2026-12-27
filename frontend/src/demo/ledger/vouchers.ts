@@ -158,7 +158,7 @@ function transition(state: DemoState, voucher: Voucher, action: string, body: un
     ensure(voucher.creator_id !== actor.id, '制单人不可审核或退回自己的凭证', 403)
     if (action === 'reject') {
       const reason = label((body as { reason?: string })?.reason, '驳回原因', 500)
-      voucher.rejections.push({
+      voucher.rejections.unshift({
         id: crypto.randomUUID(), reviewer_id: actor.id, reviewer_name: actor.display_name,
         reason, rejected_at: now,
       })
