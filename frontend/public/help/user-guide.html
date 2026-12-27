@@ -1,0 +1,1590 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Core Accounting · 财务人员使用指南</title>
+    <link rel="stylesheet" href="user-guide.css" />
+  </head>
+  <body>
+    <div class="toolbar">
+      <button type="button" id="navToggle" aria-controls="side" aria-expanded="false">☰　目录</button
+      ><a href="#top"
+        ><span class="logo"
+          ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+            <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+            <path
+              d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+              stroke="#f5ffff"
+              stroke-width="1.6"
+              stroke-linejoin="round"
+            /></svg
+          >Core Accounting</span
+        ></a
+      ><span>财务人员使用指南</span>
+    </div>
+    <aside id="side">
+      <label for="search">按工作内容查找</label
+      ><input id="search" type="search" placeholder="搜索章节或按钮名称" autocomplete="off" />
+      <div id="matches" aria-live="polite"></div>
+      <nav>
+        <div class="group">
+          <div class="gt">入门与启账</div>
+          <a href="#p01"><b>01</b><span>登录并选对工作期间</span></a
+          ><a href="#p02"><b>02</b><span>练习一笔办公用品采购</span></a
+          ><a href="#p03"><b>03</b><span>建账前核对科目和期初</span></a>
+        </div>
+        <div class="group">
+          <div class="gt">日常凭证</div>
+          <a href="#p04"><b>04</b><span>从原始票据生成凭证草稿</span></a
+          ><a href="#p05"><b>05</b><span>手工录入和保存凭证</span></a
+          ><a href="#p06"><b>06</b><span>审核凭证与退回修改</span></a
+          ><a href="#p07"><b>07</b><span>记账并按状态更正</span></a>
+        </div>
+        <div class="group">
+          <div class="gt">查账与对账</div>
+          <a href="#p08"><b>08</b><span>从余额追查到原始凭证</span></a
+          ><a href="#p09"><b>09</b><span>查看三张报表并导出</span></a
+          ><a href="#p10"><b>10</b><span>登记收付并做银行对账</span></a
+          ><a href="#p11"><b>11</b><span>建立资产卡片并计提折旧</span></a>
+        </div>
+        <div class="group">
+          <div class="gt">AI 辅助</div>
+          <a href="#p12"><b>12</b><span>选择 AI 工具并确认数据范围</span></a
+          ><a href="#p13"><b>13</b><span>用中文问账并验证结果</span></a
+          ><a href="#p14"><b>14</b><span>生成分录建议和解读报表</span></a>
+        </div>
+        <div class="group">
+          <div class="gt">月末处理</div>
+          <a href="#p15"><b>15</b><span>运行期末检查并处理异常</span></a
+          ><a href="#p16"><b>16</b><span>执行结转和结账</span></a
+          ><a href="#p17"><b>17</b><span>月末核对单与常见问题</span></a>
+        </div>
+      </nav>
+    </aside>
+    <main>
+      <article id="top" class="cover">
+        <div class="mast">
+          <svg viewBox="0 0 240 230" aria-hidden="true" class="motif" fill="none">
+            <g stroke="#46837b" stroke-width="1">
+              <path
+                d="M0 0V230M40 0V230M80 0V230M120 0V230M160 0V230M200 0V230M240 0V230M0 30H240M0 70H240M0 110H240M0 150H240M0 190H240"
+              />
+            </g>
+            <g fill="#91dec1">
+              <path
+                d="M0 150h40v40H0zM40 110h40v40H40zM80 110h40v40H80zM120 70h40v40h-40zM160 30h40v40h-40z"
+              />
+            </g>
+            <path fill="#e7bd71" d="M200 30h40v40h-40z" />
+            <path stroke="#dcf6ee" stroke-width="2.5" d="M0 211h60v-38h40v-1h40v-42h40v-39h60" /></svg
+          ><span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          >
+          <h1>财务人员使用指南</h1>
+          <p>
+            从一张办公用品采购凭证开始，练习制单、审核、记账，再用明细账、利润表和 AI 问账核对同一笔金额。
+          </p>
+        </div>
+        <div class="index">
+          <div class="index-title">
+            <strong>按任务查阅</strong><span>点击章节标题跳转　 /　 右侧为页码</span>
+          </div>
+          <div class="cols">
+            <div>
+              <div class="group">
+                <div class="gt">入门与启账</div>
+                <a href="#p01"><b>01</b><span>登录并选对工作期间</span><i>02</i></a
+                ><a href="#p02"><b>02</b><span>练习一笔办公用品采购</span><i>03</i></a
+                ><a href="#p03"><b>03</b><span>建账前核对科目和期初</span><i>04</i></a>
+              </div>
+              <div class="group">
+                <div class="gt">日常凭证</div>
+                <a href="#p04"><b>04</b><span>从原始票据生成凭证草稿</span><i>05</i></a
+                ><a href="#p05"><b>05</b><span>手工录入和保存凭证</span><i>06</i></a
+                ><a href="#p06"><b>06</b><span>审核凭证与退回修改</span><i>07</i></a
+                ><a href="#p07"><b>07</b><span>记账并按状态更正</span><i>08</i></a>
+              </div>
+              <div class="hint">
+                <strong>第一次使用</strong><br />先看第 01、02 节。月末可单独打印最后一页，逐项勾选。
+              </div>
+            </div>
+            <div>
+              <div class="group">
+                <div class="gt">查账与对账</div>
+                <a href="#p08"><b>08</b><span>从余额追查到原始凭证</span><i>09</i></a
+                ><a href="#p09"><b>09</b><span>查看三张报表并导出</span><i>10</i></a
+                ><a href="#p10"><b>10</b><span>登记收付并做银行对账</span><i>11</i></a
+                ><a href="#p11"><b>11</b><span>建立资产卡片并计提折旧</span><i>12</i></a>
+              </div>
+              <div class="group">
+                <div class="gt">AI 辅助</div>
+                <a href="#p12"><b>12</b><span>选择 AI 工具并确认数据范围</span><i>13</i></a
+                ><a href="#p13"><b>13</b><span>用中文问账并验证结果</span><i>14</i></a
+                ><a href="#p14"><b>14</b><span>生成分录建议和解读报表</span><i>15</i></a>
+              </div>
+              <div class="group">
+                <div class="gt">月末处理</div>
+                <a href="#p15"><b>15</b><span>运行期末检查并处理异常</span><i>16</i></a
+                ><a href="#p16"><b>16</b><span>执行结转和结账</span><i>17</i></a
+                ><a href="#p17"><b>17</b><span>月末核对单与常见问题</span><i>18</i></a>
+              </div>
+            </div>
+          </div>
+          <div class="version">
+            适用版本为 master <code>a5a2d9c</code>，核对日期为 2026 年 12 月 27
+            日。截图取自该版本的在线体验，人物、单据和金额均为虚构示例。正式业务请使用本单位的科目、审批流程与实际单据。
+          </div>
+        </div>
+      </article>
+      <article class="page" id="p01">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">入门与启账　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>01</span>登录并选对工作期间</h2>
+          <div class="copy">
+            <p>
+              <strong>开始工作前</strong
+              >　请向管理员取得本单位的访问地址和个人账号。先核对登录环境、右上角姓名和月份，再录入业务。
+            </p>
+            <ol>
+              <li>
+                打开单位提供的网址。若出现「在线体验」，办理正式业务请点下方的「正式账号登录」。输入用户名和密码，点「登录」。
+              </li>
+              <li>
+                进入「仪表盘」，在右上角「工作期间」选目标年月。系统优先沿用已选期间，否则通常显示最早的开放月。标有「已结账」的月份可回查。
+              </li>
+              <li>
+                点首页的「草稿凭证」「待审核」「已退回」或「待记账（已审核）」查看对应清单。也可在左侧菜单搜索框输入“明细账”等页面名称。
+              </li>
+            </ol>
+            <figure class="home">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，演示仪表盘。右上角选月份，中央卡片按凭证状态分组。绿色横条和切换角色仅出现在体验环境。"
+              >
+                <img
+                  src="images/home.png"
+                  alt="演示仪表盘。右上角选月份，中央卡片按凭证状态分组。绿色横条和切换角色仅出现在体验环境。"
+                />
+              </button>
+              <figcaption>
+                演示仪表盘。右上角选月份，中央卡片按凭证状态分组。绿色横条和切换角色仅出现在体验环境。
+              </figcaption>
+            </figure>
+            <h3>按岗位找到第一步</h3>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>今天要做的事</th>
+                    <th>从哪里开始</th>
+                    <th>完成标志</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>制单、修改退回单</td>
+                    <td>凭证管理 → 原始凭证或凭证列表</td>
+                    <td>记账凭证显示「待审核」</td>
+                  </tr>
+                  <tr>
+                    <td>审核、记账</td>
+                    <td>仪表盘 → 待审核或待记账（已审核）</td>
+                    <td>在「已记账」中找到凭证</td>
+                  </tr>
+                  <tr>
+                    <td>登记收付、核对流水</td>
+                    <td>出纳管理 → 银行日记账或银行对账</td>
+                    <td>差额和未达项都有依据</td>
+                  </tr>
+                  <tr>
+                    <td>查数、出表、月结</td>
+                    <td>账表查询、财务报表、期末处理</td>
+                    <td>期间一致，差异已复核</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <blockquote>
+              <p>
+                <strong>切换前先保存。</strong>
+                部分账簿或折旧页面选月也会改变工作期间。出现「前期未结，期初余额暂定」时，请等前期结账后复核余额。正式账号闲置
+                9 分钟会提醒，点「继续操作」可保留会话，满 10 分钟未操作将自动退出。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 入门与启账</span><span>02　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p02">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">入门与启账　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>02</span>练习一笔办公用品采购</h2>
+          <div class="copy">
+            <p>
+              <strong>仅在「在线体验」中操作</strong>　点「立即体验」，保持同一标签页，选 2026 年 6
+              月。从初始数据开始，不要再录一张同样的凭证。若单位没有开放体验入口，可直接阅读后续正式操作步骤。
+            </p>
+            <h3>从草稿到入账</h3>
+            <ol>
+              <li>
+                以「演示会计」打开「AI 工作台 → 自然语言查询」，输入“本月管理费用多少？”并按回车。先记下
+                <strong>412,600.00 元</strong>。
+              </li>
+              <li>
+                回「仪表盘」点「体验制单 · 办公用品采购」。核对 6 月 30 日的
+                <strong>记-2026-06-019</strong>，借 6602 管理费用、贷 1002 银行存款各 1,000.00
+                元。点「提交审核」。
+              </li>
+              <li>
+                右上角切换到「演示财务主管」，打开「待审核」中的这张凭证，点「审核通过」。此时再问一次，费用应保持不变。
+              </li>
+              <li>
+                在「凭证管理 → 凭证列表」筛选「已审核」，勾选这张凭证，点「批量记账 →
+                确认记账」。结果应为已记账 1 张、未成功 0 张。
+              </li>
+              <li>回到「自然语言查询」重新提问。再到「账表查询 → 三栏明细账」选 6602，对照最后一行。</li>
+            </ol>
+            <figure class="batch">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，确认记账前核对编号、制单人、审核人、金额和借贷方向。"
+              >
+                <img src="images/batch.png" alt="确认记账前核对编号、制单人、审核人、金额和借贷方向。" />
+              </button>
+              <figcaption>确认记账前核对编号、制单人、审核人、金额和借贷方向。</figcaption>
+            </figure>
+            <h3>用这三处数字验收</h3>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>在哪里看</th>
+                    <th align="right">记账前</th>
+                    <th align="right">记账后</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>仪表盘 · 已记账</td>
+                    <td align="right">18 张</td>
+                    <td align="right">19 张</td>
+                  </tr>
+                  <tr>
+                    <td>AI 问账 · 6 月管理费用</td>
+                    <td align="right">412,600.00 元</td>
+                    <td align="right">413,600.00 元</td>
+                  </tr>
+                  <tr>
+                    <td>利润表 · 本期净利润</td>
+                    <td align="right">629,700.00 元</td>
+                    <td align="right">628,700.00 元</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              <strong>接着做银行对账</strong>　保留这次练习的进度，到第 10 节查找同一笔 1,000
+              元付款。其余票据和折旧示例请单独练习，否则数字会变化。
+            </p>
+            <blockquote>
+              <p>
+                <strong>体验数据的保存范围</strong
+                >　刷新当前标签页可继续。点「恢复初始数据」会清除本次修改。退出体验或闲置 30
+                分钟也会清空。请勿输入真实资料。正式环境由不同的个人账号分别制单和审核。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 入门与启账</span><span>03　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p03">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">入门与启账　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>03</span>建账前核对科目和期初</h2>
+          <div class="copy">
+            <p>
+              <strong>适用于新账套负责人</strong
+              >　单位已经在用的账套，先向主管确认启账月份和已完成的工作。日常制单人员可从第 4 或第 5 节开始。
+            </p>
+            <h3>先备好期间和档案</h3>
+            <ol>
+              <li>
+                管理员打开「系统管理 → 会计期间 →
+                创建期间」，选择启账年、月，点「创建」。核对顶部能选到这个开放期间。
+              </li>
+              <li>
+                在「系统管理 →
+                科目管理」先按编码或名称查找。确需增加时点「新增科目」，填上级、编码、名称、类型和余额方向，核对现金标记、辅助核算和数量单位后「保存」。
+              </li>
+              <li>
+                在「辅助核算」选「部门」「个人」「往来单位」或「项目」。例如点「新增部门」，填编码、名称并保存，确认档案处于启用状态。
+              </li>
+            </ol>
+            <p>
+              <strong>末级科目</strong>指没有下级的科目。演示中 1002 可直接使用。正式账套若 1002 下设 100201
+              基本户和 100202 一般户，请选实际收付款账户对应的末级科目。
+            </p>
+            <h3>录入启账余额</h3>
+            <ol>
+              <li>
+                持有「管理科目」权限的人员打开「期末处理 →
+                期初余额」。仅账套首个期间开放且尚无记账记录时可录。
+              </li>
+              <li>
+                用已核准的期初表逐行核对。以元为单位，在启用的末级科目上只填「期初借方」或「期初贷方」一侧。汇总科目由下级汇总。
+              </li>
+              <li>
+                核对全表合计，看到「借贷平衡」后点「保存期初余额」。出现「期初余额已保存」后，重新打开科目余额表与原表逐项核对。
+              </li>
+            </ol>
+            <figure class="opening">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，演示账套的 6 月承接了前期余额，页面会说明只读原因。"
+              >
+                <img src="images/opening.png" alt="演示账套的 6 月承接了前期余额，页面会说明只读原因。" />
+              </button>
+              <figcaption>演示账套的 6 月承接了前期余额，页面会说明只读原因。</figcaption>
+            </figure>
+            <blockquote>
+              <p>
+                <strong>保存前通查全表。</strong>
+                留空的金额会清零。后续月份的期初应从前期承接，发现不符先核对上月期末和结账状态。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 入门与启账</span><span>04　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p04">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">日常凭证　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>04</span>从原始票据生成凭证草稿</h2>
+          <div class="copy">
+            <p>
+              <strong>凭证管理 → 原始凭证</strong
+              >　先按文件名、对方单位或发票号查重。若已有关联凭证，打开原单核对，避免再次制单。
+            </p>
+            <ol>
+              <li>
+                正式环境点「上传票据」，选票据类型和一个文件，点「上传」。建议一票一文件。体验环境只能点开内置样票，如「办公耗材采购.svg」。
+              </li>
+              <li>
+                打开记录。<strong>云端识别会发送原件</strong>，确认单位允许后再点「运行识别」。未获授权可跳过识别，手填字段并在「建议分录」点「添加行」。重新识别可能覆盖已校对的内容。对照左侧原件核对右侧的票据类型、日期、价税合计、税额、对方单位、发票号码和摘要。
+              </li>
+              <li>
+                再看下方「建议分录」。逐行核对科目编码、摘要、借贷方向、付款账户和金额。识别结果可能默认贷记库存现金，请按真实付款方式更正。点「保存校对」，等到「校对已保存」。
+              </li>
+            </ol>
+            <figure class="paper">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，这张 1,260 元样票是独立示例。请把票面合计、右侧价税合计和下方分录合计分别核对。"
+              >
+                <img
+                  src="images/paper.png"
+                  alt="这张 1,260 元样票是独立示例。请把票面合计、右侧价税合计和下方分录合计分别核对。"
+                />
+              </button>
+              <figcaption>
+                这张 1,260 元样票是独立示例。请把票面合计、右侧价税合计和下方分录合计分别核对。
+              </figcaption>
+            </figure>
+            <h3>根据有无凭证选一条路径</h3>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>当前情况</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>建议分录可以使用</td>
+                    <td>
+                      点「生成凭证草稿」，选开放的入账期间和期间内的拟制凭证日期。日期不同或票据日期缺失时，核实原因后再勾选确认。点「确认生成草稿」。
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>需要拆分、补充辅助或数量</td>
+                    <td>点「手工编制凭证」逐行处理，或在生成的草稿中点「修改凭证」。</td>
+                  </tr>
+                  <tr>
+                    <td>这笔业务已经制单</td>
+                    <td>
+                      点「关联已有凭证」，按凭证号查找。核对编号、日期后再点对应行，点击即关联。关联后票据锁定。
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <blockquote>
+              <p>
+                <strong>确认结果</strong
+                >　检查凭证详情中的「关联原始凭证」、票面金额和状态。「已生成凭证」可能仍对应草稿，还需送审和记账。看到「票据疑似重复」先取消，查清是否重复上传或确有拆分依据。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 日常凭证</span><span>05　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p05">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">日常凭证　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>05</span>手工录入和保存凭证</h2>
+          <div class="copy">
+            <p>
+              <strong>凭证管理 → 录入凭证</strong
+              >　如果已经从原始票据生成了草稿，请在草稿详情点「修改凭证」继续，保留原有的票据关联。
+            </p>
+            <ol>
+              <li>
+                核对所属期间，填「凭证日期」和「附单据数」。附单据数只记录张数，电子文件请在「原始凭证」中上传并关联。
+              </li>
+              <li>
+                查看「金额录入」。输入同样的 <code>1000</code>，选择「按元」得到
+                <strong>1,000.00 元</strong>，选择「末两位为分」得到
+                <strong>10.00 元</strong>。离开金额框后核对显示值。
+              </li>
+              <li>
+                点击科目框，按编码或名称搜索，展开上级并选择末级科目。每行都填摘要和单侧正数。至少两行，需要时点「添加分录行」。
+              </li>
+              <li>
+                按科目要求选择部门、个人、单位或项目。数量核算科目还须录入正数数量，核对单价、单位和金额。清除多余的空行。
+              </li>
+            </ol>
+            <figure class="form">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，练习凭证的修改页。先看上方金额模式，再核对底部借贷合计和差额。"
+              >
+                <img
+                  src="images/form.png"
+                  alt="练习凭证的修改页。先看上方金额模式，再核对底部借贷合计和差额。"
+                />
+              </button>
+              <figcaption>练习凭证的修改页。先看上方金额模式，再核对底部借贷合计和差额。</figcaption>
+            </figure>
+            <h3>保存和送审如何选择</h3>
+            <ul>
+              <li>
+                <strong>保存草稿</strong>　借贷合计相等且差额为 0.00 后再保存。草稿也要满足完整性检查。快捷键
+                Ctrl + Enter 保存草稿，保存后记下凭证号。
+              </li>
+              <li>
+                <strong>提交审核</strong
+                >　资料齐全时直接送审，或稍后从首页「草稿凭证」打开原单提交。确认状态变为「待审核」。
+              </li>
+              <li>
+                <strong>重复性业务</strong>　从「凭证管理 →
+                凭证模板」选合适的模板，点「生成凭证」。核对带入的科目、摘要，补齐本次日期、金额和辅助项目。
+              </li>
+            </ul>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 日常凭证</span><span>06　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p06">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">日常凭证　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>06</span>审核凭证与退回修改</h2>
+          <div class="copy">
+            <p>
+              <strong>仪表盘 → 待审核</strong
+              >　由另一位有「审核凭证」权限的同事操作。制单人不能审核或驳回本人制作的凭证。
+            </p>
+            <h3>逐张看哪些内容</h3>
+            <ol>
+              <li>
+                打开凭证号，核对所属月份、日期、制单人、来源和附单据数。对照原票、付款依据和审批记录。关联原单缺失或加载失败时先重新加载。
+              </li>
+              <li>
+                按行核对摘要、借贷方向、科目、辅助项目和金额。涉及数量时，另对照单据向制单人核实数量和单价。检查借贷平衡，再比较票面合计与分录合计。即使借贷相等，付款账户也可能选错。
+              </li>
+              <li>
+                确认无误点「审核通过」。看到「已审核」后交给记账人员。若有错误，点「驳回」，填写具体原因，点「确认驳回」。
+              </li>
+            </ol>
+            <figure class="audit">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，审核人打开待审核凭证后，可在底部选择「驳回」或「审核通过」。"
+              >
+                <img
+                  src="images/audit.png"
+                  alt="审核人打开待审核凭证后，可在底部选择「驳回」或「审核通过」。"
+                />
+              </button>
+              <figcaption>审核人打开待审核凭证后，可在底部选择「驳回」或「审核通过」。</figcaption>
+            </figure>
+            <h3>退回后沿用原单</h3>
+            <p>
+              <strong>驳回意见示例</strong>　“6 月 30
+              日银行回单显示从基本户付款，贷方选成了一般户。请核对回单，更正付款科目并重新提交。”
+            </p>
+            <p>
+              制单人从「仪表盘 →
+              已退回」打开这张凭证，查看「退回记录」，点「修改凭证」。修正并复核后点「重新提交审核」，确认原凭证号再次进入「待审核」。
+            </p>
+            <blockquote>
+              <p>
+                <strong>批量审核</strong
+                >　需要集中处理时，在「凭证列表」勾选本页符合条件的待审核凭证，点「批量审核」。逐张检查预览，再点「确认审核」。有疑问时点「取消」回列表，取消勾选那张单据，再单独处理。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 日常凭证</span><span>07　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p07">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">日常凭证　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>07</span>记账并按状态更正</h2>
+          <div class="copy">
+            <p>
+              <strong>凭证管理 → 凭证列表</strong
+              >　「已审核」仍未入账。正式版即使只记一张，也从列表选择「批量记账」。
+            </p>
+            <ol>
+              <li>
+                核对「查询范围」为目标工作期间，状态选「已审核」。勾选本页要处理的凭证。确认选中张数，审核与记账分开操作。
+              </li>
+              <li>
+                点「批量记账」，逐张复核凭证号、日期、制单人、审核人、原单文件名和金额、科目、辅助项目和借贷合计。列表有变化时，关闭窗口后重新选择。
+              </li>
+            </ol>
+            <figure class="selection">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，勾选一张已审核凭证后，列表上方出现蓝色「批量记账」按钮。"
+              >
+                <img
+                  src="images/selection.png"
+                  alt="勾选一张已审核凭证后，列表上方出现蓝色「批量记账」按钮。"
+                />
+              </button>
+              <figcaption>勾选一张已审核凭证后，列表上方出现蓝色「批量记账」按钮。</figcaption>
+            </figure>
+            <ol start="3" style="counter-reset: step 2">
+              <li>
+                点「确认记账」，读完成功和未成功张数，记下失败凭证号及原因。关闭窗口，把状态改为「已记账」，按凭证号核实。只重试确认未成功的凭证。
+              </li>
+            </ol>
+            <h3>发现错误先查状态</h3>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>当前状态</th>
+                    <th>下一步</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>草稿、已退回</td>
+                    <td>原制单人点「修改凭证」，核对后送审。</td>
+                  </tr>
+                  <tr>
+                    <td>待审核</td>
+                    <td>请审核人填写原因后驳回，再由制单人改原单。</td>
+                  </tr>
+                  <tr>
+                    <td>已审核，尚未记账</td>
+                    <td>由有「取消审核」权限的人在详情点「反审核」，回到草稿后重新修改、送审。</td>
+                  </tr>
+                  <tr>
+                    <td>已记账</td>
+                    <td>
+                      保留原单和凭证号，交主管按本单位授权流程处理冲销或更正。不能直接改原分录或反审核。
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>已冲销</td>
+                    <td>对照原凭证和冲销凭证，核对对象、金额、期间以及账簿中的抵销结果。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <blockquote>
+              <p>
+                <strong>查不到原单时</strong
+                >　先「清除筛选」，再选「全部期间」，用凭证号查找。正式版请优先使用编号。体验详情中的「删除草稿」「记账」「冲销」是体验专用入口。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 日常凭证</span><span>08　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p08">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">查账与对账　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>08</span>从余额追查到原始凭证</h2>
+          <div class="copy">
+            <p>
+              <strong>账表查询 → 科目余额表</strong
+              >　先选月份和科目层级。默认隐藏全零科目，需要时勾「含零余额」。点「全部展开」查下级。父级已经汇总子级，同一金额不要重复相加。
+            </p>
+            <h3>查清管理费用为何多了 1,000 元</h3>
+            <ol>
+              <li>
+                看 6602 管理费用的期初、借贷发生额和期末方向。先确认关心的是全月发生额还是某一天的余额。
+              </li>
+              <li>
+                打开「三栏明细账」，点击「选择科目」，搜索 6602，选「管理费用」，月份选 2026 年 6
+                月。日期留空看全月。缩短日期范围后，起始日前本月的发生额会并入区间期初。
+              </li>
+              <li>
+                记下 6 月 30 日的凭证号，回「凭证管理 →
+                凭证列表」按号打开，逐行核对分录。本例为手工凭证，没有原票。正式凭证若有「关联原始凭证」，点文件名查看。
+              </li>
+            </ol>
+            <figure class="ledger">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，第 2 节记账后、结转前的明细账。6 月 29 日余额为 412,600 元，次日办公用品采购借方增加 1,000 元。"
+              >
+                <img
+                  src="images/ledger.png"
+                  alt="第 2 节记账后、结转前的明细账。6 月 29 日余额为 412,600 元，次日办公用品采购借方增加 1,000 元。"
+                />
+              </button>
+              <figcaption>
+                第 2 节记账后、结转前的明细账。6 月 29 日余额为 412,600 元，次日办公用品采购借方增加 1,000
+                元。
+              </figcaption>
+            </figure>
+            <h3>根据问题选账簿</h3>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>想查什么</th>
+                    <th>使用哪个页面</th>
+                    <th>怎么看</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>某科目整月变动</td>
+                    <td>总账</td>
+                    <td>选科目和月份，对期初、发生额、期末。</td>
+                  </tr>
+                  <tr>
+                    <td>收付款对应哪些科目</td>
+                    <td>多栏明细账</td>
+                    <td>选科目和月份，查看按对方科目展开的各列。</td>
+                  </tr>
+                  <tr>
+                    <td>某天发生的全部业务</td>
+                    <td>序时账</td>
+                    <td>限定期间和日期，按凭证号核对跨科目分录。</td>
+                  </tr>
+                  <tr>
+                    <td>库存数量及金额</td>
+                    <td>数量金额账</td>
+                    <td>选启用数量核算的科目，核对单位、数量和金额。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <blockquote>
+              <p>
+                <strong>查数时统一范围。</strong>
+                草稿、待审核、已退回和已审核未记账的凭证尚未进入账簿。已冲销业务要把原分录和冲销分录放在一起核对。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 查账与对账</span><span>09　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p09">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">查账与对账　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>09</span>查看三张报表并导出</h2>
+          <div class="copy">
+            <p>
+              <strong>财务报表 → 选择报表</strong
+              >　先看报表标题下的年月、模板与单位。如果显示「正在查看指定期间」，点「返回工作期间」再核对。记账或结转后请重新打开报表查看最新数字。
+            </p>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>报表</th>
+                    <th>第一处看哪里</th>
+                    <th>发现异常怎么查</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>资产负债表</td>
+                    <td>对照期初、期末，核对资产合计与负债和所有者权益合计。</td>
+                    <td>回科目余额表查方向及上下级汇总，再查上月期末与本月期初。</td>
+                  </tr>
+                  <tr>
+                    <td>利润表</td>
+                    <td>分清本期金额、上期金额和本年累计。上期列有数据时才显示。</td>
+                    <td>对照损益科目发生额，区分日常业务与损益结转。</td>
+                  </tr>
+                  <tr>
+                    <td>现金流量表</td>
+                    <td>查经营、投资、筹资活动及现金净增加额。</td>
+                    <td>若有「待核对收付」，按凭证号核对一笔收付款涉及的多个项目和金额分配。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <figure class="income">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，练习账套的利润表节选。管理费用在减项中列为 −413,600.00 元，上期为 −412,300.00 元。"
+              >
+                <img
+                  src="images/income.png"
+                  alt="练习账套的利润表节选。管理费用在减项中列为 −413,600.00 元，上期为 −412,300.00 元。"
+                />
+              </button>
+              <figcaption>
+                练习账套的利润表节选。管理费用在减项中列为 −413,600.00 元，上期为 −412,300.00 元。
+              </figcaption>
+            </figure>
+            <p>
+              <strong>同一笔费用为什么有正有负</strong>　练习中的明细账记录借方增加 1,000
+              元。利润表将费用作为减项显示，净利润从 629,700 元降至 628,700 元。比较 AI
+              结果和原表前，先确认正负号代表的含义。
+            </p>
+            <h3>导出后再核对一次</h3>
+            <p>
+              有「导出报表」权限时，打开科目余额表或上述三张报表，选定期间后点「导出」。打开下载的
+              Excel，核对期间、表名、金额单位和合计。
+            </p>
+            <p>科目余额表导出包含全部层级，排除全零行，可能与画面筛选的行数不同。体验环境不提供文件导出。</p>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 查账与对账</span><span>10　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p10">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">查账与对账　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>10</span>登记收付并做银行对账</h2>
+          <div class="copy">
+            <p>
+              <strong>出纳管理</strong
+              >　选择开放月份和实际收付对应的现金或银行末级科目。首次登记时核实实际期初。留空沿用启账期初，期初为贷方时填负数。日记账流水不会自动生成凭证或改动总账。
+            </p>
+            <h3>现金与银行分别登记</h3>
+            <ul>
+              <li>
+                <strong>现金日记账</strong
+                >　点「录入」，填日期、摘要，借贷只填一侧正数。可填对方单位及同月、同科目、同方向、同金额的已记账凭证号。点「保存」，核对余额。
+              </li>
+              <li>
+                <strong>银行日记账</strong>　点「导入流水」，粘贴页面要求的 JSON
+                数组，点「确认导入」，核对导入条数。每笔有日期、摘要和单侧金额，<code>debit</code>
+                为借方，<code>credit</code> 为贷方。尽量保留流水号。
+              </li>
+            </ul>
+            <h3>接着做第 2 节练习</h3>
+            <ol>
+              <li>
+                演示财务主管选「银行对账」，选 1002 银行存款和 2026 年 6
+                月，点「开始对账」。先对期初、期末，再看「企业已记 银行未记」的 1 笔付款。
+              </li>
+            </ol>
+            <figure class="bank">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，企业已记 1,000 元付款，银行日记账还没有这一笔。期末差额按企业减银行计算，为 −1,000.00 元。"
+              >
+                <img
+                  src="images/bank.png"
+                  alt="企业已记 1,000 元付款，银行日记账还没有这一笔。期末差额按企业减银行计算，为 −1,000.00 元。"
+                />
+              </button>
+              <figcaption>
+                企业已记 1,000 元付款，银行日记账还没有这一笔。期末差额按企业减银行计算，为 −1,000.00 元。
+              </figcaption>
+            </figure>
+            <ol start="2" style="counter-reset: step 1">
+              <li>
+                仅在体验账套的「银行日记账」选同月同户，导入下列虚构流水一次。回「银行对账」重新对账，期末应均为
+                <strong>9,543,950.00 元</strong>，差额归零。
+              </li>
+            </ol>
+            <pre><code class="language-json">[{&quot;date&quot;:&quot;2026-06-30&quot;,&quot;summary&quot;:&quot;办公用品采购&quot;,
+  &quot;credit&quot;:&quot;1000.00&quot;,&quot;serial_no&quot;:&quot;DEMO0630&quot;}]
+</code></pre>
+            <blockquote>
+              <p>
+                <strong>正式对账请凭银行原始流水。</strong>
+                同账户流水号重复或任一行有误会阻止整批导入。相似交易先核实。即使净额一致，也要逐项查双向未达和同额交易，不要为消除差额虚构流水。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 查账与对账</span><span>11　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p11">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">查账与对账　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>11</span>建立资产卡片并计提折旧</h2>
+          <div class="copy">
+            <p>
+              <strong>固定资产 → 资产卡片</strong
+              >　按实际资产逐张登记。卡片用于维护资产数据，折旧和处置还要核对相应的总账凭证。
+            </p>
+            <ol>
+              <li>
+                点「新增资产」，填资产编码、名称、类别、购置日期、原值、残值和使用月数。按单位核准的方法选折旧方法，核对后点「保存」。
+              </li>
+              <li>在「折旧期间」选月份，按状态或类别找到资产。检查原值、累计折旧、净值和本月是否已计提。</li>
+              <li>
+                点该资产行的「计提折旧」，在确认框再核对资产名称和年月。确认后看「已计提」和更新后的金额。更换期间前再核对一次页面顶部年月。
+              </li>
+            </ol>
+            <figure class="asset">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，独立练习。演示财务主管选择 2026 年 6 月，在 FA-001 所在行点「计提折旧」。"
+              >
+                <img
+                  src="images/asset.png"
+                  alt="独立练习。演示财务主管选择 2026 年 6 月，在 FA-001 所在行点「计提折旧」。"
+                />
+              </button>
+              <figcaption>
+                独立练习。演示财务主管选择 2026 年 6 月，在 FA-001 所在行点「计提折旧」。
+              </figcaption>
+            </figure>
+            <h3>用一张卡片核对结果</h3>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>仓库自动分拣线</th>
+                    <th align="right">计提前</th>
+                    <th align="right">计提后</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>原值</td>
+                    <td align="right">2,400,000.00 元</td>
+                    <td align="right">2,400,000.00 元</td>
+                  </tr>
+                  <tr>
+                    <td>累计折旧</td>
+                    <td align="right">400,000.00 元</td>
+                    <td align="right">420,000.00 元</td>
+                  </tr>
+                  <tr>
+                    <td>净值</td>
+                    <td align="right">2,000,000.00 元</td>
+                    <td align="right">1,980,000.00 元</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              <strong>若提示前期缺提</strong
+              >　先查历史卡片和总账，按提示从最早缺失月份核对。旧卡片若要求填写历史计提月数，应根据记录填写。补提可能更新以后开放月份的累计折旧和净值。
+            </p>
+            <p>
+              <strong>资产处置</strong
+              >　审批完成后点该行「处置」，核对净值，填处置日期、价款，点「确认处置」。在「固定资产 →
+              资产报表」按期间查看状态和类别。合计可能包含已处置资产，核对在用资产时看状态分组。
+            </p>
+            <blockquote>
+              <p>
+                <strong>交接到总账。</strong>
+                把卡片编号、期间和本次金额交给制单人。先查是否已有凭证，缺少时按单位流程制单、审核、记账，再将卡片变动与总账逐项核对。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 查账与对账</span><span>12　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p12">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">AI 辅助　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>12</span>选择 AI 工具并确认数据范围</h2>
+          <div class="copy">
+            <p>
+              <strong>左侧「AI 工作台」或菜单底部「AI 助手」</strong
+              >　这两个入口都打开四项工具。右下角星形按钮打开「AI
+              数据助手」浮窗，适合边看页面边问数，最多预览前 5
+              行。要逐行核对，请在「自然语言查询」中重新提问。
+            </p>
+            <figure class="workspace">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，工作台的四个入口。体验模式使用本地示例规则，正式环境的回答和可用功能取决于单位配置。"
+              >
+                <img
+                  src="images/workspace.png"
+                  alt="工作台的四个入口。体验模式使用本地示例规则，正式环境的回答和可用功能取决于单位配置。"
+                />
+              </button>
+              <figcaption>
+                工作台的四个入口。体验模式使用本地示例规则，正式环境的回答和可用功能取决于单位配置。
+              </figcaption>
+            </figure>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>我要做什么</th>
+                    <th>选择</th>
+                    <th>结果可以用来做什么</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>查某月某科目的发生额</td>
+                    <td>自然语言查询</td>
+                    <td>读结果表，回原账核实。见第 13 节。</td>
+                  </tr>
+                  <tr>
+                    <td>根据交易描述拟分录</td>
+                    <td>智能凭证</td>
+                    <td>核准建议后另行录入。见第 14 节。</td>
+                  </tr>
+                  <tr>
+                    <td>找报表中值得复核的项目</td>
+                    <td>报表解读</td>
+                    <td>逐项回查原表和明细。见第 14 节。</td>
+                  </tr>
+                  <tr>
+                    <td>确认月末还有哪些事未办</td>
+                    <td>期末检查</td>
+                    <td>查系统规则列出的待办。见第 15 节。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <h3>正式使用前先确认两件事</h3>
+            <p>
+              <strong>账号权限</strong>　预设的普通财务账号不含「AI
+              功能」。看得到菜单但执行失败时，请管理员在「系统管理 →
+              角色管理」核对权限。票据识别在「原始凭证」中办理，需有「创建凭证」权限。
+            </p>
+            <p>
+              <strong>数据能否交给外部服务</strong>　当前版本默认模型接口为 DeepSeek，图片和 PDF
+              识别可选阿里云 OCR。即使软件部署在单位内部，启用外部服务后也可能发送以下内容。
+            </p>
+            <ul>
+              <li>
+                问账可能发送问题、历史问题和查询语句。智能凭证会带上科目以及启用的部门、个人、往来单位、项目等档案。只从提问里删掉姓名仍可能带出档案信息。
+              </li>
+              <li>
+                报表解读会使用报表数据。云端票据识别会发送原文件。请按本单位批准的范围使用，避免在提问里粘贴密码、完整银行账号、身份证号或工资明细。
+              </li>
+            </ul>
+            <blockquote>
+              <p>
+                <strong>尚未确认授权时</strong
+                >　直接用账簿查询、人工制单和原报表核对。期末检查按系统规则执行，无需把账务交给外部模型。
+              </p>
+            </blockquote>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 AI 辅助</span><span>13　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p13">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">AI 辅助　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>13</span>用中文问账并验证结果</h2>
+          <div class="copy">
+            <p>
+              <strong>AI 工作台 → 自然语言查询</strong
+              >　正式版问账不会自动带入右上角的工作期间。“本月”按服务器当天理解。查历史账时写出年份、月份、科目、凭证范围和所需列。
+            </p>
+            <h3>三个可以改写的问题</h3>
+            <ol>
+              <li>
+                <strong>查金额</strong>　“2026 年 6 月，按凭证日期统计科目编码 6602
+                的已记账业务，排除损益结转，分别列出借方合计、贷方合计和借减贷净额，单位为元。”
+              </li>
+              <li>
+                <strong>追明细</strong
+                >　“沿用上面的月份和范围，逐笔列出凭证日期、凭证号、摘要、借方、贷方，按日期排序。”
+              </li>
+              <li>
+                <strong>换任务</strong>　点「新对话」再问“2026 年 6
+                月还有多少张未删除的草稿凭证？请列出日期和凭证号。”到凭证列表筛「草稿」复核。
+              </li>
+            </ol>
+            <p>
+              问账只读，不会改动凭证。每次最多 500
+              个字符。按回车或发送按钮，查看返回行数、列名和金额。正式页可展开「生成的
+              SQL」查看系统实际使用的查询条件，不需要自己写查询语句。
+            </p>
+            <figure class="query">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，体验账套的两轮问答。第 2 节记账后问“本月管理费用多少？”，再问“上个月呢？”，分别得到 413,600 元和 412,300 元。"
+              >
+                <img
+                  src="images/query.png"
+                  alt="体验账套的两轮问答。第 2 节记账后问“本月管理费用多少？”，再问“上个月呢？”，分别得到 413,600 元和 412,300 元。"
+                />
+              </button>
+              <figcaption>
+                体验账套的两轮问答。第 2 节记账后问“本月管理费用多少？”，再问“上个月呢？”，分别得到 413,600
+                元和 412,300 元。
+              </figcaption>
+            </figure>
+            <h3>拿到结果后的三项检查</h3>
+            <ul>
+              <li><strong>时间</strong>　看清起止日期与结果列中的年月。跨月追问时，确认其他条件没有改变。</li>
+              <li>
+                <strong>范围</strong
+                >　分清借方发生额、借贷净额和期末余额。核对是否含下级科目、冲销和结转。结果可能有行数限制，不能只加总屏幕上的几行就当作全月合计。
+              </li>
+              <li>
+                <strong>依据</strong
+                >　用同一月份和科目打开「三栏明细账」，按凭证号抽查。若提问排除了损益结转，先从明细中剔除结转及对应冲销，再比较净额。有差异时先查凭证状态，再缩小问题范围。空结果不能直接当作零。
+              </li>
+            </ul>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 AI 辅助</span><span>14　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p14">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">AI 辅助　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>14</span>生成分录建议和解读报表</h2>
+          <div class="copy">
+            <h3>用智能凭证拟一组分录</h3>
+            <ol>
+              <li>
+                进入「AI 工作台 →
+                智能凭证」，确认「当前期间」。在「用自然语言描述交易」中写清日期、业务、金额、收付款方式和必要的辅助项目，正式版限
+                1,000 个字符，体验版限 500 个。
+              </li>
+              <li>
+                体验时输入“银行支付差旅费 500.25
+                元”，点「生成分录」。查看平衡提示、匹配科目和逐行金额。正式业务还应核实实际银行户、费用归属、税额和票据依据。
+              </li>
+            </ol>
+            <figure class="advisor">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，演示结果借贷各 500.25 元。显示「分录平衡」只说明金额相等。"
+              >
+                <img
+                  src="images/advisor.png"
+                  alt="演示结果借贷各 500.25 元。显示「分录平衡」只说明金额相等。"
+                />
+              </button>
+              <figcaption>演示结果借贷各 500.25 元。显示「分录平衡」只说明金额相等。</figcaption>
+            </figure>
+            <ol start="3" style="counter-reset: step 2">
+              <li>
+                有误就补充描述并重新生成。<strong>此页只给建议，没有生成凭证草稿。</strong>
+                确认无误后，去「凭证管理 → 录入凭证」手工填写。若已有票据草稿，直接修改那一张。
+              </li>
+            </ol>
+            <h3>用报表解读找到复核重点</h3>
+            <ol>
+              <li>
+                在右上角选择目标月份，进入「AI 工作台 →
+                报表解读」。选择「资产负债表」「利润表」或「现金流量表」，点「开始分析」。
+              </li>
+              <li>
+                从「总体解读」找结论，在「关键亮点」和「风险提示」里挑出需要核实的数字。回同月原表核对项目、单位、本期与累计列。长表内容可能被截短。
+              </li>
+            </ol>
+            <figure class="interpret">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，记账前的利润表解读提示还有 1 张未记账凭证。记账后请重新分析。"
+              >
+                <img
+                  src="images/interpret.png"
+                  alt="记账前的利润表解读提示还有 1 张未记账凭证。记账后请重新分析。"
+                />
+              </button>
+              <figcaption>记账前的利润表解读提示还有 1 张未记账凭证。记账后请重新分析。</figcaption>
+            </figure>
+            <p>
+              <strong>复核示例</strong>　看到净利润 629,700 元时，先查未记账的办公用品采购。完成第 2
+              节后重开利润表，核对本期净利润 628,700
+              元，再重新分析。若解读推测了原因，应查到对应凭证或业务依据后再采用。
+            </p>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 AI 辅助</span><span>15　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p15">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">月末处理　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>15</span>运行期末检查并处理异常</h2>
+          <div class="copy">
+            <p>
+              <strong>AI 工作台 → 期末检查</strong
+              >　选「会计期间」再点「运行检查」。系统按十项规则核查。也可以在「期末处理 →
+              期末结账」查看检查和试算平衡。运行检查本身不会结账。
+            </p>
+            <figure class="check">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，示例中只剩损益结转阻止结账。右侧「查看结转模板」可进入处理页，下面的黄色项目仍要逐项核对。"
+              >
+                <img
+                  src="images/check.png"
+                  alt="示例中只剩损益结转阻止结账。右侧「查看结转模板」可进入处理页，下面的黄色项目仍要逐项核对。"
+                />
+              </button>
+              <figcaption>
+                示例中只剩损益结转阻止结账。右侧「查看结转模板」可进入处理页，下面的黄色项目仍要逐项核对。
+              </figcaption>
+            </figure>
+            <h3>按结果处理</h3>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>结果</th>
+                    <th>先查什么</th>
+                    <th>处理后如何确认</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>阻止结账</td>
+                    <td>有「查看明细」时展开。先清理未记账凭证、期间衔接和试算问题。</td>
+                    <td>逐张查草稿、待审核、已退回、已审核未记账。核对上期已结、期初衔接和本期发生额。</td>
+                  </tr>
+                  <tr>
+                    <td>需人工核对</td>
+                    <td>查看折旧、反向余额、银行未达账、税金计提和暂估清理等提示。</td>
+                    <td>打开对应的卡片、余额表、银行对账和凭证。记录核对依据。缺少查看权限时交对应岗位。</td>
+                  </tr>
+                  <tr>
+                    <td>已通过</td>
+                    <td>展开核对本次检查的范围。</td>
+                    <td>再看当前月份和最新凭证。补记、冲销或改动后要重新检查。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              <strong>为什么还有黄色提醒</strong
+              >　体验中即使对账差额为零，仍会提示核对银行未达账。税金计提、暂估清理也会提示人工复核。请查本期计提凭证、暂估入账和冲回记录，逐项说明是否适用。不能凭提醒直接重复计提。
+            </p>
+            <p>
+              <strong>只剩必做结转时</strong>　点该行「查看结转模板」或打开「期末处理 →
+              期末结转」。若同时有其他阻断项，请先处理其他项。从检查项跳转且未换月时可点「返回…期末检查并复核」。也可直接回工作台「运行检查」，或在期末处理页点「重新检查」。
+            </p>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 月末处理</span><span>16　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p16">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">月末处理　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>16</span>执行结转和结账</h2>
+          <div class="copy">
+            <p>
+              <strong>由获授权的月结人员操作</strong
+              >　结转会按模板生成并记账。结账会关闭当月并初始化下月余额。先确认没有其他人继续在本月制单，核对期间后再执行。
+            </p>
+            <h3>先完成结转</h3>
+            <ol>
+              <li>
+                打开「期末处理 →
+                期末结转」，核对标题中的年月和检查结果。按单位确认的范围勾选模板，查看名称、说明、顺序及选中项数。缺模板时请管理员核实配置。
+              </li>
+              <li>
+                点「执行结转」，核对确认框中的期间、模板和人工核对项。还需查证时点「返回核对」。核实后点「确认结转」或「已核对，确认结转」。
+              </li>
+              <li>
+                记录结果中的生成凭证号，回「凭证列表」查已记账的结转凭证，复核科目与金额。余额为零时可能没有新凭证。若网络中断，先查已有结果，避免重复执行。
+              </li>
+            </ol>
+            <figure class="carry">
+              <button
+                type="button"
+                class="zoom"
+                aria-label="放大截图，体验账套的「结转本期损益」模板。执行前确认所选模板会生成并记账。"
+              >
+                <img
+                  src="images/carry.png"
+                  alt="体验账套的「结转本期损益」模板。执行前确认所选模板会生成并记账。"
+                />
+              </button>
+              <figcaption>体验账套的「结转本期损益」模板。执行前确认所选模板会生成并记账。</figcaption>
+            </figure>
+            <h3>再关闭当月</h3>
+            <ol>
+              <li>
+                进入「期末处理 → 期末结账」，点「重新检查」。确认目标月开放、试算平衡、差额为
+                0.00、没有阻断项，人工核对事项均有结论。
+              </li>
+              <li>点「执行结账」。再次核对弹窗中的年月和提示，点「确认结账」或「已核对，确认结账」。</li>
+              <li>
+                若页面已显示下个月，回到刚处理的月份确认状态为「已结账」。打开下月「科目余额表」，逐科目对照上月期末与下月期初，并留存最终报表。
+              </li>
+            </ol>
+            <h3>需要反结账时</h3>
+            <blockquote>
+              <p>
+                <strong>不要试点「反结账」。</strong>
+                本版本「期末结账」页上的这个按钮单击即执行，没有第二次确认。只有获得授权且确认影响后，才由有「反结账」权限的人选定已结月份操作。
+              </p>
+            </blockquote>
+            <p>
+              若下月已存在，须处于开放状态且无记账记录。反结账会移除下月对应的承接余额，本月已记账凭证仍保留。更正后重新检查结转结果、结账并复核下月期初。
+            </p>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 月末处理</span><span>17　 /　 18</span></footer>
+      </article>
+      <article class="page" id="p17">
+        <header>
+          <span class="logo"
+            ><svg width="28" height="28" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+              <rect x="1" y="1" width="28" height="28" rx="7" fill="#106758" />
+              <path
+                d="M8 8.5h14v13H8zM8 13h14m-14 4h14m-9-4v9"
+                stroke="#f5ffff"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              /></svg
+            >Core Accounting</span
+          ><a href="#top">月末处理　/　返回目录 ↑</a>
+        </header>
+        <section>
+          <h2><span>17</span>月末核对单与常见问题</h2>
+          <div class="copy">
+            <p class="signatures">
+              <span><strong>核对期间</strong>　________ 年 ____ 月</span>
+              <span><strong>经办</strong>　____________</span>
+              <span><strong>复核</strong>　____________</span>
+            </p>
+            <h3>月末逐项核对</h3>
+            <ul>
+              <li class="todo">
+                <label
+                  ><input type="checkbox" /><span
+                    >已核对工作期间、上月结账状态和本月期初。当前没有其他人员继续制单。</span
+                  ></label
+                >
+              </li>
+              <li class="todo">
+                <label
+                  ><input type="checkbox" /><span
+                    >票据均已核对去重，待处理凭证有结论。草稿、待审核、已退回、已审核未记账均已清理。</span
+                  ></label
+                >
+              </li>
+              <li class="todo">
+                <label
+                  ><input type="checkbox" /><span
+                    >现金、银行和总账已对照，未达项逐笔有说明。固定资产、折旧和处置均已核对到凭证。</span
+                  ></label
+                >
+              </li>
+              <li class="todo">
+                <label
+                  ><input type="checkbox" /><span
+                    >试算平衡，异常余额有依据。税金计提、暂估入账与冲回等人工核对项已复核。</span
+                  ></label
+                >
+              </li>
+              <li class="todo">
+                <label
+                  ><input type="checkbox" /><span
+                    >结转模板和生成的凭证号已复核。三张报表已查阅，AI 提示涉及的金额已回原表验证。</span
+                  ></label
+                >
+              </li>
+              <li class="todo">
+                <label
+                  ><input type="checkbox" /><span
+                    >本月显示「已结账」，下月期初与本月期末一致。最终报表和差异说明已按单位要求留存。</span
+                  ></label
+                >
+              </li>
+            </ul>
+            <h3>遇到问题先查这里</h3>
+            <div class="tablewrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>现象</th>
+                    <th>处理办法</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>没有期间、按钮不可用</td>
+                    <td>
+                      查当前月份是否开放、本人是否为制单人、单据状态是否正确。仍无权限时请管理员核对角色。
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>科目或辅助项目选不到</td>
+                    <td>
+                      展开上级，核对末级、启用状态和辅助类型。仍为空时把科目编码及提示交管理员，勿用无关档案顶替。
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>票据识别内容很少</td>
+                    <td>
+                      云端识别不可用时可能只按文件名推测。图片或 PDF 逐票校对。上传 Excel、CSV
+                      不会自动把表内每行转为凭证。
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>记账后报表没变化</td>
+                    <td>
+                      先查批量结果和「已记账」状态，再查报表实际月份、科目和筛选条件。保存手头工作后刷新复核。
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>AI 无结果或报错</td>
+                    <td>确认权限、期间和服务配置。缩短为单月、单科目重试。仍失败就用原账或报表完成核对。</td>
+                  </tr>
+                  <tr>
+                    <td>结账按钮是灰色</td>
+                    <td>先查非结转阻断项、上期状态和试算差额。仅剩必做结转时按第 16 节办理，再重新检查。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              <strong>交接记录</strong
+              >　保留发生时间、工作期间、页面、凭证号或科目、操作步骤和完整报错。只通过单位认可的渠道提供脱敏截图。
+            </p>
+          </div>
+        </section>
+        <footer><span>财务人员使用指南　 /　 月末处理</span><span>18　 /　 18</span></footer>
+      </article>
+    </main>
+    <dialog id="visual">
+      <button type="button" id="done">关闭大图</button>
+      <div><img alt="" /></div>
+    </dialog>
+    <script src="user-guide.js"></script>
+  </body>
+</html>
