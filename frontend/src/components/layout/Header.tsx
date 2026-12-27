@@ -6,6 +6,7 @@ import { useUserStore } from '@/stores/userStore'
 import { formatPeriod } from '@/lib/utils'
 import { Calendar, Menu, User } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { HelpMenu } from './HelpMenu'
 
 interface HeaderProps {
   className?: string
@@ -19,8 +20,8 @@ export function Header({ className }: HeaderProps) {
   return (
     <header
       className={cn(
-        'flex items-center justify-between h-14 px-4 border-b bg-white',
-        isDemo && 'shrink-0 gap-1.5 px-2 sm:px-4',
+        'relative flex shrink-0 items-center justify-between min-h-14 gap-1.5 px-2 sm:px-4 border-b bg-white',
+        isDemo && 'max-[360px]:gap-0 max-[360px]:px-1',
         className,
       )}
     >
@@ -32,21 +33,23 @@ export function Header({ className }: HeaderProps) {
           </button>
         )}
         <h1 className={cn('text-lg font-bold text-primary', isDemo && 'hidden md:block')}>
-          <span className="text-accent">Core</span>Accounting
+          <span className="text-accent">Core</span><span className="max-sm:sr-only">Accounting</span>
         </h1>
-        {!isDemo && <span className="text-xs text-muted-foreground bg-gray-100 px-2 py-0.5 rounded">
+        {!isDemo && <span className="hidden md:inline text-xs text-muted-foreground bg-gray-100 px-2 py-0.5 rounded">
           v1
         </span>}
       </div>
 
-      {/* Right: Period selector + User */}
-      <div className={cn('flex items-center gap-4', isDemo && 'max-md:flex-1 max-md:justify-between max-md:gap-1')}>
+      {/* Right: Period selector + Help + User */}
+      <div className="flex items-center gap-1 max-[360px]:gap-0 md:gap-4 max-md:flex-1 max-md:flex-wrap max-md:justify-between">
         {/* Current Period */}
         {provisional && (
-          <span role="status" className={cn('text-xs text-amber-800', isDemo && 'max-md:sr-only')}>前期未结，期初余额暂定</span>
+          <span role="status" className="text-xs text-amber-800 max-md:order-last max-md:w-full max-md:pb-1">
+            前期未结，期初余额暂定
+          </span>
         )}
-        <label className={cn('flex items-center gap-2 px-3 py-1.5 rounded-md border bg-gray-50 text-sm', isDemo && 'max-sm:px-1 max-sm:text-xs')}>
-          <Calendar size={14} className={cn('text-muted-foreground', isDemo && 'max-sm:hidden')} />
+        <label className="flex items-center gap-2 px-1 py-1.5 rounded-md border bg-gray-50 text-xs sm:px-3 sm:text-sm">
+          <Calendar size={14} className="hidden sm:block text-muted-foreground" />
           <span className="hidden lg:inline text-muted-foreground">工作期间</span>
           <select
             aria-label="工作期间"
@@ -65,6 +68,8 @@ export function Header({ className }: HeaderProps) {
             ))}
           </select>
         </label>
+
+        <HelpMenu />
 
         {/* User Avatar + Role */}
         {isDemo ? <DemoRole /> : <div className="flex items-center gap-2 px-3 py-1.5 rounded-md hover:bg-gray-50 cursor-pointer text-sm">

@@ -6,6 +6,10 @@ Core Accounting 面向中小企业，连接票据、记账凭证、账表查询�
 
 [查看源码](https://github.com/EricRenForCode/infiniteopen-core-accounting) · [后端文档](backend/README.md) · [前端文档](frontend/README.md) · [MIT 许可证](LICENSE)
 
+**[财务人员使用指南](document/user-guide.md)** · [PDF 版](frontend/public/help/user-guide.pdf)
+
+登录后点顶栏「帮助」，选择「查看网页版」或「下载 PDF」。网页版在新标签页打开，可以搜索操作步骤、放大截图、单独打印月末核对单。也可直接查阅[银行对账](document/user-guide.md#10-登记收付并做银行对账)、[AI 问账](document/user-guide.md#13-用中文问账并验证结果)和[月末核对单](document/user-guide.md#17-月末核对单与常见问题)。
+
 ## 生产环境：一条命令
 
 已经装好 Docker 与 Docker Compose v2 时，克隆后执行：
