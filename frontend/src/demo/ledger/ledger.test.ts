@@ -228,6 +228,18 @@ describe('document and catalog flows', () => {
     rejected(() => send('POST', doc + '/recognize'), /关联/)
   })
 
+  it('preserves the chart references of independent cash and bank journals', () => {
+    state.role = 'finance_manager'
+    for (const [i, prefix] of ['cash:', 'bank:'].entries()) {
+      const { id } = send<{ id: string }>('POST', '/accounts', {
+        code: '109' + i, name: '备用金', type: 'asset', dc_type: 'D', is_cash: true,
+      })
+      state.extras[prefix + id] = { rows: [{ amount: '1.00' }] }
+      rejected(() => send('DELETE', '/accounts/' + id), /日记账/)
+      rejected(() => send('PUT', '/accounts/' + id, { is_cash: false }), /核算方式/)
+    }
+  })
+
   it('supports templates, account hierarchy and auxiliary archives without touching seeded records', () => {
     const input = { name: '其他费用', code: '6699', type: 'expense', dc_type: 'D' }
     rejected(() => send('POST', '/accounts', input), /权限/)
