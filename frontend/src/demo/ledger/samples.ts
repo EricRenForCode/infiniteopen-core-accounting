@@ -6,19 +6,25 @@ const samples = [
 ]
 
 export function documentSamples(): OriginalDocument[] {
-  return samples.map(({ title, amount, date, vendor }, i) => ({
+  return samples.map(({ title, date }, i) => ({
     id: 'sample-' + i, file_name: title + '.svg', content_type: 'image/svg+xml',
     file_size: sampleFile('sample-' + i)!.size, status: i ? 'uploaded' : 'recognized',
     document_type: 'invoice', uploader_id: 'demo-staff', uploader_name: '演示会计',
     created_at: date + 'T08:00:00Z', updated_at: date + 'T08:00:00Z',
-    ...(!i && {
-      issue_date: date, amount, total_amount: amount, summary: title, counterparty_name: vendor,
-      invoice_no: 'SAMPLE-001', recognized_fields: suggestedFields(title, amount),
-    }),
+    ...(!i && recognition('sample-' + i)),
   }))
 }
 
-export function suggestedFields(summary: string, amount: string) {
+export function recognition(id: string) {
+  const i = samples.findIndex((_, n) => id === 'sample-' + n)
+  const { title, amount, date, vendor } = samples[i]
+  return {
+    issue_date: date, amount, total_amount: amount, summary: title, counterparty_name: vendor,
+    invoice_no: 'SAMPLE-00' + (i + 1), recognized_fields: suggestedFields(title, amount),
+  }
+}
+
+function suggestedFields(summary: string, amount: string) {
   return {
     warnings: ['虚构票据，使用预设示例字段。'],
     suggested_entries: [

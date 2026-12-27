@@ -1,19 +1,15 @@
 import type { DemoRequest, DemoState } from '../contract'
 import { accounts, auxiliaries, templates } from './catalog'
-import { vouchers } from './vouchers'
-import { page } from './common'
+import { documents } from './documents'
 import { periods } from './periods'
+import { vouchers } from './vouchers'
 
 export { balances, cents, money } from './balances'
 export { demoUser } from './users'
 export { createDemoState } from './seed'
 
+/** An unhandled endpoint falls through to the other local demo handlers only. */
 export function handleLedger(state: DemoState, req: DemoRequest): unknown {
-  const { path, method, params } = req
-  if (method === 'GET') {
-    if (path === '/original-documents') {
-      return page(state.documents.filter(d => !params.voucher_id || d.voucher_id === params.voucher_id), params)
-    }
-  }
-  return periods(state, req) ?? vouchers(state, req) ?? accounts(state, req) ?? auxiliaries(state, req) ?? templates(state, req)
+  return periods(state, req) ?? vouchers(state, req) ?? documents(state, req) ??
+    accounts(state, req) ?? auxiliaries(state, req) ?? templates(state, req)
 }
