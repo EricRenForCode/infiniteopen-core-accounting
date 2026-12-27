@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useState, useEffect } from 'react'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -313,7 +314,7 @@ export default function VoucherTemplateForm() {
                     type="text"
                     value={entry.account_id}
                     onChange={(e) => updateEntry(entry.key, 'account_id', e.target.value)}
-                    placeholder="科目 ID（例如：科目UUID）"
+                    placeholder={isDemo ? '科目编码，如 6602 或 1002' : '科目 ID（例如：科目UUID）'}
                     className="w-full rounded-md border bg-white px-2 py-1.5 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-accent"
                   />
                   <div className="flex gap-2">

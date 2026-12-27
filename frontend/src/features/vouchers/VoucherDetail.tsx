@@ -1,3 +1,5 @@
+import { isDemo } from '@/demo/mode'
+import { DemoVoucherActions } from './DemoVoucherActions'
 import { fen, yuan } from '@/lib/money'
 import { auxiliaryName } from './auxiliary'
 import { hasReviewDocuments, reviewIssues } from './reviewReadiness'
@@ -23,7 +25,7 @@ import type { VoucherEntry } from '@/features/vouchers/useVouchers'
 
 const sourceLabels: Record<string, string> = {
   manual: '手工录入', document: '原始凭证', ai: 'AI 制单',
-  template: '模板生成', import: '导入', reversal: '冲销',
+  template: '模板生成', import: '导入', reversal: '冲销', carry_forward: '损益结转',
 }
 
 function formatDate(iso: string): string {
@@ -411,8 +413,10 @@ export default function VoucherDetail() {
       )}
 
       {/* Audit Actions */}
-      <div className="flex items-center justify-between">
-        <div />
+      <div className={isDemo ? 'flex flex-wrap items-center justify-between gap-3' : 'flex items-center justify-between'}>
+        {isDemo
+          ? <DemoVoucherActions key={voucher.id + voucher.status} voucher={voucher} ready={canApprove} />
+          : <div />}
 
         <div className="flex gap-3">
           {canEdit && (
