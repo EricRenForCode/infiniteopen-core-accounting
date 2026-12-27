@@ -63,7 +63,7 @@ export default function MultiColumnLedger() {
   return (
     <div className="p-6 max-w-full mx-auto">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold">多栏明细账</h2>
           <p className="text-sm text-muted-foreground mt-1">
@@ -72,7 +72,7 @@ export default function MultiColumnLedger() {
               ` — ${data.period.year}年${data.period.month}月`}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="w-64">
             <AccountPicker
               value={account?.id}

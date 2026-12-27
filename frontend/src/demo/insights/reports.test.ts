@@ -81,6 +81,12 @@ describe('demo books and statements', () => {
     for (const v of state.vouchers) for (const entry of v.entries) {
       if (entry.account_id === parent.id) entry.account_id = child.id
     }
+    expect(get(state, '/reports/general-ledger', { account_id: parent.id })).toMatchObject({
+      current_debit: '412600.00', closing_balance: '412600.00',
+    })
+    expect(get(state, '/reports/detail-ledger/' + parent.id, { date_from: '2026-06-28' })).toMatchObject({
+      opening_balance: '395900.00', current_debit: '16700.00',
+    })
     expect(get(state, '/reports/trial-balance', { level: '1' })).toMatchObject({
       rows: expect.arrayContaining([expect.objectContaining({ code: parent.code, current_debit: '412600.00', children: [] })]),
     })

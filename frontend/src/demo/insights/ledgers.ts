@@ -44,7 +44,7 @@ export function dashboard(state: DemoState, period: Period) {
     counts.total++
   }
   const rows = balances(state, period.id)
-  const sample = state.vouchers.find(v => v.id.startsWith('seed-') && v.period_id === period.id
+  const sample = state.vouchers.find(v => v.source === 'manual' && v.id.startsWith('seed-') && v.period_id === period.id
     && v.status === 'draft' && period.status === 'open')
   const debit = sum(rows, r => cents(r.current_debit))
   const credit = sum(rows, r => cents(r.current_credit))
@@ -69,14 +69,22 @@ function direction(value: number) {
 function movement(state: DemoState, period: Period, params: Params, account?: Account) {
   const { date_from: from, date_to: to } = params
   validateRange(from, to)
-  let opening = account ? openingBalance(state, period, account.id) : 0
+  // Both the general and detail views include all descendants of a selected parent.
+  const scope = new Set(account ? [account.id] : [])
+  if (account) {
+    for (const a of [...state.accounts].sort((a, b) => a.level - b.level)) {
+      if (a.parent_id && scope.has(a.parent_id)) scope.add(a.id)
+    }
+  }
+  let opening = account ? sum(balances(state, period.id), r =>
+    scope.has(r.account_id) ? cents(r.opening_debit) - cents(r.opening_credit) : 0) : 0
   let debit = 0
   let credit = 0
   const rows = []
   for (const { date, voucher_no, entries } of posted(state, period)) {
     if (to && date > to) continue
     for (const e of entries) {
-      if (account && e.account_id !== account.id) continue
+      if (account && !scope.has(e.account_id)) continue
       if (from && date < from) {
         opening += net(e)
         continue

@@ -30,11 +30,19 @@ export function net(entry: VoucherEntry) {
 }
 
 export function isIncomeClosing(state: DemoState, v: Voucher): boolean {
+  // A zero-profit close has no 4103 line. Reversing it must still leave the income statement unchanged.
+  const visited = new Set<string>()
+  while (v.reversed_voucher_id) {
+    const source = state.vouchers.find(s => s.id === v.reversed_voucher_id)
+    if (!source || visited.has(source.id)) throw new DemoError('冲销关系不完整，请核对原凭证')
+    visited.add(source.id)
+    v = source
+  }
   const accounts = v.entries.map(e => getAccount(state, e.account_id))
   const isResult = (a: typeof accounts[number]) => a.type === 'revenue' || a.type === 'expense'
   const isProfit = (a: typeof accounts[number]) => a.type === 'equity' && a.code.startsWith('4103')
   return accounts.some(isResult) && accounts.every(a => isResult(a) || isProfit(a))
-    && (accounts.some(isProfit) || v.voucher_no.startsWith('结-'))
+    && (accounts.some(isProfit) || v.source === 'carry_forward')
 }
 
 export function openingBalance(state: DemoState, period: Period, accountId: string) {

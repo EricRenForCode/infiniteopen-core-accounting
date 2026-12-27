@@ -67,6 +67,21 @@ describe('demo workflow across financial modules', () => {
     expect(impact(createDemoState())).toEqual(start)
   })
 
+  it('keeps the income statement stable through closing and reports a new month from actual postings', () => {
+    const { state, post } = workbench()
+    const path = '/vouchers/' + state.vouchers.find(v => v.status === 'draft')!.id
+    post(path + '/submit')
+    state.role = 'finance_manager'
+    post(path + '/audit')
+    post(path + '/post')
+    const before = impact(state).slice(0, 5)
+    post('/carry-forward/execute', { period_id, template_ids: ['profit'] })
+    post('/periods/' + period_id + '/close')
+    expect(impact(state).slice(0, 5)).toEqual(before)
+    expect(income(state, state.periods[0]).totals.net_profit).toMatchObject({ closing: '0.00' })
+    expect(cents(balanceSheet(state, state.periods[0]).totals.assets.opening)).toEqual(before[0])
+  })
+
   it('enforces access and periods, imports atomically and keeps journal activity separate', () => {
     const { state, get, post } = workbench()
     const row = { date: '2026-06-05', summary: '收货款', debit: '209.35', serial_no: 'abc' }

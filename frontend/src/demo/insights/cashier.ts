@@ -62,7 +62,7 @@ function append(state: DemoState, book: CashBook, account: Account, period: Peri
   const entries = bookRows(state, account, period)
   const rows = [...book.rows]
   for (const [i, row] of inputs.entries()) {
-    ensure(row && typeof row === 'object' && row.date && !voucherDateError(period, row.date),
+    ensure(row && typeof row === 'object' && typeof row.date === 'string' && !voucherDateError(period, row.date),
       '第' + (i + 1) + '行日期应在所选期间内')
     const debit = cents(row.debit ?? 0), credit = cents(row.credit ?? 0)
     ensure(debit >= 0 && credit >= 0 && !!debit !== !!credit, '借贷金额请仅填写一方且大于零')
