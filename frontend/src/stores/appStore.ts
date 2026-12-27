@@ -1,3 +1,5 @@
+import { isDemo } from '@/demo/mode'
+import { demoPeriodKey } from '@/demo/session'
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 
@@ -15,13 +17,13 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>()(persist((set) => ({
-  sidebarOpen: true,
+  sidebarOpen: !isDemo || !window.matchMedia?.('(max-width: 767px)').matches,
   toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   periodSelection: null,
   setPeriodSelection: (periodSelection) => set({ periodSelection }),
 }), {
-  name: 'accounting-work-period',
+  name: isDemo ? demoPeriodKey : 'accounting-work-period',
   storage: createJSONStorage(() => sessionStorage),
   partialize: ({ periodSelection }) => ({ periodSelection }),
 }))

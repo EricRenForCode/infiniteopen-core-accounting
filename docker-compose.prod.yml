@@ -136,6 +136,8 @@ services:
     build:
       context: .
       dockerfile: deploy/nginx/Dockerfile
+      args:
+        DEMO_MODE: "${DEMO_MODE:-false}"
     restart: unless-stopped
     ports:
       - "${NGINX_PORT:-80}:80"

@@ -6,10 +6,18 @@ import { routeTree } from './routeTree.tsx'
 import api from './lib/api'
 import { useUserStore } from './stores/userStore'
 import type { Permission } from './lib/constants'
+import { demoEnabled, isDemo, routerBase } from '@/demo/mode'
+import { readDemo } from '@/demo/session'
+import { demoUser } from '@/demo/ledger'
 import './index.css'
 
 // Restore existing sessions in all builds. Only local development uses the seeded login.
 async function restoreSession() {
+  if (isDemo) {
+    const state = readDemo()
+    if (state) useUserStore.getState().setUser(demoUser(state))
+    return
+  }
   const existingToken = localStorage.getItem('access_token')
 
   // If token exists, restore user from /auth/me (store is empty after refresh)
@@ -35,7 +43,7 @@ async function restoreSession() {
     }
   }
 
-  if (!import.meta.env.DEV) return
+  if (!import.meta.env.DEV || demoEnabled) return
 
   // No valid token — auto-login with dev credentials
   try {
@@ -65,13 +73,27 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30 * 1000,
-      retry: 1,
+      retry: isDemo ? false : 1,
       refetchOnWindowFocus: false,
     },
   },
 })
 
+if (isDemo) {
+  // Existing report queries can stay fresh for minutes. Every successful
+  // mutation, including a batch operation, invalidates the derived balances.
+  api.interceptors.response.use(response => {
+    if (response.config.method !== 'get') void queryClient.invalidateQueries()
+    return response
+  })
+  // Never resurrect old React state after leaving or resetting a demo.
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) window.location.reload()
+  })
+}
+
 const router = createRouter({
+  basepath: routerBase,
   routeTree,
   context: {
     queryClient,

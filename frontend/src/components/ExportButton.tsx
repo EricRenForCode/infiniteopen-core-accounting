@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useState } from 'react'
 import { Download, Loader2 } from 'lucide-react'
 import {
@@ -22,6 +23,8 @@ export function ExportButton({
 }: ExportButtonProps) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  if (isDemo) return <span className="text-xs text-muted-foreground">演示不提供文件导出</span>
 
   const handleExport = async () => {
     if (!periodId || loading) return

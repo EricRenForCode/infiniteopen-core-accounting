@@ -66,6 +66,20 @@ docker compose -f docker-compose.prod.yml config --quiet
 
 在根目录 `.env` 配置 `DEEPSEEK_API_KEY`，或同时配置 `ALIYUN_OCR_ACCESS_KEY_ID` 和 `ALIYUN_OCR_ACCESS_KEY_SECRET`，再运行 `./scripts/install.sh`。未设置云端密钥时仍可启动基础财务应用。启用前确认允许发送给服务商的内容，参见[数据边界](../README.md#本地部署与数据边界)。不要把真实密钥写入共享命令历史。
 
+### 可选的在线体验入口
+
+普通部署保留 `DEMO_MODE=false`。在需要开放体验的站点，将根目录 `.env` 中的 `DEMO_MODE` 设为 `true`，使用 HTTPS，先核对原项目名和 Compose 覆盖文件。开关只用于前端构建，改变后需重新构建并替换本项目的 Nginx 容器。已有覆盖文件或指定项目名时，沿用原来的全部参数。仅使用默认生产文件的站点可运行以下命令。
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build --no-deps --wait nginx
+```
+
+可将 `DEMO_MODE` 改回 `false` 后按相同方式重建以关闭体验。直接构建前端时使用 `VITE_DEMO_MODE=true pnpm run build`。切勿给前端提供数据库凭据、JWT 密钥或服务商密钥。
+
+- 体验入口为 `/login`，从 `/` 进入同一流程。每次点击「立即体验」都会创建虚构账套。浏览器存储受限时会提示失败。刷新、关闭后恢复标签页时会重新检查会话有效期。共享电脑交给下一位访客之前，请点击「退出体验」。
+- 演示服务只在浏览器内运行。正式登录入口为 `/formal/login`，登录后页面保留 `/formal` 前缀。正式 API 仍位于 `/api`，继续执行现有身份认证和权限校验。演示开关不会限制直接访问 API、文档或正式登录页，需按站点需求在网关控制访问。
+- 验收时打开两个独立标签页，分别点击「立即体验」。在第一个标签页提交、审核、记账后刷新，第二个标签页仍应显示初始草稿。打开浏览器网络面板，确认演示操作没有 `/api`、模型或 OCR 服务请求。重置、退出再进入后核对初始账套。正式登录请另行在隔离测试环境验证。
+
 ## 3. 上线前检查
 
 ```bash

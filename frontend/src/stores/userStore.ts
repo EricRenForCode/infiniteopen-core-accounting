@@ -1,3 +1,5 @@
+import { isDemo } from '@/demo/mode'
+import { endDemo } from '@/demo/session'
 import { create } from 'zustand'
 import type { User } from '@/types/user'
 import type { Permission } from '@/lib/constants'
@@ -16,8 +18,12 @@ export const useUserStore = create<UserState>((set, get) => ({
   permissions: new Set(),
   setUser: (user) => set({ user, permissions: new Set(user.permissions) }),
   logout: () => {
-    localStorage.removeItem('access_token')
-    localStorage.removeItem('refresh_token')
+    if (isDemo) {
+      endDemo()
+    } else {
+      localStorage.removeItem('access_token')
+      localStorage.removeItem('refresh_token')
+    }
     set({ user: null, permissions: new Set() })
   },
   can: (permission) => get().permissions.has(permission),
