@@ -1,4 +1,8 @@
 import axios from 'axios'
+import { isDemo, routerBase } from '@/demo/mode'
+
+const initialTab = isDemo ? window.name : ''
+const loginPath = routerBase === '/' ? '/login' : routerBase + '/login'
 
 const api = axios.create({
   baseURL: '/api/v1',
@@ -8,9 +12,17 @@ const api = axios.create({
   },
 })
 
-// Request interceptor: attach JWT token
+// The transport is fixed for this document, independent of session validity.
 api.interceptors.request.use(
   (config) => {
+    if (isDemo) {
+      config.adapter = async (request) => {
+        const { demoAdapter } = await import('@/demo/transport')
+        if (window.name !== initialTab) throw new axios.CanceledError('演示会话已更换')
+        return demoAdapter(request)
+      }
+      return config
+    }
     const token = localStorage.getItem('access_token')
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
@@ -41,10 +53,11 @@ const processQueue = (error: unknown, token: string | null = null) => {
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
+    if (isDemo) throw error
     const originalRequest = error.config
 
     // If 401 and not already retrying
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest.url !== '/auth/login' && !originalRequest._retry) {
       if (isRefreshing) {
         // Queue the request while refresh is in progress
         return new Promise((resolve, reject) => {
@@ -60,11 +73,12 @@ api.interceptors.response.use(
 
       const refreshToken = localStorage.getItem('refresh_token')
       if (!refreshToken) {
+        isRefreshing = false
         localStorage.removeItem('access_token')
         localStorage.removeItem('refresh_token')
         // Avoid an infinite reload loop when already on the login page.
-        if (window.location.pathname !== '/login') {
-          window.location.href = '/login'
+        if (window.location.pathname !== loginPath) {
+          window.location.href = loginPath
         }
         return Promise.reject(error)
       }
@@ -87,8 +101,8 @@ api.interceptors.response.use(
         processQueue(refreshError, null)
         localStorage.removeItem('access_token')
         localStorage.removeItem('refresh_token')
-        if (window.location.pathname !== '/login') {
-          window.location.href = '/login'
+        if (window.location.pathname !== loginPath) {
+          window.location.href = loginPath
         }
         return Promise.reject(refreshError)
       } finally {

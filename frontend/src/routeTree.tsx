@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { createRootRoute, createRoute, Outlet, useNavigate } from '@tanstack/react-router'
+import { createRootRoute, createRoute, Outlet, redirect, useNavigate } from '@tanstack/react-router'
 import { AppShell } from '@/components/layout/AppShell'
 import UsersPage from '@/features/admin/UsersPage'
 import RolesPage from '@/features/admin/RolesPage'
@@ -40,6 +40,8 @@ import AIPeriodCheckerPage from '@/features/ai/AIPeriodChecker'
 import PeriodClosePage from '@/features/period/PeriodClose'
 import OpeningBalancesPage from '@/features/period/OpeningBalances'
 import api from '@/lib/api'
+import { demoAdminAllowed, demoEnabled, isDemo } from '@/demo/mode'
+import { DemoWelcome } from '@/demo/DemoWelcome'
 import { useUserStore } from '@/stores/userStore'
 import type { Permission } from '@/lib/constants'
 
@@ -134,6 +136,7 @@ function LoginPage() {
             {loading ? '登录中...' : '登录'}
           </button>
         </form>
+        {demoEnabled && <a href="/login" className="mt-5 block text-center text-sm text-accent hover:underline">返回在线体验</a>}
       </div>
     </div>
   )
@@ -164,7 +167,7 @@ const rootRoute = createRootRoute({
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
-  component: LoginPage,
+  component: isDemo ? DemoWelcome : LoginPage,
 })
 
 // ─── Authenticated Layout (AppShell wrapper) ────────
@@ -172,6 +175,9 @@ const loginRoute = createRoute({
 const authenticatedRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'authenticated',
+  beforeLoad: () => {
+    if (!useUserStore.getState().isAuthenticated()) throw redirect({ to: '/login', replace: true })
+  },
   component: AppShell,
 })
 
@@ -470,6 +476,9 @@ const aiPeriodCheckRoute = createRoute({
 const adminRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/admin',
+  beforeLoad: ({ location }) => {
+    if (isDemo && !demoAdminAllowed(location.pathname)) throw redirect({ to: '/dashboard', replace: true })
+  },
   component: () => <Outlet />,
 })
 

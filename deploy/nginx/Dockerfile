@@ -13,7 +13,8 @@ COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY frontend/ ./
-RUN pnpm run build
+ARG DEMO_MODE=false
+RUN VITE_DEMO_MODE="$DEMO_MODE" pnpm run build
 
 FROM nginx:1.25-alpine
 

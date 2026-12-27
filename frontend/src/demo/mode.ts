@@ -6,3 +6,7 @@ export const isDemo = demoEnabled && !(
   window.location.pathname === formalBase || window.location.pathname.startsWith(formalBase + '/')
 )
 export const routerBase = demoEnabled && !isDemo ? formalBase : '/'
+
+export function demoAdminAllowed(path: string) {
+  return ['/admin/accounts', '/admin/periods'].includes(path.replace(/\/+$/, ''))
+}

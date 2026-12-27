@@ -1,3 +1,4 @@
+import { demoAdminAllowed, isDemo } from '@/demo/mode'
 import { useState } from 'react'
 import { Link, useLocation } from '@tanstack/react-router'
 import { useAppStore } from '@/stores/appStore'
@@ -127,6 +128,10 @@ export function Sidebar() {
     })
   }
 
+  function closeDrawer() {
+    if (isDemo && sidebarOpen && window.matchMedia('(max-width: 767px)').matches) toggleSidebar()
+  }
+
   const isActive = (to: string) => location.pathname.startsWith(to)
 
   const filterMenu = (items: MenuItem[]): MenuItem[] => {
@@ -140,7 +145,7 @@ export function Sidebar() {
 
   const renderMenuItem = (item: MenuItem, depth = 0) => {
     // Check permission
-    if (item.permission === 'admin:users' && !isAdmin) return null
+    if (item.permission === 'admin:users' && !isAdmin && !isDemo) return null
 
     if (item.children && item.children.length > 0) {
       const isExpanded = expandedGroups.has(item.label) || !!searchTerm
@@ -185,6 +190,7 @@ export function Sidebar() {
       <Link
         key={item.to}
         to={item.to}
+        onClick={closeDrawer}
         className={cn(
           'flex items-center gap-3 px-4 py-2 text-sm rounded-lg transition-colors',
           isActive(item.to)
@@ -199,15 +205,23 @@ export function Sidebar() {
     )
   }
 
-  const filteredItems = filterMenu(menuItems)
+  const filteredItems = filterMenu(isDemo ? menuItems.map(item =>
+    item.to === '/admin'
+      ? { ...item, children: item.children?.filter(child => demoAdminAllowed(child.to)) }
+      : item
+  ) : menuItems)
 
   return (
     <aside
       className={cn(
         'flex flex-col border-r bg-white transition-all duration-200',
         sidebarOpen ? 'w-60' : 'w-16',
+        isDemo && (sidebarOpen ? 'max-md:absolute max-md:inset-y-0 max-md:z-30' : 'max-md:hidden'),
       )}
     >
+      {isDemo && sidebarOpen && (
+        <button aria-label="关闭菜单" onClick={toggleSidebar} className="fixed inset-y-0 right-0 left-60 z-20 bg-black/20 md:hidden" />
+      )}
       {/* Search */}
       {sidebarOpen && (
         <div className="p-3">
@@ -233,6 +247,7 @@ export function Sidebar() {
       <div className="border-t p-2 space-y-1">
         <Link
           to="/ai"
+          onClick={closeDrawer}
           className={cn(
             'flex items-center gap-3 px-4 py-2 text-sm rounded-lg transition-colors',
             isActive('/ai') ? 'text-accent bg-blue-50' : 'text-foreground hover:bg-purple-50',

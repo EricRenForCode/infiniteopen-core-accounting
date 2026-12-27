@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { DataTable, type ColumnDef } from '@/components/DataTable/DataTable'
@@ -271,16 +272,16 @@ export default function DocumentList() {
         <div>
           <h2 className="text-2xl font-bold">原始凭证</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            上传票据附件，识别校对后生成记账凭证
+            {isDemo ? '演示仅使用内置样票，可体验识别、校对和生成凭证草稿。' : '上传票据附件，识别校对后生成记账凭证'}
           </p>
         </div>
-        <button
+        {!isDemo && <button
           onClick={() => setShowUpload(true)}
           className="flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-sm text-white font-medium hover:bg-accent/90"
         >
           <Upload size={16} />
           上传票据
-        </button>
+        </button>}
       </div>
 
       {deleteError && (
@@ -354,7 +355,7 @@ export default function DocumentList() {
         onRowClick={(row) => {
           navigate({ to: '/original-documents/$documentId', params: { documentId: row.id } })
         }}
-        emptyMessage="暂无原始凭证，点击右上角上传票据"
+        emptyMessage={isDemo ? '暂无匹配的样票' : '暂无原始凭证，点击右上角上传票据'}
         footer={
           <DataTablePagination
             page={page}
@@ -366,7 +367,7 @@ export default function DocumentList() {
         }
       />
 
-      <UploadDialog open={showUpload} onClose={() => setShowUpload(false)} />
+      {!isDemo && <UploadDialog open={showUpload} onClose={() => setShowUpload(false)} />}
     </div>
   )
 }
