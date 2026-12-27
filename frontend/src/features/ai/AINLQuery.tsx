@@ -1,6 +1,8 @@
+import { isDemo } from '@/demo/mode'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { useAppStore } from '@/stores/appStore'
 import { Search, Send, Loader2, Clock, Database, RotateCcw } from 'lucide-react'
 
 interface QueryResult {
@@ -25,6 +27,7 @@ export default function AINLQueryPage() {
     mutationFn: async (q: string) => {
       const { data } = await api.post('/ai/query', {
         question: q,
+        ...(isDemo ? { period_id: useAppStore.getState().periodSelection?.id } : {}),
         ...(conversationId ? { conversation_id: conversationId } : {}),
       })
       return data as QueryResult
@@ -74,8 +77,9 @@ export default function AINLQueryPage() {
       </div>
 
       <p className="text-sm text-muted-foreground">
-        用中文描述你想查询的数据，AI 会自动生成并执行 SQL
-        查询（只读，安全限制已完成）。同一对话内可以连续追问。
+        {isDemo
+          ? '本地示例按演示账套计算，不调用 AI 服务或数据库。试试“本月管理费用多少”，再问“上个月呢？”'
+          : '用中文描述你想查询的数据，AI 会自动生成并执行 SQL 查询（只读，安全限制已完成）。同一对话内可以连续追问。'}
       </p>
 
       {/* Answered turns */}
@@ -90,11 +94,11 @@ export default function AINLQueryPage() {
           <details className="rounded-lg border bg-muted/30 p-3">
             <summary className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
               <Database className="h-3 w-3" />
-              生成的 SQL
-              <span className="ml-auto flex items-center gap-1">
+              {isDemo ? '查看示例计算方法' : '生成的 SQL'}
+              {!isDemo && <span className="ml-auto flex items-center gap-1">
                 <Clock className="h-3 w-3" />
                 {result.execution_time_ms}ms
-              </span>
+              </span>}
             </summary>
             <pre className="mt-2 text-xs font-mono bg-background rounded p-2 overflow-x-auto">
               {result.sql}
@@ -157,7 +161,7 @@ export default function AINLQueryPage() {
             placeholder={
               turns.length > 0
                 ? '继续追问，例如: "那上个月呢"'
-                : '例如: "本月管理费用超过1万的科目有哪些"'
+                : isDemo ? '试试“本月净利润多少？”' : '例如: "本月管理费用超过1万的科目有哪些"'
             }
             className="flex-1 rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
             maxLength={500}

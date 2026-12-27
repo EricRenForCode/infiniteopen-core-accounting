@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useAssetPeriod } from './useAssetPeriod'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
@@ -51,8 +52,9 @@ export default function AssetReports() {
             className="rounded-md border px-3 py-1.5 text-sm">
             {periods.map(p => <option key={p.id} value={p.id}>{p.year}年{p.month}月</option>)}
           </select>
-          <button className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50">
-            <Download size={14} />导出
+          <button disabled={isDemo} title={isDemo ? "演示模式不提供文件导出" : undefined}
+            className="disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50">
+            <Download size={14} />{isDemo ? '演示暂不导出' : '导出'}
           </button>
         </div>
       </div>

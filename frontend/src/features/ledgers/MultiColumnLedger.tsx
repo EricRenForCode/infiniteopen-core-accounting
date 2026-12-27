@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { Fragment, useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
@@ -173,7 +173,7 @@ export default function MultiColumnLedger() {
                 {/* Header Row 2: Debit/Credit sub-columns */}
                 <tr className="border-b bg-gray-50">
                   {data.columns.map((col) => (
-                    <>
+                    <Fragment key={col.account_code}>
                       <th
                         key={`${col.account_code}-d`}
                         className="px-2 py-1 text-right text-[10px] font-medium text-muted-foreground"
@@ -186,7 +186,7 @@ export default function MultiColumnLedger() {
                       >
                         贷方
                       </th>
-                    </>
+                    </Fragment>
                   ))}
                 </tr>
               </thead>
@@ -208,7 +208,7 @@ export default function MultiColumnLedger() {
                     {data.columns.map((col) => {
                       const cv = row.column_values[col.account_code]
                       return (
-                        <>
+                        <Fragment key={col.account_code}>
                           <td
                             key={`${idx}-${col.account_code}-d`}
                             className="px-2 py-2 text-right text-sm font-mono"
@@ -221,7 +221,7 @@ export default function MultiColumnLedger() {
                           >
                             {cv ? fmt(parseFloat(cv.credit)) : ''}
                           </td>
-                        </>
+                        </Fragment>
                       )
                     })}
                     <td className="px-3 py-2 text-right text-sm font-mono">
@@ -239,7 +239,7 @@ export default function MultiColumnLedger() {
                     合计
                   </td>
                   {data.columns.map((col) => (
-                    <>
+                    <Fragment key={col.account_code}>
                       <td
                         key={`foot-${col.account_code}-d`}
                         className="px-2 py-2 text-right text-sm font-mono"
@@ -274,7 +274,7 @@ export default function MultiColumnLedger() {
                           ),
                         )}
                       </td>
-                    </>
+                    </Fragment>
                   ))}
                   <td className="px-3 py-2 text-right text-sm font-mono">
                     {fmt(data.total_debit)}

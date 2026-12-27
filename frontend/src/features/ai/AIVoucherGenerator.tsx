@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import api from '@/lib/api'
@@ -67,6 +68,7 @@ export default function AIVoucherGeneratorPage() {
         <Sparkles className="h-5 w-5 text-primary" />
         智能凭证生成
       </h2>
+      {isDemo && <p className="text-sm text-muted-foreground">本地示例仅使用演示账套，不调用外部 AI 服务。</p>}
 
       {/* Input */}
       <div className="rounded-lg border p-4">

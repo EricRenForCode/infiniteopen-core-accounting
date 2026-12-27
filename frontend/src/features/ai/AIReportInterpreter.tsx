@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import api from '@/lib/api'
@@ -50,6 +51,7 @@ export default function AIReportInterpreterPage() {
         <BarChart3 className="h-5 w-5 text-primary" />
         报表智能解读
       </h2>
+      {isDemo && <p className="text-sm text-muted-foreground">本地示例仅使用演示账套，不调用外部 AI 服务。</p>}
 
       <div className="rounded-lg border p-4 space-y-3">
         <label className="block text-sm font-medium">选择报表类型</label>
