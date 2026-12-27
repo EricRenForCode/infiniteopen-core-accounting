@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { auxiliaryEntity, auxiliaryInput } from './auxiliary'
 import { useVoucherSaved, voucherError, type CreateVoucherRequest, type Voucher, type VoucherEntry } from './useVouchers'
 import { useState, useEffect, useEffectEvent, useCallback, Fragment } from 'react'
@@ -490,7 +491,7 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
       )}
       <fieldset disabled={!!editing?.reversed_voucher_id || createMutation.isPending} className="min-w-0 rounded-lg border bg-card mb-4 overflow-hidden">
         <div className="overflow-auto max-h-[45vh]">
-          <table className="w-full">
+          <table className={isDemo ? 'w-full min-w-[51rem]' : 'w-full'}>
             <thead className="sticky top-0 z-10 [&_th]:bg-gray-50">
               <tr className="border-b bg-gray-50">
                 <th className="w-10 px-3 py-2 text-center text-xs font-medium text-muted-foreground">#</th>
@@ -658,7 +659,7 @@ export default function VoucherForm({ editing, onClose }: VoucherFormProps) {
       </div>
 
       {/* Action buttons */}
-      <div className="flex items-center justify-between">
+      <div className={isDemo ? 'flex flex-wrap items-center justify-between gap-3' : 'flex items-center justify-between'}>
         <button
           type="button"
           disabled={createMutation.isPending}

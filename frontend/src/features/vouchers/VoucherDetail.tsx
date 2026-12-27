@@ -1,3 +1,5 @@
+import { isDemo } from '@/demo/mode'
+import { DemoVoucherActions } from './DemoVoucherActions'
 import { fen, yuan } from '@/lib/money'
 import { auxiliaryName } from './auxiliary'
 import { hasReviewDocuments, reviewIssues } from './reviewReadiness'
@@ -23,7 +25,7 @@ import type { VoucherEntry } from '@/features/vouchers/useVouchers'
 
 const sourceLabels: Record<string, string> = {
   manual: '手工录入', document: '原始凭证', ai: 'AI 制单',
-  template: '模板生成', import: '导入', reversal: '冲销',
+  template: '模板生成', import: '导入', reversal: '冲销', carry_forward: '损益结转',
 }
 
 function formatDate(iso: string): string {
@@ -248,7 +250,7 @@ export default function VoucherDetail() {
       </button>
 
       <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-3">
+        <div className={isDemo ? 'flex flex-wrap items-center gap-3' : 'flex items-center gap-3'}>
           <h2 className="text-2xl font-bold font-mono">{voucher.voucher_no}</h2>
           <StatusBadge status={voucher.status} label={VoucherStatusLabels[voucher.status] || voucher.status} />
         </div>
@@ -323,7 +325,7 @@ export default function VoucherDetail() {
       {/* Entries Table */}
       <div className="rounded-lg border bg-card mb-4 overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full">
+          <table className={isDemo ? 'w-full min-w-[44rem]' : 'w-full'}>
             <thead>
               <tr className="border-b bg-gray-50">
                 <th className="w-10 px-3 py-2.5 text-center text-xs font-medium text-muted-foreground">#</th>
@@ -411,8 +413,10 @@ export default function VoucherDetail() {
       )}
 
       {/* Audit Actions */}
-      <div className="flex items-center justify-between">
-        <div />
+      <div className={isDemo ? 'flex flex-wrap items-center justify-between gap-3' : 'flex items-center justify-between'}>
+        {isDemo
+          ? <DemoVoucherActions key={voucher.id + voucher.status} voucher={voucher} ready={canApprove} />
+          : <div />}
 
         <div className="flex gap-3">
           {canEdit && (
