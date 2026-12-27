@@ -1,3 +1,4 @@
+import { auxiliaryEntity } from '@/features/vouchers/auxiliary'
 import type { Voucher, VoucherEntry } from '@/features/vouchers/useVouchers'
 import type { Account } from '@/types/account'
 import type { DemoState } from '../contract'
@@ -24,7 +25,25 @@ export function carryLines(state: DemoState, periodId: string, id: string): Vouc
     const row = current.find(b => b.account_id === account.id)!
     const value = cents(row.closing_credit) - cents(row.closing_debit)
     if (!value) continue
-    rows.push(entry(account, value, '期末结转' + account.name, rows.length + 1, id))
+    const summary = '期末结转' + account.name
+    if (!account.aux_types.length) rows.push(entry(account, value, summary, rows.length + 1, id))
+    else {
+      // Carry an auxiliary account at the same granularity as the individual postings.
+      const groups = new Map<string, VoucherEntry>()
+      for (const v of state.vouchers) {
+        if (v.period_id > periodId || !['posted', 'reversed'].includes(v.status)) continue
+        for (const item of v.entries.filter(e => e.account_id === account.id)) {
+          const key = JSON.stringify(item.auxiliaries.map(a => [a.aux_type, auxiliaryEntity(a)?.id]).sort())
+          const existing = groups.get(key)
+          const before = existing ? cents(existing.debit_amount) - cents(existing.credit_amount) : 0
+          const total = before + cents(item.credit_amount) - cents(item.debit_amount)
+          const line = entry(account, total, summary, existing?.row_number ?? rows.length + groups.size + 1, id)
+          line.auxiliaries = item.auxiliaries
+          groups.set(key, line)
+        }
+      }
+      rows.push(...[...groups.values()].filter(e => cents(e.debit_amount) || cents(e.credit_amount)))
+    }
     net += value
   }
   if (net) {
