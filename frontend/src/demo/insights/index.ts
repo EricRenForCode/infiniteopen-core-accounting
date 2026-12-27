@@ -1,5 +1,7 @@
 import type { DemoRequest, DemoState } from '../contract'
 import { requirePermission } from '../ledger/users'
+import { fixedAssets } from './assets'
+import { cashier } from './cashier'
 import { ledgerReport } from './ledgers'
 import { statement } from './statements'
 
@@ -13,6 +15,14 @@ export function handleInsights(state: DemoState, req: DemoRequest): unknown {
   if (method === 'GET' && path.startsWith('/statements/')) {
     requirePermission(state, 'report:read')
     return statement(state, req)
+  }
+  if (path === '/fixed-assets' || path.startsWith('/fixed-assets/')) {
+    requirePermission(state, 'assets:manage')
+    return fixedAssets(state, req)
+  }
+  if (['/cash-journals', '/bank-journals', '/bank-journals/import', '/bank-reconcile'].includes(path)) {
+    requirePermission(state, 'cashier:use')
+    return cashier(state, req)
   }
   return undefined
 }
