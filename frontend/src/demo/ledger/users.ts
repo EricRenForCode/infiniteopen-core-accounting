@@ -4,7 +4,7 @@ import { DemoError, type DemoState } from '../contract'
 
 const staffPermissions: Permission[] = [
   'voucher:create', 'voucher:edit:own', 'voucher:delete:draft',
-  'account:read', 'ledger:read', 'report:read', 'ai:use',
+  'voucher:audit', 'voucher:unaudit', 'voucher:reverse', 'account:read', 'ledger:read', 'report:read', 'ai:use',
 ]
 
 export function demoUser({ role }: Pick<DemoState, 'role'>): User {
