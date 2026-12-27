@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useQuery } from '@tanstack/react-query'
 import { useAppStore } from '@/stores/appStore'
 import { useUserStore } from '@/stores/userStore'
@@ -16,7 +17,8 @@ export function useCurrentPeriod() {
   })
   const periods = query.data?.periods ?? []
   const firstOpen = periods.findLast(p => p.status === 'open')
-  const selected = selection && selection.userId === userId
+  // The demo has its own per-tab period key shared by its two roles.
+  const selected = selection && (isDemo || selection.userId === userId)
     ? periods.find(p => p.id === selection.id) : undefined
   const currentPeriod = selected ?? firstOpen ?? periods[0]
 

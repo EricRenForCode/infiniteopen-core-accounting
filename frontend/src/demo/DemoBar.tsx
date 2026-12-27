@@ -5,7 +5,7 @@ import { LogOut, RotateCcw, UserRound } from 'lucide-react'
 import { useUserStore } from '@/stores/userStore'
 import { useAppStore } from '@/stores/appStore'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { createDemoState, demoUser } from './ledger'
+import { createDemoState } from './ledger'
 import { demoActive, readDemo, startDemo } from './session'
 
 function exit() {
@@ -21,12 +21,10 @@ function useSwitchRole() {
     if (!state) return exit()
     state.role = role === 'finance_staff' ? 'finance_manager' : 'finance_staff'
     try {
-      startDemo(state)
-      const selection = useAppStore.getState().periodSelection
-      if (selection) useAppStore.getState().setPeriodSelection({ id: selection.id, userId: demoUser(state).id })
+      startDemo(state, { keepPeriod: true })
     } catch (error) {
       window.alert(error instanceof Error ? error.message : '角色切换失败')
-      return exit()
+      return
     }
     // Recreate page-local forms, period selection and permission checks.
     client.clear()
@@ -82,6 +80,15 @@ export function DemoWorkspace({ children }: { children: ReactNode }) {
 export function DemoBar() {
   const [resetOpen, setResetOpen] = useState(false)
   const client = useQueryClient()
+
+  useEffect(() => {
+    const narrow = window.matchMedia?.('(max-width: 767px)')
+    if (!narrow) return
+    const update = () => useAppStore.getState().setSidebarOpen(!narrow.matches)
+    narrow.addEventListener('change', update)
+    return () => narrow.removeEventListener('change', update)
+  }, [])
+
   useEffect(() => {
     function check(event?: Event) {
       if (!demoActive(!!event)) {
@@ -115,7 +122,7 @@ export function DemoBar() {
       window.location.replace('/dashboard')
     } catch (error) {
       window.alert(error instanceof Error ? error.message : '恢复失败，请重新体验')
-      exit()
+      setResetOpen(false)
     }
   }
 

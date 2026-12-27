@@ -220,7 +220,7 @@ export function Sidebar() {
       )}
     >
       {isDemo && sidebarOpen && (
-        <button aria-label="关闭菜单" onClick={toggleSidebar} className="fixed inset-y-0 right-0 left-60 z-20 bg-black/20 md:hidden" />
+        <button aria-label="关闭菜单" onClick={toggleSidebar} className="absolute inset-y-0 left-full z-20 w-screen bg-black/20 md:hidden" />
       )}
       {/* Search */}
       {sidebarOpen && (

@@ -55,7 +55,24 @@ describe('browser demo lifetime', () => {
     expect(sessionStorage.length).toBe(0)
   })
 
+  it('keeps the previous role and ledger if a role change exceeds quota', () => {
+    const seed = createDemoState()
+    startDemo(seed)
+    const owner = window.name
+    const set = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'accounting-demo-v1') throw new Error('quota')
+      set.call(this, key, value)
+    })
+    expect(() => startDemo({ ...seed, role: 'finance_manager' }, { keepPeriod: true })).toThrow('无法保存')
+    expect(window.name).toBe(owner)
+    expect(readDemo()).toEqual(seed)
+  })
+
   it('fails closed on malformed or inaccessible storage', () => {
+    startDemo(createDemoState())
+    sessionStorage.setItem('accounting-demo-activity', 'invalid timestamp')
+    expect(readDemo()).toBeNull()
     startDemo(createDemoState())
     sessionStorage.setItem('accounting-demo-v1', 'invalid JSON')
     expect(readDemo()).toBeNull()

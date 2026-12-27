@@ -19,24 +19,26 @@ export function endDemo() {
   if (window.name.startsWith(tabPrefix)) window.name = ''
 }
 
-export function saveDemo(state: DemoState) {
+export function saveDemo(state: DemoState, tab = window.name) {
   try {
-    sessionStorage.setItem(snapshot, JSON.stringify({ tab: window.name, state }))
+    sessionStorage.setItem(snapshot, JSON.stringify({ tab, state }))
   } catch {
     throw storageError()
   }
 }
 
-export function startDemo(state: DemoState) {
-  endDemo()
+export function startDemo(state: DemoState, { keepPeriod = false } = {}) {
   // New tabs with an opener may receive a copy of sessionStorage. Bind it to
   // this browsing context across reloads, without putting an ID in the URL.
-  window.name = tabPrefix + crypto.getRandomValues(new Uint32Array(4)).join('-')
+  const tab = tabPrefix + crypto.getRandomValues(new Uint32Array(4)).join('-')
   try {
-    saveDemo(state)
     sessionStorage.setItem(activity, String(Date.now()))
+    // Rotate ownership only after the new ledger has been stored. A quota
+    // failure during role switch must leave the previous ledger readable.
+    saveDemo(state, tab)
+    window.name = tab
+    if (!keepPeriod) sessionStorage.removeItem(demoPeriodKey)
   } catch {
-    endDemo()
     throw storageError()
   }
 }
@@ -46,7 +48,7 @@ export function demoActive(touch = false) {
   try {
     const now = Date.now()
     const idle = now - Number(sessionStorage.getItem(activity))
-    if (idle < 0 || idle >= demoIdleMs || !sessionStorage.getItem(snapshot)) return false
+    if (!Number.isFinite(idle) || idle < 0 || idle >= demoIdleMs || !sessionStorage.getItem(snapshot)) return false
     if (touch && idle > 1000) sessionStorage.setItem(activity, String(now))
     return true
   } catch {
