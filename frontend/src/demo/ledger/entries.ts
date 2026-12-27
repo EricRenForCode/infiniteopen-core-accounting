@@ -24,25 +24,27 @@ export function carryLines(state: DemoState, periodId: string, id: string): Vouc
   for (const account of state.accounts.filter(a => ['revenue', 'expense'].includes(a.type))) {
     const row = current.find(b => b.account_id === account.id)!
     const value = cents(row.closing_credit) - cents(row.closing_debit)
-    if (!value) continue
+    if (!value && !account.aux_types.length) continue
     const summary = '期末结转' + account.name
     if (!account.aux_types.length) rows.push(entry(account, value, summary, rows.length + 1, id))
     else {
       // Carry an auxiliary account at the same granularity as the individual postings.
-      const groups = new Map<string, VoucherEntry>()
+      const groups = new Map<string, { value: number; auxiliaries: VoucherEntry['auxiliaries'] }>()
       for (const v of state.vouchers) {
         if (v.period_id > periodId || !['posted', 'reversed'].includes(v.status)) continue
         for (const item of v.entries.filter(e => e.account_id === account.id)) {
           const key = JSON.stringify(item.auxiliaries.map(a => [a.aux_type, auxiliaryEntity(a)?.id]).sort())
-          const existing = groups.get(key)
-          const before = existing ? cents(existing.debit_amount) - cents(existing.credit_amount) : 0
+          const before = groups.get(key)?.value ?? 0
           const total = before + cents(item.credit_amount) - cents(item.debit_amount)
-          const line = entry(account, total, summary, existing?.row_number ?? rows.length + groups.size + 1, id)
-          line.auxiliaries = item.auxiliaries
-          groups.set(key, line)
+          groups.set(key, { value: total, auxiliaries: item.auxiliaries })
         }
       }
-      rows.push(...[...groups.values()].filter(e => cents(e.debit_amount) || cents(e.credit_amount)))
+      for (const group of groups.values()) {
+        if (!group.value) continue
+        const line = entry(account, group.value, summary, rows.length + 1, id)
+        line.auxiliaries = group.auxiliaries
+        rows.push(line)
+      }
     }
     net += value
   }

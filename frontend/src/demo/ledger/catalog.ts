@@ -9,6 +9,7 @@ import { requirePermission } from './users'
 function used(state: DemoState, id: string) {
   return state.opening[id] || state.vouchers.some(v => v.entries.some(e => e.account_id === id))
     || state.templates.some(t => t.entries.some(e => e.account_id === id))
+    || !!state.extras['cash:' + id] || !!state.extras['bank:' + id]
 }
 
 function accountTree(accounts: Account[], parent: string | null): AccountTreeNode[] {
@@ -32,7 +33,7 @@ export function accounts(state: DemoState, { method, path, params, body }: DemoR
   const old = id ? find(state.accounts, id, '会计科目') : undefined
   const hasChildren = state.accounts.some(a => a.parent_id === id)
   if (method === 'DELETE' && old) {
-    ensure(!hasChildren && !used(state, id), '该科目在凭证、期初余额、模板或下级科目中已使用', 409)
+    ensure(!hasChildren && !used(state, id), '该科目在凭证、期初余额、日记账、模板或下级科目中已使用', 409)
     state.accounts = state.accounts.filter(a => a !== old)
     return {}
   }
