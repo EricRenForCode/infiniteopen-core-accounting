@@ -107,8 +107,8 @@ export default function IncomeStatementPage() {
       </div>
 
       {/* Table */}
-      <div className="border rounded-lg overflow-hidden">
-        <table className="w-full text-sm">
+      <div className="border rounded-lg overflow-x-auto">
+        <table className="w-full min-w-[34rem] text-sm">
           <thead>
             <tr className="bg-muted/50 border-b">
               <th className={`py-2 pl-4 text-left ${hasPrior ? 'w-2/5' : 'w-1/2'}`}>项目</th>

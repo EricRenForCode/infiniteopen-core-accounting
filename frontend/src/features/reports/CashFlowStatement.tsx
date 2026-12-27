@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearch } from '@tanstack/react-router'
 import api from '@/lib/api'
@@ -116,7 +117,7 @@ export default function CashFlowStatementPage() {
           <tbody>
             {data.sections.map(
               (section: BalanceSheetSection, si: number) => (
-                <>
+                <Fragment key={section.label}>
                   <tr key={`h-${si}`} className="bg-muted/20">
                     <td
                       colSpan={2}
@@ -155,7 +156,7 @@ export default function CashFlowStatementPage() {
                       {fmt(section.subtotal.closing)}
                     </td>
                   </tr>
-                </>
+                </Fragment>
               ),
             )}
 

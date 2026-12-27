@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { usePeriodDateRange } from '@/hooks/usePeriodDateRange'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
@@ -47,7 +48,7 @@ export default function JournalLedger() {
   return (
     <div className="p-6 max-w-7xl mx-auto">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold">序时账</h2>
           <p className="text-sm text-muted-foreground mt-1">
@@ -58,7 +59,7 @@ export default function JournalLedger() {
                 : '请选择会计期间'}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <LedgerPeriodPicker />
           <input
             type="date"
@@ -75,9 +76,10 @@ export default function JournalLedger() {
             className="rounded-md border px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
             placeholder="结束日期"
           />
-          <button className="flex items-center gap-1 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50 transition-colors">
+          <button disabled={isDemo} title={isDemo ? "演示模式不提供文件导出" : undefined}
+            className="disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-1 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50 transition-colors">
             <Download size={14} />
-            导出
+            {isDemo ? '演示暂不导出' : '导出'}
           </button>
         </div>
       </div>

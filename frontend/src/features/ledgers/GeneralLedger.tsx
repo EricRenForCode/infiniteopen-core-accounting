@@ -81,7 +81,7 @@ export default function GeneralLedger() {
             {data?.period && ` — ${data.period.year}年${data.period.month}月`}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="w-64">
             <AccountPicker
               value={account?.id}

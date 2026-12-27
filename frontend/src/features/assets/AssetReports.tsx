@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useAssetPeriod } from './useAssetPeriod'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
@@ -39,20 +40,21 @@ export default function AssetReports() {
 
   return (
     <div className="p-6 max-w-5xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold">固定资产报表</h2>
           <p className="text-sm text-muted-foreground mt-1">
             {data?.period && `${data.period.year}年${data.period.month}月`}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <select aria-label="报表期间" value={periodId ?? ''} onChange={e => selectPeriod(e.target.value)}
             className="rounded-md border px-3 py-1.5 text-sm">
             {periods.map(p => <option key={p.id} value={p.id}>{p.year}年{p.month}月</option>)}
           </select>
-          <button className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50">
-            <Download size={14} />导出
+          <button disabled={isDemo} title={isDemo ? "演示模式不提供文件导出" : undefined}
+            className="disabled:cursor-not-allowed disabled:opacity-50 flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-gray-50">
+            <Download size={14} />{isDemo ? '演示暂不导出' : '导出'}
           </button>
         </div>
       </div>
@@ -75,7 +77,7 @@ export default function AssetReports() {
             </p>
           )}
           {/* Summary Cards */}
-          <div className="grid grid-cols-4 gap-4 mb-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
             {[
               { label: '资产总数', value: data.total_assets },
               { label: '原值合计', value: fmt(data.total_original_value) },
@@ -91,7 +93,7 @@ export default function AssetReports() {
 
           {/* By Category */}
           {data.by_category.length > 0 && (
-            <div className="rounded-lg border bg-card overflow-hidden mb-6">
+            <div className="rounded-lg border bg-card overflow-x-auto mb-6">
               <div className="px-4 py-3 bg-gray-50 border-b font-medium text-sm">按类别汇总</div>
               <table className="w-full">
                 <thead>
@@ -129,7 +131,7 @@ export default function AssetReports() {
 
           {/* By Status */}
           {data.by_status.length > 0 && (
-            <div className="rounded-lg border bg-card overflow-hidden">
+            <div className="rounded-lg border bg-card overflow-x-auto">
               <div className="px-4 py-3 bg-gray-50 border-b font-medium text-sm">按状态汇总</div>
               <table className="w-full">
                 <thead>

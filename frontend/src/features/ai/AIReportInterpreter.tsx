@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import api from '@/lib/api'
@@ -21,28 +22,18 @@ const REPORT_TYPES = [
 export default function AIReportInterpreterPage() {
   const { currentPeriod } = useCurrentPeriod()
   const [reportType, setReportType] = useState('balance_sheet')
-  const [result, setResult] = useState<ReportInterpretation | null>(null)
-  const [error, setError] = useState('')
-
   const mutation = useMutation({
-    mutationFn: async () => {
-      const { data } = await api.post('/ai/reports/interpret', {
-        period_id: currentPeriod?.id,
-        report_type: reportType,
-      })
-      return data as ReportInterpretation
-    },
-    onSuccess: (data) => {
-      setResult(data)
-      setError('')
-    },
-    onError: (err: unknown) => {
-      setError(
-        (err as { response?: { data?: { detail?: string } } })?.response?.data
-          ?.detail || 'AI 分析失败',
-      )
+    mutationFn: async (request: { period_id: string; report_type: string }) => {
+      const { data } = await api.post<ReportInterpretation>('/ai/reports/interpret', request)
+      return data
     },
   })
+
+  const result = mutation.data?.period_id === currentPeriod?.id && mutation.data?.report_type === reportType
+    ? mutation.data : null
+  const failure = mutation.error as { response?: { data?: { detail?: string } } } | null
+  const error = failure && mutation.variables?.period_id === currentPeriod?.id && mutation.variables?.report_type === reportType
+    ? failure.response?.data?.detail || 'AI 分析失败' : null
 
   return (
     <div className="p-6 max-w-4xl mx-auto space-y-6">
@@ -50,10 +41,11 @@ export default function AIReportInterpreterPage() {
         <BarChart3 className="h-5 w-5 text-primary" />
         报表智能解读
       </h2>
+      {isDemo && <p className="text-sm text-muted-foreground">本地示例仅使用演示账套，不调用外部 AI 服务。</p>}
 
       <div className="rounded-lg border p-4 space-y-3">
         <label className="block text-sm font-medium">选择报表类型</label>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {REPORT_TYPES.map((rt) => (
             <button
               key={rt.value}
@@ -69,7 +61,7 @@ export default function AIReportInterpreterPage() {
           ))}
         </div>
         <button
-          onClick={() => mutation.mutate()}
+          onClick={() => currentPeriod && mutation.mutate({ period_id: currentPeriod.id, report_type: reportType })}
           disabled={mutation.isPending || !currentPeriod}
           className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
         >

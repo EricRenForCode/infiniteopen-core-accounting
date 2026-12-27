@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
@@ -43,6 +44,7 @@ interface ActivityItem {
 
 interface DashboardSummary {
   period: { id: string; year: number; month: number; status: string } | null
+  demo_draft?: { id: string; summary: string; amount: string }
   voucher_counts: VoucherCounts
   trial_balance: TrialBalance
   recent_activity: ActivityItem[]
@@ -130,6 +132,7 @@ export default function DashboardPage() {
   }
   if (!periodId) return <p className="p-6">暂无会计期间，请先在期间管理中创建。</p>
 
+  const sample = isDemo && data?.demo_draft
   const counts = data?.voucher_counts
   const tb = data?.trial_balance
 
@@ -160,6 +163,17 @@ export default function DashboardPage() {
             )}
           </p>
         </div>
+        {sample && (
+          <Link
+            to="/vouchers/$voucherId"
+            params={{ voucherId: sample.id }}
+            className="inline-flex max-w-full items-center gap-2 rounded-lg border border-accent/20 bg-accent/5 px-3 py-2 text-sm font-medium text-accent hover:bg-accent/10"
+          >
+            <FilePenLine size={16} className="shrink-0" />
+            <span className="truncate">体验制单 · {sample.summary}</span>
+            <span className="shrink-0 tabular-nums">{fmtMoney(sample.amount)} 元 →</span>
+          </Link>
+        )}
       </div>
 
       {/* Stat cards */}
