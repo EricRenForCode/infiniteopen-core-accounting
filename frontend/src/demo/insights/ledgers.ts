@@ -44,10 +44,15 @@ export function dashboard(state: DemoState, period: Period) {
     counts.total++
   }
   const rows = balances(state, period.id)
+  const sample = state.vouchers.find(v => v.id.startsWith('seed-') && v.period_id === period.id
+    && v.status === 'draft' && period.status === 'open')
   const debit = sum(rows, r => cents(r.current_debit))
   const credit = sum(rows, r => cents(r.current_credit))
   return {
     period, voucher_counts: counts,
+    demo_draft: sample && {
+      id: sample.id, summary: sample.entries[0].summary, amount: money(sum(sample.entries, e => cents(e.debit_amount))),
+    },
     trial_balance: { total_debit: money(debit), total_credit: money(credit), is_balanced: debit === credit },
     recent_activity: [...state.vouchers].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 5).map(v => ({
       resource_type: 'voucher', resource_id: v.id, user: v.auditor_name || v.creator_name, created_at: v.updated_at,

@@ -1,6 +1,8 @@
+import { isDemo } from '@/demo/mode'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { useAppStore } from '@/stores/appStore'
 import { Sparkles, Send, X, Loader2, RotateCcw } from 'lucide-react'
 
 interface QueryResult {
@@ -42,6 +44,7 @@ export function AIChatPanel() {
     mutationFn: async (q: string) => {
       const { data } = await api.post('/ai/query', {
         question: q,
+        ...(isDemo ? { period_id: useAppStore.getState().periodSelection?.id } : {}),
         ...(conversationId ? { conversation_id: conversationId } : {}),
       })
       return data as QueryResult
@@ -52,7 +55,7 @@ export function AIChatPanel() {
         ...prev,
         {
           role: 'assistant',
-          text: `返回 ${data.row_count} 行（${data.execution_time_ms}ms）`,
+          text: isDemo ? '本地示例 · 按当前账套计算' : `返回 ${data.row_count} 行（${data.execution_time_ms}ms）`,
           result: data,
         },
       ])
@@ -97,12 +100,12 @@ export function AIChatPanel() {
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex h-[480px] w-[380px] flex-col rounded-xl border bg-background shadow-2xl">
+    <div className="fixed bottom-5 right-5 z-50 flex h-[480px] max-h-[calc(100dvh-2.5rem)] w-[380px] max-w-[calc(100vw-2.5rem)] flex-col rounded-xl border bg-background shadow-2xl">
       {/* Header */}
       <div className="flex items-center gap-2 border-b px-4 py-2.5">
         <Sparkles className="h-4 w-4 text-primary" />
         <span className="text-sm font-semibold">AI 数据助手</span>
-        <span className="text-[10px] text-muted-foreground">只读查询</span>
+        <span className="text-[10px] text-muted-foreground">{isDemo ? '本地示例 · 不调用 AI' : '只读查询'}</span>
         <div className="ml-auto flex items-center gap-1">
           {messages.length > 0 && (
             <button
@@ -189,7 +192,7 @@ export function AIChatPanel() {
               )}
               {m.result && (
                 <details className="text-[10px] text-muted-foreground">
-                  <summary className="cursor-pointer">查看 SQL</summary>
+                  <summary className="cursor-pointer">{isDemo ? '示例计算方法' : '查看 SQL'}</summary>
                   <pre className="mt-1 overflow-x-auto rounded bg-muted/40 p-1.5 font-mono">
                     {m.result.sql}
                   </pre>

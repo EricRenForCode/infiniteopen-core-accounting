@@ -1,5 +1,6 @@
 import type { DemoRequest, DemoState } from '../contract'
 import { requirePermission } from '../ledger/users'
+import { assistant } from './assistant'
 import { fixedAssets } from './assets'
 import { cashier } from './cashier'
 import { ledgerReport } from './ledgers'
@@ -23,6 +24,10 @@ export function handleInsights(state: DemoState, req: DemoRequest): unknown {
   if (['/cash-journals', '/bank-journals', '/bank-journals/import', '/bank-reconcile'].includes(path)) {
     requirePermission(state, 'cashier:use')
     return cashier(state, req)
+  }
+  if (method === 'POST' && path.startsWith('/ai/')) {
+    requirePermission(state, 'ai:use')
+    return assistant(state, req)
   }
   return undefined
 }

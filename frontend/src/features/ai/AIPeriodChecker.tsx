@@ -1,3 +1,4 @@
+import { isDemo } from '@/demo/mode'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
@@ -46,6 +47,7 @@ export default function AIPeriodCheckerPage() {
         <CheckCircle className="h-5 w-5 text-primary" />
         期末检查
       </h2>
+      {isDemo && <p className="text-sm text-muted-foreground">本地示例仅使用演示账套，不调用外部 AI 服务。</p>}
       <p className="text-sm text-muted-foreground">
         结账前自动运行完整性检查（未记账/未审核凭证、折旧、试算平衡、异常余额、银行未达账等），确认后再进入期末结转。
       </p>
