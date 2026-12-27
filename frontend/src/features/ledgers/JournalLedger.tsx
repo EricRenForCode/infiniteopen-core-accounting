@@ -48,7 +48,7 @@ export default function JournalLedger() {
   return (
     <div className="p-6 max-w-7xl mx-auto">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold">序时账</h2>
           <p className="text-sm text-muted-foreground mt-1">
@@ -59,7 +59,7 @@ export default function JournalLedger() {
                 : '请选择会计期间'}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <LedgerPeriodPicker />
           <input
             type="date"

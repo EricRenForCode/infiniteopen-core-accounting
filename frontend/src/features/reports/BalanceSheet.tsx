@@ -219,7 +219,7 @@ export default function BalanceSheetPage() {
       </div>
 
       {/* Two-column layout */}
-      <div className="grid grid-cols-2 gap-8">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
         {/* Left: Assets */}
         <div>
           <h3 className="text-base font-bold text-center mb-3 border-b pb-1">

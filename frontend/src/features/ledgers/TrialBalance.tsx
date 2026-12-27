@@ -137,7 +137,7 @@ export default function TrialBalance() {
   return (
     <div className="p-6 max-w-7xl mx-auto">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold">科目余额表</h2>
           {data?.period?.warning && (
@@ -151,7 +151,7 @@ export default function TrialBalance() {
                 : '请选择会计期间'}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <LedgerPeriodPicker />
 
           {/* Level filter */}
