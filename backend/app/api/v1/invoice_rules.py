@@ -66,7 +66,9 @@ async def create_rule(body: RuleCreate, db: Database, user: Actor):
     await db.flush()
     db.add(AuditLog(user_id=user.id, action="CREATE_INVOICE_RULE", resource_type="invoice_rules",
                     resource_id=rule.id, new_values=view(rule)))
-    return view(rule)
+    result = view(rule)
+    await db.commit()
+    return result
 
 
 @router.delete("/rules/{rule_id}")
@@ -81,4 +83,6 @@ async def disable_rule(rule_id: UUID, db: Database, user: Actor):
         rule.version += 1
         db.add(AuditLog(user_id=user.id, action="DISABLE_INVOICE_RULE", resource_type="invoice_rules",
                         resource_id=rule.id, old_values=previous, new_values=view(rule)))
-    return view(rule)
+    result = view(rule)
+    await db.commit()
+    return result
