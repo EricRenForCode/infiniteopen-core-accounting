@@ -325,3 +325,112 @@ async def test_rollback_on_late_duplicate_preserves_other_success(
     assert await async_session.scalar(select(InvoiceReceipt.error).where(
         InvoiceReceipt.item_id == first.item_id,
     )) == "发现并发重复制单"
+
+
+async def test_auxiliary_rename_requires_new_preview_and_worker_fails_closed(
+    ready, client, auth_headers, async_session, engine,
+):
+    from app.models.auxiliary import EntryAuxiliary
+    from app.services.voucher_validation import AUXILIARIES
+
+    path, ids = ready
+    factory = async_sessionmaker(engine)
+    # Same UUID in different archive tables must resolve to different labels.
+    common_id = uuid4()
+    archives, refs = {}, []
+    for n, (kind, (field, model)) in enumerate(AUXILIARIES.items()):
+        archives[kind] = model(id=common_id, code=f"A{n}", name=f"{kind}档案")
+        refs.append({"aux_type": kind, f"{field}_id": str(common_id)})
+    async_session.add_all(archives.values())
+    await async_session.commit()
+    item = await async_session.get(InvoiceBatchItem, UUID(ids[0]))
+    result = await client.post(path + "/apply", headers=auth_headers, json={
+        "items": [{"id": str(item.id), "version": item.version}], "auxiliaries": refs,
+    })
+    assert result.status_code == 200, result.text
+    await async_session.commit()
+
+    async def current_preview():
+        response = await client.post(path + "/preview", headers=auth_headers, json={"item_ids": [ids[0]]})
+        assert response.status_code == 200, response.text
+        rows = response.json()["items"][0]["entries"][0]["auxiliaries"]
+        return {r["aux_type"]: r for r in rows}, {
+            "confirmation_id": response.json()["id"], "idempotency_key": str(uuid4()),
+        }
+
+    original, body = await current_preview()
+    assert {kind: ref["name"] for kind, ref in original.items()} == {k: v.name for k, v in archives.items()}
+    person = archives["个人"]
+    person.name = "更名后的经办人"
+    await async_session.commit()
+    stale = await client.post(path + "/confirm", headers=auth_headers, json=body)
+    assert stale.status_code == 409
+    assert not await jobs(factory)
+    state = (await client.get(path, headers=auth_headers)).json()
+    assert state["items"][0]["status"] == "review" and state["items"][1]["status"] == "ready"
+    assert state["items"][0]["issues"][0]["code"] == "AUXILIARY_CHANGED"
+
+    current, body = await current_preview()
+    assert current["个人"]["name"] == person.name
+    assert current["个人"]["updated_at"] != original["个人"]["updated_at"]
+    assert (await client.post(path + "/confirm", headers=auth_headers, json=body)).status_code == 200
+    person.code = "NEW"
+    await async_session.commit()
+    [job] = await jobs(factory)
+    await run_job(factory, job.id)
+    assert await async_session.scalar(select(Voucher.id)) is None
+    assert await async_session.scalar(select(InvoiceReceipt.status)) == "review"
+
+    # After review, only the original auxiliary references enter the ledger.
+    await async_session.refresh(item)
+    result = await client.patch(f"{path}/items/{item.id}", headers=auth_headers, json={
+        "action": "edit", "version": item.version,
+    })
+    assert result.status_code == 200, result.text
+    current, body = await current_preview()
+    assert current["个人"]["code"] == "NEW"
+    assert (await client.post(path + "/confirm", headers=auth_headers, json=body)).status_code == 200
+    [job] = await jobs(factory)
+    await run_job(factory, job.id)
+    assert await async_session.scalar(select(func.count(EntryAuxiliary.id))) == 4
+    assert await async_session.scalar(select(EntryAuxiliary.individual_id).where(
+        EntryAuxiliary.aux_type == "个人",
+    )) == common_id
+
+
+@pytest.mark.parametrize("delay", ["approval", "period", "write"])
+async def test_expiry_during_a_wait_rolls_back_outbox_or_draft(
+    ready, client, auth_headers, async_session, engine, monkeypatch, delay,
+):
+    path, ids = ready
+    body = await preview(client, auth_headers, path, ids)
+    factory = async_sessionmaker(engine)
+    future = approvals.now() + approvals.EXECUTION_TTL + timedelta(seconds=5)
+    operation = {"approval": "enqueue_job", "period": "lock_period_for_write", "write": "create_document_draft"}[delay]
+    original = getattr(approvals, operation)
+    reached = False
+
+    async def finish_after_expiry(*args, **kwargs):
+        nonlocal reached
+        result = await original(*args, **kwargs)
+        reached = True
+        monkeypatch.setattr(approvals, "now", lambda: future)
+        return result
+
+    monkeypatch.setattr(approvals, operation, finish_after_expiry)
+    confirmed = await client.post(path + "/confirm", headers=auth_headers, json=body)
+    if delay == "approval":
+        assert confirmed.status_code == 409
+        assert not await jobs(factory)
+        assert await async_session.scalar(select(InvoiceReceipt.id)) is None
+        assert await async_session.scalar(select(InvoiceConfirmation.confirmed_at)) is None
+    else:
+        assert confirmed.status_code == 200
+        first, second = await jobs(factory)
+        await run_job(factory, first.id)
+        assert set(await async_session.scalars(select(InvoiceReceipt.status))) == {"review"}
+        await run_job(factory, second.id)
+        assert set(await async_session.scalars(select(InvoiceReceipt.error))) == {approvals.EXECUTION_EXPIRED}
+    assert reached
+    assert await async_session.scalar(select(Voucher.id)) is None
+    assert await async_session.scalar(select(func.count(OriginalDocument.voucher_id))) == 0
