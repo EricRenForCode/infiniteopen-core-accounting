@@ -50,6 +50,7 @@ cd infiniteopen-core-accounting
 | 模块 | 内容 |
 | --- | --- |
 | 凭证与原始票据 | 凭证录入、送审、退回修改、审核、记账、冲销与导入导出，支持原始票据上传、识别校对和生成草稿 |
+| [发票批量制单](document/invoice-batches.md) | 每批最多 50 张，后台识别、查重和匹配科目，集中核对异常，确认后逐票生成草稿。默认关闭 |
 | 账表查询 | 科目余额、总账、明细账、序时账与试算平衡 |
 | 财务报表 | 资产负债表、利润表、现金流量表与报表模板 |
 | 期间与核算 | 期初余额、期末结转、结账、辅助核算和固定资产 |
@@ -59,11 +60,17 @@ cd infiniteopen-core-accounting
 
 本项目由 AI Agent 辅助开发。仓库包含实现与测试，但不代表已经针对所有企业场景完成生产验收。采用前请用测试账套验证自己的科目、核算与报表流程；AI 建议需由使用者核对。
 
+### 发票批量制单
+
+从「原始凭证」或「AI 工作台」进入。选择开放期间，上传 JPG、PNG 或单页 PDF，每个文件放一张发票。在「需核对」处理异常，核实汇总和分录后确认生成草稿。后续提交、审核和记账沿用原流程。体验版只能使用内置模拟票据。
+
+先按[部署指南](document/deployment-guide.md#启用发票批量制单)检查外部服务和上传卷。三个开关默认均为 `false`。只打开 `INVOICE_BATCH_ENABLED` 可以上传、分析和预览，原件及任务会保存。验证后再打开 `INVOICE_BATCH_WRITE_ENABLED` 允许批量创建草稿。`INVOICE_BATCH_LLM_ENABLED` 单独控制外部模型的科目建议。操作细节见[企业规则、复核与重试](document/invoice-batches.md)。
+
 ### 凭证送审与升级
 
 制单人可从首页的「草稿凭证」或「已退回」打开原单，修改后提交审核。另一名有审核权限的用户从「待审核」进入，核对后通过或填写驳回意见。原单保留每次退回的原因、审核人和时间。草稿、待审核、已退回及已审核但尚未记账的凭证都会阻止结账。
 
-生产 Docker 由 API 容器自动迁移。本机开发在 `backend/` 执行 `uv run alembic upgrade head`。迁移 `010` 新增银行对账匹配和解除历史，有记录后禁止直接降回 `009`。升级前请阅读[升级说明](document/upgrade-guide.md)。
+生产 Docker 由 API 容器自动迁移。本机开发在 `backend/` 执行 `uv run alembic upgrade head`。迁移 `010` 新增银行对账匹配和解除历史，有记录后禁止直接降回 `009`。迁移 `011`–`013` 新增发票批次、企业规则、票据查重索引和确认回执。升级前请阅读[升级说明](document/upgrade-guide.md)。
 
 使用 API 的客户端在创建或修改凭证时可传 `submit_for_review: true` 一并送审，省略时保存为草稿。已有草稿或退回稿由制单人调用 `POST /api/v1/vouchers/{id}/submit` 进入 `submitted`。审核人仅可对待审核凭证调用 `/audit` 或 `/reject`，驳回需提交 `{"reason":"请补齐票据"}`。通过 `original_document_id` 关联原票时同时传入核对过的 `issue_date`，无票据日期请传 `null`。改期需在用户确认后传 `confirm_date_change: true`。存在待审、退回或历史退回记录时，迁移会阻止降级到 `007`，以保留审核数据。
 
@@ -71,7 +78,7 @@ cd infiniteopen-core-accounting
 
 **应用自行部署，不等于 AI 已经完全在本地运行。**
 
-当前代码默认通过 `ChatDeepSeek` 接入 DeepSeek API，票据识别提供可选的阿里云 OCR 配置。启用这些外部服务后，相关问题、报表或票据处理请求可能发送到所选服务。财务问答通过独立只读数据库连接执行查询，并设置只读事务及超时。
+当前代码默认通过 `ChatDeepSeek` 接入 DeepSeek API，票据识别提供可选的阿里云 OCR 配置。发票批量制单先用 `pypdf` 和内嵌二维码在本地核对支持的电子发票版式。图片和无法本地读取的合规票据可能整份发送到已配置的阿里云 OCR。单票识别也使用这组密钥。启用批量模型建议后，项目文本和候选科目可能发送到 DeepSeek。使用其他 AI 功能时，问题或报表也可能发送到所选服务。启用前应取得相应授权。识别与查重不能代替发票验真。财务问答通过独立只读数据库连接执行查询，并设置只读事务及超时。
 
 完整本地方案需要同时落实：本地财务应用与数据库、本地模型服务、模型客户端接入调整，以及本地票据处理。当前仓库未提供已经验证的完整离线模型安装包或通用本地模型端点配置；这部分需根据环境适配并验收。无限开源科技可协助评估交付方案。
 
@@ -138,10 +145,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE accounting IN SCHEMA public
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-API 文档：[http://localhost:8000/docs](http://localhost:8000/docs)。健康检查：[http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health)。需要异步任务时，在 `backend/` 的另一个终端运行：
+API 文档：[http://localhost:8000/docs](http://localhost:8000/docs)。健康检查：[http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health)。使用发票批量制单时，确保 `backend/.env` 中的开关、数据库、Redis 和上传目录适用于 API 与后台任务。在 `backend/` 的另一个终端运行带有调度器的 worker。
 
 ```bash
-uv run celery -A app.tasks worker --loglevel=info
+schedule_dir=$(mktemp -d)
+uv run celery -A app.tasks:celery_app worker --beat --schedule="$schedule_dir/ca-beat" --loglevel=info --concurrency=2
 ```
 
 ### 3. 启动前端
@@ -155,7 +163,7 @@ pnpm dev
 
 访问 [http://localhost:5173](http://localhost:5173)。Vite 将 `/api` 转发至 `http://127.0.0.1:8000`。浏览器打开 [/api/v1/health](http://localhost:5173/api/v1/health)，确认 `db` 和 `redis` 都是 `ok`。若本机生产栈占用 `8000`，请为开发后端改用 `--port 8002`，前端相应执行 `DEV_API_TARGET=http://127.0.0.1:8002 pnpm dev`。开发模式会尝试测试账户登录，只应连接开发库。
 
-用完后在仓库根目录运行 `docker compose -p core-accounting-dev stop`。开发流程只启动 `db` 和 `redis` 两个容器，前后端按上述步骤在宿主机运行。
+等后台任务完成后，停止本机的前端、API 和 worker，再在仓库根目录运行 `docker compose -p core-accounting-dev stop`。开发流程只启动 `db` 和 `redis` 两个容器，前后端按上述步骤在宿主机运行。
 
 ## 浏览器在线体验
 

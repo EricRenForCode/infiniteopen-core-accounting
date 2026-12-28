@@ -42,6 +42,15 @@ The host connects to PostgreSQL at `127.0.0.1:5433` and Redis at `127.0.0.1:6380
 
 Open [Swagger UI](http://localhost:8000/docs), [ReDoc](http://localhost:8000/redoc) or [health](http://localhost:8000/api/v1/health). Start the web client separately using the [frontend instructions](../frontend/README.md). For the complete production stack follow the [deployment guide](../document/deployment-guide.md).
 
+## Invoice batch worker
+
+For [invoice batches](../document/invoice-batches.md), check the [three opt-in settings](../document/deployment-guide.md#启用发票批量制单) in `backend/.env`. Run the worker from the same directory as the API, using the same PostgreSQL, Redis and uploads directory. A worker without the periodic dispatcher will not pick up newly queued batches. Production Compose already starts both.
+
+```bash
+schedule_dir=$(mktemp -d)
+uv run celery -A app.tasks:celery_app worker --beat --schedule="$schedule_dir/ca-beat" --loglevel=info --concurrency=2
+```
+
 ## Project Structure
 
 ```
@@ -52,6 +61,7 @@ backend/
 │   ├── api/v1/           # API route handlers (auth, vouchers, accounts, etc.)
 │   ├── core/             # Database, middleware, security, errors, audit
 │   ├── models/           # SQLAlchemy ORM models
+│   ├── tasks/            # Celery worker and invoice job dispatch
 │   ├── schemas/          # Pydantic request/response schemas
 │   ├── config.py         # App settings (pydantic-settings)
 │   └── main.py           # FastAPI app entry point
@@ -72,6 +82,7 @@ backend/
 | Reports | `/api/v1/reports` | Trial balance, general ledger, statements |
 | Periods | `/api/v1/periods` | Period open/close, carry-forward |
 | AI | `/api/v1/ai` | Smart voucher, NL query, report interpretation |
+| Invoice batches | `/api/v1/invoice-batches` | Upload, analysis, business rules, review, preview and confirmed draft receipts |
 | Admin | `/api/v1/admin` | Users, roles, audit logs |
 | Health | `/api/v1/health` | DB + Redis connectivity check |
 

@@ -15,6 +15,8 @@
 
 安排维护窗口，停止外部写入，等 Celery 任务处理完毕。快照不含 Redis 队列、容器、证书、宿主机环境变量或外部存储。若改过默认上传路径或挂载，先核实真实文件位置并单独备份。
 
+批量制单的清单、任务状态、规则、确认记录及回执在 PostgreSQL 中，票面原件在上传卷中。完整备份前核对在途批次和已生成草稿，记录本次停写时点。不要只复制 Redis 或只恢复 SQL。
+
 ```bash
 docker compose -f docker-compose.prod.yml ps
 docker compose -f docker-compose.prod.yml stop nginx celery-worker backend
@@ -48,6 +50,8 @@ snapshot=/absolute/path/to/core_accounting_YYYYMMDD-HHMMSS_ID
 
 已有 `.env` 时上述命令不会覆盖它。检查恢复目录并确认配置后再继续。保留原数据库名、用户名、密码和相关密钥，核对持久化的配置与外部覆盖变量。**不要执行 `source .env`**。同机演练时应换用空闲端口并限制在本机，例如将恢复目录中的 `NGINX_PORT`、`BACKEND_PORT` 分别改为 `127.0.0.1:18080`、`127.0.0.1:18000`。隔离外部集成，避免用真实服务处理演练数据。
 
+**恢复前先关闭自动执行。** 在恢复目录的 `.env` 中将 `INVOICE_BATCH_ENABLED`、`INVOICE_BATCH_WRITE_ENABLED`、`INVOICE_BATCH_LLM_ENABLED` 均设为 `false`，核对没有环境覆盖。在演练项目中另行清空 `ALIYUN_OCR_ACCESS_KEY_ID` 和 `ALIYUN_OCR_ACCESS_KEY_SECRET`，停用真实模型凭据。不要修改原始快照。即使 Redis 是空的，启用批次处理后调度器也会根据数据库补投未完成任务。
+
 ## 3. 恢复到独立空项目
 
 先准备后端镜像和空数据库。此时不要运行安装脚本，否则会先写入基础数据。以下命令逐条执行，每一步成功后再继续。
@@ -74,6 +78,7 @@ docker compose -f docker-compose.prod.yml exec -T backend alembic current
 - 用恢复后的实际用户密码登录。`INITIAL_ADMIN_PASSWORD` 只用于首次创建管理员。
 - 核对 `/api/v1/health` 中的 `db` 和 `redis`，抽查期间、凭证编号及借贷金额、试算平衡、固定资产处置记录。
 - 从原凭证打开并下载附件，与原始文件核对 SHA-256。检查制单、审核分权及只读账户权限。
+- 有批量制单记录时，先在处理开关关闭的状态下按备份时点核对待执行任务、已成功的回执及实际草稿。确认外部处理授权及待执行范围后，再按[分阶段启用流程](deployment-guide.md#启用发票批量制单)恢复服务。开启分析会使未完成的识别任务继续运行。保持批量写入关闭时，未执行的生成项可能转回人工核对。
 - 记录恢复耗时及检查结果。确认验收无误，并处理快照之后的新增业务，再决定是否切换正式入口。
 
 ## 4. 兼容旧 SQL 备份
