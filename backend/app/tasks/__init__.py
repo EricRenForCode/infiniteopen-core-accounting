@@ -1,9 +1,4 @@
-"""Celery application for background work.
-
-The production Compose worker runs `celery -A app.tasks:celery_app`.
-Task modules can be registered on `celery_app` as they are added. With no
-tasks registered, the worker still connects to Redis and stays up.
-"""
+"""Celery worker and periodic PostgreSQL invoice outbox sweep."""
 
 from celery import Celery
 
@@ -14,11 +9,18 @@ settings = Settings()
 celery_app = Celery(
     "core_accounting",
     broker=settings.REDIS_URL,
+    include=["app.tasks.invoice_batches"],
     backend=settings.REDIS_URL,
 )
 celery_app.conf.update(
     broker_connection_retry_on_startup=True,
     task_ignore_result=True,
+    worker_prefetch_multiplier=1,
+    beat_schedule={
+        "dispatch-invoice-jobs": {
+            "task": "invoices.dispatch", "schedule": 5.0, "options": {"expires": 15},
+        },
+    },
     worker_hijack_root_logger=False,
 )
 

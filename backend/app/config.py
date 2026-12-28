@@ -107,6 +107,10 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         return self.ENVIRONMENT.strip().lower() == "production"
 
+    # ── Invoice batches (opt-in, with a separate draft creation gate)
+    INVOICE_BATCH_ENABLED: bool = False
+    INVOICE_BATCH_WRITE_ENABLED: bool = False
+
     # ── File Uploads ──────────────────────────────────────────
     UPLOAD_DIR: str = Field(
         default="uploads",
