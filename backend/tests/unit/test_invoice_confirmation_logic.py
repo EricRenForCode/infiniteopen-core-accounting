@@ -55,3 +55,14 @@ def test_verify_attachment_reads_bytes_and_rejects_symlinks_or_late_replacement(
     path.symlink_to(target)
     assert not verified_source(key, len(data))
     assert not attachment_unchanged(root, key, verified)
+
+
+@pytest.mark.parametrize("kind,field", [
+    ("部门", "department_id"), ("个人", "individual_id"),
+    ("单位", "counterparty_id"), ("项目", "project_id"),
+])
+def test_approved_archive_identity_is_scoped_to_auxiliary_type(kind, field):
+    from app.services.invoice_confirmations import _auxiliary_key
+
+    identity = uuid4()
+    assert _auxiliary_key({"aux_type": kind, field: str(identity)}) == (kind, identity)

@@ -24,9 +24,11 @@ from app.services.invoice_jobs import Factory, enqueue_job
 from app.services.invoice_review import draft_request, refresh_batch, verify_item
 from app.services.invoice_rules import digest
 from app.services.voucher_numbering import lock_period_for_write
+from app.services.voucher_validation import AUXILIARIES
 
 PREVIEW_TTL = timedelta(minutes=15)
 EXECUTION_TTL = timedelta(minutes=30)
+EXECUTION_EXPIRED = "授权执行已超时，请重新预览并确认"
 
 
 def now() -> datetime:
@@ -52,6 +54,38 @@ def _scope(batch: InvoiceBatch) -> dict:
     }
 
 
+def _auxiliary_key(ref: dict) -> tuple[str, UUID]:
+    # verify_item has validated exactly one typed archive reference per auxiliary.
+    kind = ref["aux_type"]
+    field, _ = AUXILIARIES[kind]
+    return kind, UUID(str(ref[field + "_id"]))
+
+
+async def _auxiliary_labels(db, entries: list[dict]) -> dict:
+    """Freeze each archive identity and displayed label, including a rename back."""
+    requested: dict[str, set[UUID]] = {}
+    for entry in entries:
+        for ref in entry.get("auxiliaries", []):
+            kind, archive_id = _auxiliary_key(ref)
+            requested.setdefault(kind, set()).add(archive_id)
+
+    labels = {}
+    for kind in sorted(requested):
+        _, model = AUXILIARIES[kind]
+        rows = (await db.execute(
+            select(model.id, model.code, model.name, model.updated_at)
+            .where(model.id.in_(requested[kind]), model.is_enabled.is_(True))
+            .order_by(model.id).with_for_update(read=True)
+        )).all()
+        if len(rows) != len(requested[kind]) or any(not r.code.strip() or not r.name.strip() for r in rows):
+            raise HTTPException(409, f"{kind}辅助核算档案不存在、已禁用或信息不完整")
+        for row in rows:
+            labels[kind, row.id] = {
+                "code": row.code, "name": row.name, "updated_at": utc(row.updated_at).isoformat(),
+            }
+    return labels
+
+
 async def _item_plan(db, batch, item) -> dict:
     """Validate the exact evidence and also bind resolved IDs to displayed codes."""
     await verify_item(db, batch, item)
@@ -59,11 +93,17 @@ async def _item_plan(db, batch, item) -> dict:
         select(Account).where(Account.code.in_({e["account_code"] for e in item.entries}))
         .order_by(Account.id).with_for_update(read=True).execution_options(populate_existing=True)
     )}
+    labels = await _auxiliary_labels(db, item.entries)
     entries = []
     for entry in item.entries:
         account = accounts[entry["account_code"]]
-        entries.append({**entry, "account_id": str(account.id), "account_name": account.name,
-                        "account_version": utc(account.updated_at).isoformat()})
+        line = {**entry, "account_id": str(account.id), "account_name": account.name,
+                "account_version": utc(account.updated_at).isoformat()}
+        if entry.get("auxiliaries"):
+            line["auxiliaries"] = [
+                {**ref, **labels[_auxiliary_key(ref)]} for ref in entry["auxiliaries"]
+            ]
+        entries.append(line)
     return {
         "item_id": str(item.id), "document_id": str(item.document_id), "file_name": item.file_name,
         "invoice_no": item.fields["invoice_no"], "issue_date": item.fields["issue_date"],
@@ -109,6 +149,15 @@ async def _reviewed(db, batch, ids: list[UUID]) -> tuple[list[InvoiceBatchItem],
 
 async def preview(db: AsyncSession, batch: InvoiceBatch, ids: list[UUID]) -> dict:
     """Caller holds the owner-scoped batch lock. No voucher or job is allocated."""
+    # A fresh preview can acknowledge a changed label without editing the
+    # underlying reference. Re-run every check before showing the new label.
+    if batch.status == "review":
+        pending = await db.scalars(select(InvoiceBatchItem.issues).where(
+            InvoiceBatchItem.batch_id == batch.id, InvoiceBatchItem.id.in_(ids),
+            InvoiceBatchItem.status == "review",
+        ))
+        if any(issues and issues[0]["code"] == "AUXILIARY_CHANGED" for issues in pending):
+            await refresh_batch(db, batch)
     _, snapshot = await _reviewed(db, batch, ids)
     approval = InvoiceConfirmation(
         batch_id=batch.id, owner_id=batch.owner_id, snapshot=snapshot,
@@ -167,10 +216,26 @@ async def confirm(db: AsyncSession, batch: InvoiceBatch, confirmation_id: UUID, 
         raise HTTPException(409, "批次已变更，请重新预览")
     ids = [UUID(plan["item_id"]) for plan in approval.snapshot["items"]]
     items, current = await _reviewed(db, batch, ids)
-    if digest(current) != approval.snapshot_digest or utc(approval.expires_at) <= now():
-        raise HTTPException(409, "确认单已过期或内容已变更，请重新预览")
+    if digest(current) != approval.snapshot_digest:
+        # Item IDs have already been checked against the immutable snapshot.
+        original = {p["item_id"]: p for p in approval.snapshot["items"]}
+        for item, plan in zip(items, current["items"], strict=True):
+            previous = original[plan["item_id"]]
+            if ([e.get("auxiliaries") for e in previous["entries"]]
+                    != [e.get("auxiliaries") for e in plan["entries"]]):
+                item.status = "review"
+                item.issues = [{"code": "AUXILIARY_CHANGED", "message": "辅助核算档案已变更，请重新核对"}]
+                item.version += 1
+        approval.status = "stale"
+        batch.version += 1
+        _audit(db, approval, "STALE_INVOICE_PREVIEW")
+        await db.commit()
+        raise HTTPException(409, "制单内容已变更，请重新预览")
+    confirmed_at = now()
+    if utc(approval.expires_at) <= confirmed_at:
+        raise HTTPException(409, "确认单已失效，请重新预览")
 
-    approval.confirmed_at, approval.idempotency_key = now(), key
+    approval.confirmed_at, approval.idempotency_key = confirmed_at, key
     approval.status = batch.status = "generating"
     batch.version += 1
     for item in items:
@@ -183,7 +248,12 @@ async def confirm(db: AsyncSession, batch: InvoiceBatch, confirmation_id: UUID, 
             payload={"confirmation_id": str(approval.id)}, key=f"generate:{approval.id}:{item.id}",
         )
     _audit(db, approval, "CONFIRM_INVOICE_DRAFTS", count=len(items), total=current["total_amount"])
-    return await receipt_response(db, approval)
+    result = await receipt_response(db, approval)
+    # Enqueuing may have waited on locks. Expiry must roll back the entire
+    # outbox and approval transaction before the endpoint acknowledges it.
+    if utc(approval.expires_at) <= now():
+        raise HTTPException(409, "确认单已失效，请重新预览")
+    return result
 
 
 async def _pending(db, approval, item_id=None):
@@ -282,17 +352,20 @@ async def _execute(factory: Factory, batch_id, item_id, payload, *, failed=False
 async def _generate(db, batch, approval, receipt, item, root, verified):
     settings = Settings()
     snapshot = approval.snapshot
+    deadline = utc(approval.confirmed_at) + EXECUTION_TTL
     try:
         if not settings.INVOICE_BATCH_ENABLED or not settings.INVOICE_BATCH_WRITE_ENABLED:
             raise HTTPException(403, "批量创建草稿已暂停")
-        if now() >= utc(approval.confirmed_at) + EXECUTION_TTL:
-            raise HTTPException(409, "授权执行已超时，请重新预览并确认")
+        if now() >= deadline:
+            raise HTTPException(409, EXECUTION_EXPIRED)
         if digest(snapshot) != approval.snapshot_digest or any(snapshot[k] != v for k, v in _scope(batch).items()):
             raise HTTPException(409, "本批确认内容已变更，请重新核对")
         period = await lock_period_for_write(db, batch.period_id)
         if not period or period.status != "open":
             raise HTTPException(409, "会计期间已关闭，请核对剩余票据")
         await require_draft_maker(db, approval.owner_id)
+        if now() >= deadline:
+            raise HTTPException(409, EXECUTION_EXPIRED)
     except HTTPException as exc:
         for pending_receipt, pending_item in await _pending(db, approval):
             _flag(db, approval, pending_receipt, pending_item, exc.detail)
@@ -313,9 +386,15 @@ async def _generate(db, batch, approval, receipt, item, root, verified):
                 entries=plan["entries"],
                 expected_updated_at=datetime.fromisoformat(item.evidence["document_updated_at"]),
             )
+            if now() >= deadline:
+                raise HTTPException(409, EXECUTION_EXPIRED)
     except (HTTPException, AppException) as exc:
         if exc.status_code >= 500:
             raise
+        if now() >= deadline:
+            for pending_receipt, pending_item in await _pending(db, approval):
+                _flag(db, approval, pending_receipt, pending_item, EXECUTION_EXPIRED)
+            return
         _flag(db, approval, receipt, item, exc.detail if isinstance(exc, HTTPException) else exc.message)
         return
 
