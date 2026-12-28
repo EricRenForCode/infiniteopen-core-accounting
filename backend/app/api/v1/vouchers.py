@@ -55,6 +55,7 @@ from app.services.voucher_validation import (
     AUXILIARIES,
     VoucherValidationError,
     load_accounts,
+    new_voucher_entry,
     validate_date,
     validate_entry,
     validate_group,
@@ -222,13 +223,6 @@ async def _validate_draft(
         raise HTTPException(status_code=404 if exc.missing_account else 400, detail=f"{row}{exc}") from exc
 
 
-def _new_entry(entry: VoucherEntrySchema) -> VoucherEntry:
-    return VoucherEntry(
-        **entry.model_dump(exclude={"auxiliaries"}),
-        auxiliaries=[EntryAuxiliary(**aux.model_dump()) for aux in entry.auxiliaries],
-    )
-
-
 async def _validate_locked_voucher(db: AsyncSession, voucher: Voucher, period: Period) -> None:
     try:
         await validate_voucher(
@@ -318,7 +312,7 @@ async def create_voucher(
         status="submitted" if body.submit_for_review else "draft",
         creator_id=current_user.id,
         source="document" if body.original_document_id is not None else "manual",
-        entries=[_new_entry(entry) for entry in body.entries],
+        entries=[new_voucher_entry(entry) for entry in body.entries],
     )
     await save_numbered_voucher(db, period, voucher)
     if body.original_document_id is not None:
@@ -397,7 +391,7 @@ async def update_voucher(
     if body.entries is not None:
         # Both collections were eager-loaded under the voucher lock. ORM
         # delete-orphan cascades remove replaced auxiliaries before their entries.
-        voucher.entries = [_new_entry(entry) for entry in body.entries]
+        voucher.entries = [new_voucher_entry(entry) for entry in body.entries]
 
     return await _commit_review_change(db, voucher)
 
@@ -953,7 +947,7 @@ async def import_vouchers(
                 voucher = Voucher(
                     voucher_no=voucher_no, date=voucher_date, period_id=period_id,
                     source="import", status="draft", creator_id=current_user.id,
-                    entries=[_new_entry(entry) for entry in entries],
+                    entries=[new_voucher_entry(entry) for entry in entries],
                 )
                 db.add(voucher)
                 await db.flush()

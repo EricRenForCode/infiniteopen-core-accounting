@@ -9,7 +9,7 @@ from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Account
-from app.models.auxiliary import Counterparty, Department, Individual, Project
+from app.models.auxiliary import Counterparty, Department, EntryAuxiliary, Individual, Project
 from app.models.period import Period
 from app.models.voucher import VoucherEntry
 from app.schemas.voucher import CreateVoucherRequest, VoucherEntrySchema
@@ -29,6 +29,13 @@ class VoucherValidationError(ValueError):
         super().__init__(message)
         self.row_number = row_number
         self.missing_account = missing_account
+
+
+def new_voucher_entry(entry: VoucherEntrySchema) -> VoucherEntry:
+    return VoucherEntry(
+        **entry.model_dump(exclude={"auxiliaries"}),
+        auxiliaries=[EntryAuxiliary(**aux.model_dump()) for aux in entry.auxiliaries],
+    )
 
 
 def validate_date(period: Period, voucher_date: date) -> None:
