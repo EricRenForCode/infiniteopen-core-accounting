@@ -61,6 +61,10 @@ async def _resolve_links(
         key = voucher_id, row.debit, row.credit
         if available[key] <= 0:
             raise HTTPException(409, f"第{index}行借贷金额不符或凭证分录已关联")
+        if isinstance(row, BankJournalImportRow) and available[key] > 1:
+            raise HTTPException(
+                409, f"第{index}行指定的凭证有多条同向同额分录，请去掉凭证关联后导入，在银行对账中手动选择分录",
+            )
         available[key] -= 1
         links.append((voucher_id, by_id[voucher_id]))
     return links
@@ -71,8 +75,8 @@ def _check_bank_duplicates(
 ) -> None:
     """Serial numbers identify a transaction per account, independently of period.
 
-    If one side lacks a serial, a similar movement is only a candidate. Bind
-    approval to the count seen, so retrying even a confirmed row is not silent.
+    A statement without a unique serial can still identify a replay by its
+    movement and resulting balance. Otherwise bind review to the count seen.
     """
     def signature(row: BankJournal | JournalEntryInput):
         return row.date, row.debit, row.credit, row.summary.strip(), (row.counterparty or "").strip()
@@ -80,6 +84,7 @@ def _check_bank_duplicates(
     seen = known_serials.copy()
     all_rows = Counter(signature(item) for item in existing)
     unnumbered = Counter(signature(item) for item in existing if not (item.serial_no or "").strip())
+    prior_balances = {(signature(item), item.balance) for item in existing}
     for i, row in enumerate(rows, 1):
         serial = (row.serial_no or "").strip()
         if serial and serial in seen:
@@ -89,6 +94,14 @@ def _check_bank_duplicates(
                 {"row": i, "serial_no": serial},
             )
         key = signature(row)
+        if (not serial and isinstance(row, BankJournalImportRow)
+                and (key, row.statement_balance) in prior_balances):
+            raise AppException(
+                409, "BANK_STATEMENT_DUPLICATE",
+                f"第{i}行与已有流水的日期、收付、金额、摘要、对方和交易后余额相同，"
+                "请核对是否已导入。整批未导入。",
+                {"row": i},
+            )
         matches = unnumbered[key] if serial else all_rows[key]
         confirmed = row.confirmed_matches if isinstance(row, BankJournalImportRow) else None
         if matches and confirmed != matches:
@@ -223,6 +236,16 @@ async def write_journal(
         if abs(balance) >= Decimal("1e16"):
             raise HTTPException(400, "日记账余额超出金额范围")
         movement.balance = balance
+    # Compare against the server's ledger order under the account lock. This
+    # also detects a stale preview, an omitted month, or a reversed debit side.
+    for index, (row, movement) in enumerate(zip(rows, pending), 1):
+        if (isinstance(row, BankJournalImportRow) and row.statement_balance is not None
+                and movement.balance != row.statement_balance):
+            raise AppException(
+                409, "BANK_STATEMENT_BALANCE_MISMATCH",
+                f"第{index}行交易后余额与银行对账单不一致，请核对期初、收付方向及前序流水。整批未导入。",
+                {"row": index},
+            )
     if later:
         states = {p.id: p.status for p in later}
         following = await db.scalars(

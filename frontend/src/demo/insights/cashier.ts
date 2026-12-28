@@ -1,3 +1,4 @@
+import type { Change, ReconData } from '@/features/cashier/reconciliation'
 import type { JournalData, JournalRow } from '@/features/cashier/journal'
 import { periodDates, voucherDateError } from '@/lib/periodDates'
 import type { Account } from '@/types/account'
@@ -5,15 +6,20 @@ import type { Period } from '@/types/period'
 import { DemoError, type DemoRequest, type DemoState } from '../contract'
 import { cents, createDemoState, money } from '../ledger'
 import { ensure, label, openPeriod } from '../ledger/common'
+import { demoUser } from '../ledger/users'
+import { matchRows, net, type SavedMatches } from './bankMatching'
 import { getAccount, openingBalance, posted, reportPeriod, sum, validateRange } from './books'
 
 type Row = Omit<JournalRow, 'balance'>
 type CashBook = { opening: number; rows: Row[] }
-type Input = Partial<Row> & { account_id: string; period_id: string; rows: Row[]; opening_balance?: string }
+type MovementInput = Partial<Row> & { statement_balance?: string; confirmed_matches?: number }
+type Input = MovementInput & Pick<Change, 'bank_entry_id' | 'voucher_entry_id'> & {
+  account_id: string; period_id: string; rows: MovementInput[]; opening_balance?: string
+}
 
 function bookRows(state: DemoState, account: Account, period?: Period) {
   return posted(state, period).flatMap(v => v.entries.filter(e => e.account_id === account.id).map(e => ({
-    id: e.id, date: v.date, summary: e.summary, debit: e.debit_amount, credit: e.credit_amount,
+    id: e.id, row_number: e.row_number, date: v.date, summary: e.summary, debit: e.debit_amount, credit: e.credit_amount,
     voucher_id: v.id, voucher_no: v.voucher_no, serial_no: null, counterparty: null,
   })))
 }
@@ -26,10 +32,6 @@ function initialBook(state: DemoState, account: Account, bank: boolean): CashBoo
     ...row, id: 'journal-' + row.id, serial_no: bank ? 'NO-' + row.id : null,
   })) : []
   return { rows, opening: state.opening[account.id] ?? 0 }
-}
-
-function net(row: Row) {
-  return cents(row.debit) - cents(row.credit)
 }
 
 function journal(account: Account, book: CashBook, period?: Period, from?: string, to?: string): JournalData {
@@ -61,6 +63,8 @@ function append(state: DemoState, book: CashBook, account: Account, period: Peri
   const opening = body.opening_balance == null ? book.opening : cents(body.opening_balance)
   const entries = bookRows(state, account, period)
   const rows = [...book.rows]
+  const prior = bank ? journal(account, book, period).rows : []
+  const expected = new Map<string, { line: number; balance: number }>()
   for (const [i, row] of inputs.entries()) {
     ensure(row && typeof row === 'object' && typeof row.date === 'string' && !voucherDateError(period, row.date),
       '第' + (i + 1) + '行日期应在所选期间内')
@@ -71,59 +75,72 @@ function append(state: DemoState, book: CashBook, account: Account, period: Peri
     const counterparty = row.counterparty ? label(row.counterparty, '对方单位') : null
     if (bank) {
       ensure(!serial_no || !rows.some(r => r.serial_no === serial_no), '银行流水号重复，整批未导入')
-      ensure(!rows.some(r => (!serial_no || !r.serial_no) && r.date === row.date && net(r) === debit - credit
-        && r.summary === summary && r.counterparty === counterparty), '疑似重复流水，请核对流水号和交易明细，整批未导入')
+      const similar = (r: Row) => (!serial_no || !r.serial_no) && r.date === row.date && net(r) === debit - credit
+        && r.summary === summary && r.counterparty === counterparty
+      const balance = row.statement_balance == null ? undefined : cents(row.statement_balance)
+      if (!serial_no && balance != null && prior.some(r => similar(r) && cents(r.balance) === balance)) {
+        throw new DemoError('第' + (i + 1) + '行交易及余额与已有流水重复，整批未导入', 409, 'BANK_STATEMENT_DUPLICATE')
+      }
+      const matches = rows.filter(similar).length
+      if (matches && row.confirmed_matches !== matches) {
+        throw new DemoError('第' + (i + 1) + '行与 ' + matches + ' 笔流水相似，请核对是否属于不同交易。整批未导入。',
+          409, 'BANK_REVIEW_REQUIRED', { row: i + 1, matches })
+      }
     }
     const linked = row.voucher_no || row.voucher_id
     const candidates = linked ? entries.filter(e => (!row.voucher_no || row.voucher_no === e.voucher_no)
       && (!row.voucher_id || row.voucher_id === e.voucher_id) && net(e) === debit - credit) : []
     const voucher = candidates[0]
-    if (linked) ensure(voucher && candidates.length > rows.filter(r => r.voucher_id === voucher.voucher_id
-      && net(r) === debit - credit).length, '凭证未记账、金额不符或已关联')
+    if (linked) {
+      const available = candidates.length - rows.filter(r => voucher && r.voucher_id === voucher.voucher_id
+        && net(r) === debit - credit).length
+      ensure(available > 0, '凭证未记账、金额不符或已关联')
+      if (bank) ensure(available === 1, '凭证有多条可匹配分录，请移除凭证号，导入后手动匹配', 409)
+    }
+    const id = crypto.randomUUID()
+    if (bank && row.statement_balance != null) {
+      expected.set(id, { line: i + 1, balance: cents(row.statement_balance) })
+    }
     rows.push({
-      id: crypto.randomUUID(), date: row.date, summary, serial_no, counterparty,
+      id, date: row.date, summary, serial_no, counterparty,
       debit: money(debit), credit: money(credit), voucher_id: voucher?.voucher_id ?? null,
       voucher_no: voucher?.voucher_no ?? null,
     })
   }
   const last = rows.at(-1)
   const result = { opening, rows: rows.sort((a, b) => a.date.localeCompare(b.date)) }
-  journal(account, result) // Validate every running balance before committing the batch.
+  for (const row of journal(account, result).rows) {
+    const check = expected.get(row.id)
+    ensure(!check || cents(row.balance) === check.balance, '第' + check?.line + '行银行余额与日记账不符，整批未导入', 409)
+  }
   return { book: result, response: bank ? { imported: inputs.length } : last }
 }
 
-function reconcile(state: DemoState, account: Account, period: Period, statement: JournalData) {
+function reconcile(state: DemoState, account: Account, period: Period, statement: JournalData, change?: Change) {
   const ledger = bookRows(state, account, period)
-  const remaining = [...ledger]
-  const matched = []
-  const bank_only = []
-  // Reserve explicit voucher links, then match same-side amounts within three days.
-  const ordered = [...statement.rows].sort((a, b) => Number(!!b.voucher_id) - Number(!!a.voucher_id))
-  for (const row of ordered) {
-    const amount = money(Math.abs(net(row)))
-    const index = remaining.findIndex(e => net(e) === net(row) && (row.voucher_id ? row.voucher_id === e.voucher_id
-      : Math.abs(Date.parse(row.date) - Date.parse(e.date)) <= 3 * 86_400_000))
-    if (index < 0) bank_only.push({ ...row, amount })
-    else matched.push({
-      bank_entry_id: row.id, voucher_entry_id: remaining.splice(index, 1)[0].id,
-      date: row.date, amount, description: row.summary,
-    })
-  }
+  const key = 'matches:' + account.id + ':' + period.id
+  const writable = period.status === 'open'
+  const { saved, result } = matchRows(
+    statement.rows, ledger, state.extras[key] as SavedMatches | undefined, change, demoUser(state).display_name, writable,
+  )
   const bank = sum(statement.rows, net), book = sum(ledger, net)
   const start = openingBalance(state, period, account.id)
-  return {
-    matched, bank_only, voucher_only: remaining.map(row => ({ ...row, amount: money(Math.abs(net(row))) })),
+  const response: ReconData = {
+    ...result, can_edit: writable,
     bank_balance: money(bank), voucher_balance: money(book), reconciled_balance: money(book - bank),
     bank_opening: statement.opening_balance, bank_closing: statement.closing_balance,
     voucher_opening: money(start), voucher_closing: money(start + book),
     opening_difference: money(start - cents(statement.opening_balance)),
     closing_difference: money(start + book - cents(statement.closing_balance)),
   }
+  if (writable) state.extras[key] = saved
+  return response
 }
 
 export function cashier(state: DemoState, { method, path, params, body }: DemoRequest) {
   const get = method === 'GET' && ['/bank-journals', '/cash-journals'].includes(path)
-  const post = method === 'POST' && ['/cash-journals', '/bank-journals/import', '/bank-reconcile'].includes(path)
+  const reconciliation = ['/bank-reconcile', '/bank-reconcile/match', '/bank-reconcile/unmatch'].includes(path)
+  const post = method === 'POST' && (reconciliation || ['/cash-journals', '/bank-journals/import'].includes(path))
   if (!get && !post) return
   const input = (body ?? {}) as Input
   const bank = path !== '/cash-journals'
@@ -137,9 +154,22 @@ export function cashier(state: DemoState, { method, path, params, body }: DemoRe
     const period = params.period_id ? reportPeriod(state, params.period_id) : undefined
     return journal(account, book, period, params.date_from, params.date_to)
   }
-  if (path === '/bank-reconcile') {
-    const period = reportPeriod(state, input.period_id)
-    return reconcile(state, account, period, journal(account, book, period))
+  if (reconciliation) {
+    const editing = path !== '/bank-reconcile'
+    const period = editing ? openPeriod(state, input.period_id) : reportPeriod(state, input.period_id)
+    const statement = journal(account, book, period)
+    const result = reconcile(state, account, period, statement, editing ? {
+      action: path.endsWith('/match') ? 'match' : 'unmatch',
+      bank_entry_id: input.bank_entry_id, voucher_entry_id: input.voucher_entry_id,
+    } : undefined)
+    if (editing) {
+      const updated = statement.rows.find(row => row.id === input.bank_entry_id)!
+      const target = book.rows.find(row => row.id === updated.id)!
+      target.voucher_id = updated.voucher_id
+      target.voucher_no = updated.voucher_no
+      state.extras[key] = book
+    }
+    return result
   }
   const period = openPeriod(state, bank ? input.period_id : params.period_id)
   const updated = append(state, book, account, period, input, bank)

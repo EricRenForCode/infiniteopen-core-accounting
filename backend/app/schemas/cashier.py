@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field, StrictBool, model_validator
 from uuid import UUID
 
@@ -86,6 +86,7 @@ class BankJournalImportRow(JournalEntryInput):
 
     # Only valid for the number of similar movements reviewed by the operator.
     confirmed_matches: int | None = Field(default=None, ge=1, strict=True)
+    statement_balance: Decimal | None = Field(default=None, max_digits=18, decimal_places=2)
 
 
 class BankJournalImportRequest(BaseModel):
@@ -124,19 +125,43 @@ class BankReconcileRequest(BaseModel):
     period_id: UUID
 
 
-class BankReconcileMatch(BaseModel):
-    """A matched pair in reconciliation."""
-    bank_entry_id: Optional[UUID] = None
-    voucher_entry_id: Optional[UUID] = None
+class BankPairRequest(BankReconcileRequest):
+    bank_entry_id: UUID
+    voucher_entry_id: UUID
+
+
+class BankPairDetails(BaseModel):
+    bank_entry_id: UUID
+    voucher_entry_id: UUID
     date: date
     amount: Decimal
     description: str
+    direction: Literal["debit", "credit"]
+    source: Literal["auto", "manual", "import"]
+    voucher_no: str
+    row_number: int
+
+
+class BankReconcileMatch(BankPairDetails):
+    voucher_date: date
+    voucher_summary: str
+    counterparty: str
+    serial_no: str
+
+
+class BankMatchEvent(BankPairDetails):
+    action: Literal["match", "unmatch"]
+    operator: str
+    created_at: datetime
+    release_reason: Literal["manual", "refresh"] | None = None
 
 
 class BankReconcileResponse(BaseModel):
     """POST /bank-reconcile response."""
 
+    can_edit: bool = False
     matched: List[BankReconcileMatch] = Field(default_factory=list)
+    history: List[BankMatchEvent] = Field(default_factory=list)
     bank_only: List[dict] = Field(default_factory=list)   # 银行已记企业未记
     voucher_only: List[dict] = Field(default_factory=list) # 企业已记银行未记
     bank_balance: Decimal = Decimal("0")

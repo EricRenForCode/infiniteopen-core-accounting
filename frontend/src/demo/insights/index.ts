@@ -21,7 +21,8 @@ export function handleInsights(state: DemoState, req: DemoRequest): unknown {
     requirePermission(state, 'assets:manage')
     return fixedAssets(state, req)
   }
-  if (['/cash-journals', '/bank-journals', '/bank-journals/import', '/bank-reconcile'].includes(path)) {
+  if (['/cash-journals', '/bank-journals', '/bank-journals/import',
+    '/bank-reconcile', '/bank-reconcile/match', '/bank-reconcile/unmatch'].includes(path)) {
     requirePermission(state, 'cashier:use')
     return cashier(state, req)
   }

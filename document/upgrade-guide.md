@@ -59,6 +59,7 @@ git merge --ff-only "$target" && ./scripts/install.sh
 | --- | --- |
 | `008` | 保留草稿并支持送审、退回记录。核查未记账凭证。存在待审、退回或历史退回记录时禁止降到 `007` |
 | [`009`](../backend/alembic/versions/009_fixed_asset_disposals.py) | 新增 `fixed_asset_disposals`，保存处置期间、日期、金额和操作人。旧卡片缺少可靠日期时不会推算补录。有处置记录后禁止降回 `008` |
+| [`010`](../backend/alembic/versions/010_bank_reconciliation_matches.py) | 新增 `bank_reconciliation_matches`，保存银行流水与凭证分录的一对一匹配、解除及操作历史。保留已有流水和指定的凭证关联。有任何匹配历史（含已解除）后禁止直接降回 `009` |
 
 历史库存缺失数量、重复银行流水及重复入账票据需依据原始凭据核查。升级不会自动修改这些历史账目。
 
@@ -71,6 +72,6 @@ docker compose -f docker-compose.prod.yml exec -T backend alembic heads
 docker compose -f docker-compose.prod.yml logs --tail 100 backend celery-worker
 ```
 
-- 本次升级目标为 `009 (head)`。按[上线检查](deployment-guide.md#3-上线前检查)核对健康响应和登录，检查原用户权限、历史凭证、附件、固定资产和报表。核对无误后再恢复业务写入。
+- 本次升级目标为 `010 (head)`。同步更新前后端。按[上线检查](deployment-guide.md#3-上线前检查)核对健康响应和登录，检查原用户权限、历史凭证、附件、固定资产和报表。核对银行日记账的已有流水、余额和凭证号。开放期间点击「开始对账」会保存匹配记录，升级演练应在隔离副本中进行。核对无误后再恢复业务写入。
 - 迁移异常时保留新旧版本、日志和原卷。不要直接降级、删除卷或只切回旧镜像。若需回滚，在独立项目恢复升级前的数据库、附件与环境配置，配套运行记录的旧提交。旧提交若缺少新脚本，可先从已审查的新版复制 `backups/backup.sh` 到恢复目录，按[空项目恢复](backup-restore.md#3-恢复到独立空项目)操作。
 - 若已恢复业务并产生新数据，先留存当前现场并逐笔对账。回到升级前快照会遗漏之后的写入，不应直接覆盖现用库。

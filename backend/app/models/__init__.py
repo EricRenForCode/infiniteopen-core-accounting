@@ -13,7 +13,7 @@ from app.models.auxiliary import (
 from app.models.period import Period, AccountBalance, CarryTemplate, CarryForward
 from app.models.user import User, Role, RefreshToken
 from app.models.audit import AuditLog
-from app.models.cashier import CashJournal, BankJournal
+from app.models.cashier import CashJournal, BankJournal, BankReconciliationMatch
 from app.models.asset import FixedAsset, FixedAssetDepreciation, FixedAssetDisposal
 from app.models.system_param import SystemParam
 from app.models.original_document import OriginalDocument
@@ -49,6 +49,7 @@ __all__ = [
     # Cashier
     "CashJournal",
     "BankJournal",
+    "BankReconciliationMatch",
     # Asset
     "FixedAsset",
     "FixedAssetDepreciation",

@@ -36,6 +36,7 @@ TRACKED_MODELS: set[str] = {
     "projects",
     "cash_journals",
     "bank_journals",
+    "bank_reconciliation_matches",
 }
 
 def bind_audit_actor(db: AsyncSession, user_id: uuid.UUID, request: Request) -> None:

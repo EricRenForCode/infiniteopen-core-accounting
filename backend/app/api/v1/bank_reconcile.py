@@ -1,28 +1,40 @@
 """Bank reconciliation routes (§3.10)."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
-from app.models.account import Account
-from app.models.period import Period
-from app.schemas.cashier import BankReconcileRequest, BankReconcileResponse
-from app.services.bank_reconciliation import reconcile_accounts
+from app.models.user import User
+from app.schemas.cashier import BankPairRequest, BankReconcileRequest, BankReconcileResponse
+from app.services.bank_reconciliation import run_reconciliation
 
-router = APIRouter(dependencies=[Depends(get_current_user), Depends(require_permission("cashier:use"))])
+router = APIRouter(dependencies=[Depends(require_permission("cashier:use"))])
 
 
-@router.post("", response_model=BankReconcileResponse)
+@router.post("")
 async def reconcile_bank(
     body: BankReconcileRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> BankReconcileResponse:
-    """Compare movements for an account without linking or posting automatically."""
-    account = await db.get(Account, body.account_id)
-    if not account:
-        raise HTTPException(404, "科目不存在")
-    if not await db.get(Period, body.period_id):
-        raise HTTPException(404, "会计期间不存在")
-    results = await reconcile_accounts(db, body.period_id, account.id)
-    return results.get(account.code, BankReconcileResponse())
+    """Recompute and persist unique pairs in an open period. Closed periods are read-only."""
+    return await run_reconciliation(db, body.period_id, body.account_id, current_user)
+
+
+@router.post("/match")
+async def match_bank(
+    body: BankPairRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> BankReconcileResponse:
+    return await run_reconciliation(db, body.period_id, body.account_id, current_user, pair=body)
+
+
+@router.post("/unmatch")
+async def unmatch_bank(
+    body: BankPairRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> BankReconcileResponse:
+    return await run_reconciliation(db, body.period_id, body.account_id, current_user, pair=body, release=True)
