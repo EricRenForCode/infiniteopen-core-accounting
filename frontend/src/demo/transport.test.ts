@@ -91,3 +91,31 @@ it.each([
   })
   expect(response.data).toBe('Bearer formal')
 })
+
+it('keeps bank review, confirmation, matching and repeated checks inside the current demo', async () => {
+  const state = createDemoState()
+  state.role = 'finance_manager'
+  startDemo(state)
+  const { default: api } = await import('@/lib/api')
+  const network = vi.fn().mockRejectedValue(new Error('network not allowed'))
+  api.defaults.adapter = network
+  const scope = { account_id: 'a-1002', period_id: '2026-06' }
+  const row = { summary: '测试收款', debit: '2.50', date: '2026-06-01' }
+  const path = '/bank-journals/import'
+  await expect(api.post(path, { ...scope, rows: [row, row] })).rejects.toMatchObject({
+    response: { status: 409, data: { error: { code: 'BANK_REVIEW_REQUIRED', detail: { row: 2, matches: 1 } } } },
+  })
+  expect(readDemo()?.extras).toEqual({})
+  await api.post(path, { ...scope, rows: [row, { ...row, confirmed_matches: 1 }] })
+  const result = (await api.post('/bank-reconcile', scope)).data
+  expect(result.bank_only).toHaveLength(2)
+  const { bank_entry_id, voucher_entry_id } = result.matched[0]
+  const pair = { ...scope, bank_entry_id, voucher_entry_id }
+  await api.post('/bank-reconcile/unmatch', pair)
+  const rerun = (await api.post('/bank-reconcile', scope)).data
+  expect(rerun.voucher_only[0]).toMatchObject({ id: voucher_entry_id, auto_blocked: true })
+  await api.post('/bank-reconcile/match', pair)
+  expect((await api.post('/bank-reconcile', scope)).data.voucher_only).toEqual([])
+  expect(network).not.toHaveBeenCalled()
+  expect(localStorage.getItem('access_token')).toBe('formal')
+})

@@ -36,10 +36,10 @@ export const demoAdapter: AxiosAdapter = async (config) => {
     if (request.method !== 'GET') saveDemo(state)
     return { ...base, status: 200, data }
   } catch (error) {
-    const { message, status } = error instanceof DemoError
+    const { message, status, code, detail } = error instanceof DemoError
       ? error : new DemoError('演示请求失败，请检查输入或恢复初始数据')
     throw new AxiosError(message, 'ERR_DEMO', config, undefined, {
-      ...base, status, data: { detail: message, error: { code: 'DEMO_ERROR', message } },
+      ...base, status, data: { detail: message, error: { code, message, detail } },
     })
   }
 }

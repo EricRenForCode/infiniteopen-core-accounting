@@ -43,10 +43,14 @@ export interface DemoState {
 
 export class DemoError extends Error {
   readonly status: number
+  readonly code: string
+  readonly detail?: Record<string, number>
 
-  constructor(message: string, status = 400) {
+  constructor(message: string, status = 400, code = 'DEMO_ERROR', detail?: Record<string, number>) {
     super(message)
     this.name = 'DemoError'
     this.status = status
+    this.code = code
+    this.detail = detail
   }
 }
