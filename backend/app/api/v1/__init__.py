@@ -34,6 +34,7 @@ from app.api.v1 import (
     fixed_assets,
     guide,
     health,
+    invoice_batches,
     original_documents,
     periods,
     reports,
@@ -87,6 +88,8 @@ api_router.include_router(
     prefix="/original-documents",
     tags=["original-documents"],
 )
+
+api_router.include_router(invoice_batches.router, prefix="/invoice-batches", tags=["invoice-batches"])
 
 # §3.13 — Admin
 api_router.include_router(admin.router, prefix="/admin", tags=["admin"])

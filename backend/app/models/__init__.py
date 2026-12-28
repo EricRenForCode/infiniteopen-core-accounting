@@ -17,6 +17,7 @@ from app.models.cashier import CashJournal, BankJournal, BankReconciliationMatch
 from app.models.asset import FixedAsset, FixedAssetDepreciation, FixedAssetDisposal
 from app.models.system_param import SystemParam
 from app.models.original_document import OriginalDocument
+from app.models.invoice_batch import BatchJob, InvoiceBatch, InvoiceBatchItem
 
 __all__ = [
     # Base
@@ -58,4 +59,7 @@ __all__ = [
     "SystemParam",
     # OriginalDocument
     "OriginalDocument",
+    "InvoiceBatch",
+    "InvoiceBatchItem",
+    "BatchJob",
 ]
