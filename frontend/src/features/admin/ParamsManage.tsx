@@ -10,6 +10,10 @@ const FIELD_CONFIG: Record<string, { label: string; type: 'text' | 'select'; opt
     label: '公司名称',
     type: 'text',
   },
+  company_tax_id: {
+    label: '本企业纳税人识别号（发票批量制单核对用）',
+    type: 'text',
+  },
   base_currency: {
     label: '本位币',
     type: 'select',

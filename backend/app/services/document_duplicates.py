@@ -41,10 +41,14 @@ def _legacy_digest(key: str) -> str | None:
         return None
 
 
-async def content_key(key: str) -> str | None:
+def storage_digest(key: str) -> str | None:
     match = re.fullmatch(r"[0-9a-f]{32}-([0-9a-f]{64})\.[a-z0-9]+", key)
-    if match:
-        return match[1]
+    return match[1] if match else None
+
+
+async def content_key(key: str) -> str | None:
+    if digest := storage_digest(key):
+        return digest
     return await asyncio.to_thread(_legacy_digest, key)
 
 
@@ -76,9 +80,15 @@ async def check_document_link(
 
     candidates = []
     if invoice:
-        candidates.append(OriginalDocument.invoice_no.is_not(None))
+        candidates.append(or_(
+            OriginalDocument.invoice_key == invoice,
+            OriginalDocument.invoice_key.is_(None) & OriginalDocument.invoice_no.is_not(None),
+        ))
     if digest:
-        candidates.append(OriginalDocument.file_size == doc.file_size)
+        candidates.append(or_(
+            OriginalDocument.content_key == digest,
+            OriginalDocument.content_key.is_(None) & (OriginalDocument.file_size == doc.file_size),
+        ))
     if not candidates:
         return
     # Use the same Unicode normalization on PostgreSQL and SQLite. Only legacy
