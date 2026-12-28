@@ -264,7 +264,7 @@ export default function Workbench(props: Props) {
             </button>
           ))}
         </div>
-        {editable && (
+        {editable && ready.length > 0 && (
           <button
             className={primary}
             onClick={prepare}
