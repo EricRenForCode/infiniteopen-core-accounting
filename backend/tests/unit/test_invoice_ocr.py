@@ -134,3 +134,21 @@ async def test_pdf_coverage(monkeypatch, tmp_path, pages):
     result = await invoice_ocr.recognize_invoice(path)
     assert result["pages"] == pages
     assert bool(result["issues"]) == (pages != 1)
+
+
+def test_aliyun_prism_percentage_requires_matching_value_and_single_item():
+    payload = response()
+    sub = payload["subMsgs"][0]
+    sub["type"] = "增值税发票"
+    data = {key: obj["value"] for key, obj in sub["result"]["data"].items()}
+    data["invoiceDetails"] = [{"itemName": data.pop("itemName")}]
+    prism = [{"key": k, "value": v, "valueProb": 98, "keyProb": 100} for k, v in data.items()]
+    sub["result"] = {"data": data, "prism_keyValueInfo": prism}
+    result = invoice_ocr.parse_invoice(payload)
+    assert not result["issues"] and result["fields"]["summary"] == "纸张"
+    prism[0]["value"] = "00000000"
+    prism[1]["valueProb"] = 1
+    data["invoiceDetails"].append({"itemName": "设备"})
+    assert {i["field"] for i in invoice_ocr.parse_invoice(payload)["issues"]} == {
+        "invoice_no", "invoice_code", "summary",
+    }

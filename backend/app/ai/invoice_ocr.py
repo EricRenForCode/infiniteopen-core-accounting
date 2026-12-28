@@ -20,7 +20,7 @@ from app.config import Settings
 # so even a score of 1 there is no evidence for the extracted *value*.
 MIN_VALUE_PROB = Decimal("0.98")
 VAT_TYPES = {
-    "增值税普通发票", "增值税专用发票", "增值税电子普通发票", "增值税电子专用发票",
+    "增值税发票", "增值税普通发票", "增值税专用发票", "增值税电子普通发票", "增值税电子专用发票",
     "电子发票(普通发票)", "电子发票(增值税专用发票)",
 }
 FIELD_KEYS = {
@@ -101,6 +101,39 @@ def _raw_value(raw):
     return raw.get("value") if isinstance(raw, dict) else raw
 
 
+def _structured_data(result: dict, data: dict) -> dict:
+    """Reconcile Aliyun prism fields with their actual values, not just field labels."""
+    data = dict(data)
+    details = data.get("invoiceDetails")
+    if isinstance(details, list) and details:
+        # Do not classify a mixed order by its first product.
+        for name in FIELD_KEYS["summary"]:
+            data.pop(name, None)
+        if len(details) == 1 and isinstance(details[0], dict):
+            data["itemName"] = details[0].get("itemName")
+    evidence = result.get("prism_keyValueInfo")
+    if not isinstance(evidence, list):
+        return data
+    for field, aliases in FIELD_KEYS.items():
+        key = next((name for name in aliases if name in data), None)
+        if key is None or isinstance(data[key], dict):
+            continue
+        lookup = "invoiceDetails" if field == "summary" and details else key
+        matches = [e for e in evidence if isinstance(e, dict) and e.get("key") == lookup]
+        if len(matches) != 1:
+            continue
+        value, score = matches[0].get("value"), matches[0].get("valueProb")
+        if type(score) is not int or not 0 <= score <= 100:
+            continue
+        if lookup == "invoiceDetails":
+            if value != details:
+                continue
+        elif normalize_field(field, value) != normalize_field(field, data[key]):
+            continue
+        data[key] = {"value": data[key], "valueProb": str(Decimal(score) / 100)}
+    return data
+
+
 def parse_invoice(response: dict, *, pages: int | None = 1) -> dict:
     """Parse saved RecognizeMixedInvoices Data without calling any service."""
     if type(pages) is not int or pages != 1:
@@ -123,6 +156,7 @@ def parse_invoice(response: dict, *, pages: int | None = 1) -> dict:
     if not isinstance(data, dict) or not data:
         return _failure("OCR_EMPTY", "无法提取字段，请重试或补录", count=1, pages=pages)
 
+    data = _structured_data(result, data)
     issues, fields, evidence = [], {}, {}
     currency = _text(_raw_value(data.get("currency"))).upper()
     if currency and currency not in {"CNY", "RMB", "人民币", "¥", "￥"}:
