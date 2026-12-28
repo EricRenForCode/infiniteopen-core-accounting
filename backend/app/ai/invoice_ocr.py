@@ -208,6 +208,13 @@ async def recognize_invoice(file_path: Path, settings: Settings | None = None) -
         pages = await asyncio.to_thread(_pdf_pages, content)
         if type(pages) is not int or pages != 1:
             return parse_invoice({}, pages=pages)
+        # Only a single page with matching embedded QR and invoice text
+        # qualifies for local extraction. No file path or QR payload is logged.
+        from app.ai.invoice_pdf import read_invoice_pdf
+
+        local = await asyncio.to_thread(read_invoice_pdf, content)
+        if local is not None:
+            return local
     if not is_configured(settings):
         return _failure("OCR_UNAVAILABLE", "未配置 OCR，请联系管理员后重试", pages=1)
     try:
