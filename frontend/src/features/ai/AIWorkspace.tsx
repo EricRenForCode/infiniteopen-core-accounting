@@ -1,6 +1,7 @@
+import { useCapabilities } from '@/features/invoiceBatches/catalog'
 import { isDemo } from '@/demo/mode'
 import { useNavigate } from '@tanstack/react-router'
-import { Sparkles, BarChart3, Search, CheckCircle } from 'lucide-react'
+import { Files, Sparkles, BarChart3, Search, CheckCircle } from 'lucide-react'
 
 const AI_TOOLS = [
   {
@@ -35,6 +36,12 @@ const AI_TOOLS = [
 
 export default function AIWorkspacePage() {
   const navigate = useNavigate()
+  const { data: batches } = useCapabilities()
+  const tools = batches?.enabled ? [{
+    title: '发票批量制单',
+    description: isDemo ? '用 50 张内置样票体验异常核对与批量生成草稿' : '一次选择 50 张发票，核对异常后批量生成凭证草稿',
+    icon: Files, path: '/original-documents/batches', color: 'text-blue-700 bg-blue-50',
+  }, ...AI_TOOLS] : AI_TOOLS
 
   return (
     <div className="p-6 max-w-4xl mx-auto">
@@ -50,7 +57,7 @@ export default function AIWorkspacePage() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {AI_TOOLS.map((tool) => {
+        {tools.map((tool) => {
           const Icon = tool.icon
           return (
             <button
