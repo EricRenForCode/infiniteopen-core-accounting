@@ -38,7 +38,7 @@ export interface Entry {
   summary: string
   debit_amount: string
   credit_amount: string
-  auxiliaries?: AuxiliaryInput[]
+  auxiliaries?: (AuxiliaryInput & { code?: string; name?: string })[]
   quantity?: string | null
   price?: string | null
 }

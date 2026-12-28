@@ -31,7 +31,7 @@ git merge-base --is-ancestor HEAD "$target"
 
 ## 2. 停写并备份
 
-通知使用者退出，暂停外部写入，等待后台任务完成。保持 `db` 运行。只停止本项目的入口和写入服务。升级前先核对[完整备份所需工具](backup-restore.md)。
+通知使用者退出，暂停外部写入，等待后台任务完成。已经启用批量制单时，记录未完成批次、已确认但待生成的项目、成功回执和实际凭证号。若要终止批次，先用对应发起人账号核实未执行项再取消，已生成草稿会保留。保持 `db` 运行。只停止本项目的入口和写入服务。升级前先核对[完整备份所需工具](backup-restore.md)。
 
 ```bash
 docker compose -f docker-compose.prod.yml stop nginx celery-worker backend
@@ -53,13 +53,18 @@ git show "$target:backups/backup.sh" > "$tool" &&
 git merge --ff-only "$target" && ./scripts/install.sh
 ```
 
-保持外部维护窗口，避免在核对完成前产生新业务数据。生产入口 [docker-entrypoint.sh](../backend/docker-entrypoint.sh) 从 API 容器执行 `alembic upgrade head`、只读授权和基础数据初始化。宿主机无需运行 uv。对于手动在宿主机启动的**开发环境**，更新代码后在 `backend/` 执行 `uv sync --extra dev`、`uv run alembic upgrade head` 和 `uv run python seed.py`，再同步重启前后端。
+保持外部维护窗口，避免在核对完成前产生新业务数据。生产入口 [docker-entrypoint.sh](../backend/docker-entrypoint.sh) 从 API 容器执行 `alembic upgrade head`、只读授权和基础数据初始化。宿主机无需运行 uv。对于手动在宿主机启动的**开发环境**，更新代码后在 `backend/` 执行 `uv sync --extra dev`、`uv run alembic upgrade head` 和 `uv run python seed.py`，再同步重启前端、API 和带 `--beat` 的 Celery worker。
+
+首次升级到批量制单版本时，保留三个开关的默认关闭状态。历史配置若已有阿里云 OCR 密钥，启用批量处理后本地无法识别的合规票据可能发送到云端。先核查授权，再按[启用步骤](deployment-guide.md#启用发票批量制单)逐项开放。同步更新 Nginx、worker 和 API，核对 worker 能只读访问 API 的上传卷。
 
 | 迁移 | 数据变化与历史核对 |
 | --- | --- |
 | `008` | 保留草稿并支持送审、退回记录。核查未记账凭证。存在待审、退回或历史退回记录时禁止降到 `007` |
 | [`009`](../backend/alembic/versions/009_fixed_asset_disposals.py) | 新增 `fixed_asset_disposals`，保存处置期间、日期、金额和操作人。旧卡片缺少可靠日期时不会推算补录。有处置记录后禁止降回 `008` |
 | [`010`](../backend/alembic/versions/010_bank_reconciliation_matches.py) | 新增 `bank_reconciliation_matches`，保存银行流水与凭证分录的一对一匹配、解除及操作历史。保留已有流水和指定的凭证关联。有任何匹配历史（含已解除）后禁止直接降回 `009` |
+| [`011`](../backend/alembic/versions/011_invoice_batches.py) | 创建批次、文件清单和任务表。有批次记录后禁止直接降回 `010` |
+| [`012`](../backend/alembic/versions/012_invoice_rules.py) | 创建企业规则表，为已有原件回填规范化票号与存储键可提取的文件摘要并建索引。按历史原件规模预留迁移时间，检查原件数及历史查重结果 |
+| [`013`](../backend/alembic/versions/013_invoice_confirmations.py) | 新增确认预览及逐票执行回执，保留每次确认的生成结果。核对草稿、原件、回执之间的关联 |
 
 历史库存缺失数量、重复银行流水及重复入账票据需依据原始凭据核查。升级不会自动修改这些历史账目。
 
@@ -72,6 +77,8 @@ docker compose -f docker-compose.prod.yml exec -T backend alembic heads
 docker compose -f docker-compose.prod.yml logs --tail 100 backend celery-worker
 ```
 
-- 本次升级目标为 `010 (head)`。同步更新前后端。按[上线检查](deployment-guide.md#3-上线前检查)核对健康响应和登录，检查原用户权限、历史凭证、附件、固定资产和报表。核对银行日记账的已有流水、余额和凭证号。开放期间点击「开始对账」会保存匹配记录，升级演练应在隔离副本中进行。核对无误后再恢复业务写入。
+- 本次升级目标为 `013 (head)`。同步更新前后端。按[上线检查](deployment-guide.md#3-上线前检查)核对健康响应和登录，检查原用户权限、历史凭证、附件、固定资产和报表。核对银行日记账的已有流水、余额和凭证号。开放期间点击「开始对账」会保存匹配记录，升级演练应在隔离副本中进行。核对无误后再恢复业务写入。
+- 仅需暂停批量写入时，停止接受新批次，先处理或取消在途任务，再将 `INVOICE_BATCH_WRITE_ENABLED=false` 写入根目录 `.env` 并按[部署说明](deployment-guide.md#启用发票批量制单)同步重建 API 和 worker。保留 `INVOICE_BATCH_ENABLED=true` 时仍可分析和预览。若需完全关闭批处理，另设 `INVOICE_BATCH_ENABLED=false`。禁用功能不会删除旧批次、原件或成功的草稿，也不会撤销之前已执行的操作。
+- 不要用 `alembic downgrade` 代替停用功能。降级可能丢失企业规则、确认和执行记录。故障恢复后先核实在途状态，已生成项不得重复创建，未授权或过期的剩余项应重新核对并确认。
 - 迁移异常时保留新旧版本、日志和原卷。不要直接降级、删除卷或只切回旧镜像。若需回滚，在独立项目恢复升级前的数据库、附件与环境配置，配套运行记录的旧提交。旧提交若缺少新脚本，可先从已审查的新版复制 `backups/backup.sh` 到恢复目录，按[空项目恢复](backup-restore.md#3-恢复到独立空项目)操作。
 - 若已恢复业务并产生新数据，先留存当前现场并逐笔对账。回到升级前快照会遗漏之后的写入，不应直接覆盖现用库。

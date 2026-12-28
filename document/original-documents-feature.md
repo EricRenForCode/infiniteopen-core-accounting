@@ -1,5 +1,7 @@
 # 原始凭证 / 票据附件（Original Documents）
 
+本文介绍单票流程。处理多张发票时请看[发票批量制单](invoice-batches.md)，可一次选择最多 50 个文件。批量入口有独立的识别证据、核对状态和确认步骤，不会仅根据文件名或单张识别分数自动放行。
+
 ## 功能定位
 
 打通「原始凭证采集 → OCR/AI 识别 → 人工校对 → 生成记账凭证草稿 → 关联附件 → 审核记账」的完整链路。
@@ -12,7 +14,8 @@
 | 字段 | 说明 |
 |---|---|
 | `file_name` | 清洗后的原始文件名（仅展示用） |
-| `storage_key` | 磁盘存储文件名（服务端生成的 `uuid4.hex + 后缀`，不信任客户端文件名） |
+| `storage_key` | 磁盘存储文件名（新文件用服务端 UUID、文件摘要和扩展名，不使用客户端文件名作为路径） |
+| `invoice_key` / `content_key` | 规范化票号与文件摘要，供批量预检及制单关联时复查 |
 | `content_type` / `file_size` | MIME 类型 / 字节数 |
 | `document_type` | `invoice / bank_receipt / reimbursement / contract / payroll / other` |
 | `status` | `uploaded → recognized / needs_review → voucher_created → archived` |
@@ -38,7 +41,7 @@
 | `POST /{id}/link-voucher` | 关联已有凭证 | `voucher:create` |
 | `DELETE /{id}` | 删除（仅未关联凭证的记录；同时清理磁盘文件） | `voucher:delete:draft` 或 admin |
 
-生成草稿的期间选择：优先匹配票据日期所在的 open 期间；否则回落到最新 open 期间（凭证日期取该期间 1 号）。生成的凭证 `source="document"`、`attachments=1`，并把文档置为 `voucher_created`。
+生成草稿时选择开放期间及该期间内的凭证日期。日期与票据不同须明确确认。未传请求体的旧客户端只能使用票据原日期及其所属期间。生成的凭证 `source="document"`、`attachments=1`，并把文档置为 `voucher_created`。
 
 ## 识别引擎（`app/ai/document_recognizer.py`）
 
@@ -59,7 +62,7 @@
 - 列表页（`features/documents/DocumentList.tsx`）：状态/类型/关键词过滤，显示金额、对方单位、关联凭证号（可跳转）、上传时间；未关联记录可删除。
 - 详情页（`features/documents/DocumentDetail.tsx`）：左侧文件预览（JWT blob 方式加载图片/PDF），右侧识别字段表单 + 可编辑建议分录表；操作：运行识别 / 保存校对 / 生成凭证草稿（成功后跳转凭证详情）/ 关联已有凭证 / 手工编制凭证。
 - 凭证详情（`VoucherDetail`）：新增「关联原始凭证」卡片，反查 `GET /original-documents?voucher_id=`，可跳回文档详情。
-- 录入凭证（`VoucherForm`）：支持 `?documentId=` 预填（日期、附件数=1、摘要、按科目编码解析的分录），保存成功后自动调用 link-voucher 关联。
+- 录入凭证（`VoucherForm`）：支持 `?documentId=` 预填（日期、附件数=1、摘要、按科目编码解析的分录），保存时传入原始凭证关联信息，服务端重新查重。
 
 ## 测试
 

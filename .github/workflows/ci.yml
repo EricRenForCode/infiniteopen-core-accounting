@@ -50,7 +50,7 @@ jobs:
       - name: Finance regression tests on PostgreSQL
         env:
           CA_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:ci-test-only@localhost:5432/ca_test_finance
-        run: uv run --no-sync pytest -q -k 'test_p0_ or test_balance_posting'
+        run: uv run --no-sync pytest -q -k 'test_p0_ or test_balance_posting or test_invoice_ or test_document_draft or test_p1_12_'
 
   frontend:
     name: Frontend (tsc + vitest + build)

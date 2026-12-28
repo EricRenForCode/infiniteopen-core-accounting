@@ -258,9 +258,15 @@ export function EntryList({ entries, catalog }: { entries: Entry[]; catalog: Cat
                   数量 {e.quantity} 单价 {e.price ?? '—'}
                 </span>
               )}
-              {e.auxiliaries?.map((a) => (
-                <AuxField key={a.aux_type} kind={a.aux_type} rows={[a]} />
-              ))}
+              {e.auxiliaries?.map((a) =>
+                a.name ? (
+                  <span key={a.aux_type}>
+                    {a.aux_type} · {a.code} {a.name}
+                  </span>
+                ) : (
+                  <AuxField key={a.aux_type} kind={a.aux_type} rows={[a]} />
+                ),
+              )}
             </div>
           </div>
         )

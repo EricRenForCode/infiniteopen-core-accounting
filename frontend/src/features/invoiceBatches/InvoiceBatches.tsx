@@ -8,7 +8,7 @@ import { isDemo } from '@/demo/mode'
 import { useUserStore } from '@/stores/userStore'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
 import { batchLabels, batchRoute, errorText, path, type Batch, type Choices } from './batch'
-import { useCapabilities, useCatalog, type Catalog } from './catalog'
+import { readRetry, useCapabilities, useCatalog, type Catalog } from './catalog'
 import { button, primary, warning, input, link, ChoiceFields } from './Fields'
 import { accepted, fileError, manifest, uploadFiles } from './upload'
 import { Rules } from './Rules'
@@ -246,12 +246,14 @@ function Workspace({ ocr, write }: { ocr: boolean; write: boolean }) {
     return () => window.removeEventListener('beforeunload', warn)
   }, [busy])
   const history = useQuery({
+    ...readRetry,
     queryKey: ['invoice-history', actor, offset],
     queryFn: async () => (await api.get<Batch[]>(path, { params: { offset, limit: 10 } })).data,
     enabled: !id,
     staleTime: 0,
   })
   const detail = useQuery({
+    ...readRetry,
     queryKey: ['invoice-batch', actor, id],
     queryFn: async ({ signal }) => (await api.get<Batch>(path + '/' + id, { signal })).data,
     enabled: !!id,
@@ -395,7 +397,7 @@ function Workspace({ ocr, write }: { ocr: boolean; write: boolean }) {
         </p>
       )}
       {catalog.failed && <p className={warning}>科目或模板加载失败，请刷新后再选择。</p>}
-      {(error || (detail.error && id) || (history.error && !id)) && (
+      {(error || (!!detail.error && id) || (!!history.error && !id)) && (
         <p role="alert" className={warning}>
           {error || errorText(id ? detail.error : history.error)}
         </p>
