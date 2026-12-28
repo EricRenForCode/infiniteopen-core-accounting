@@ -37,7 +37,7 @@ function extractError(err: unknown, fallback: string): string {
 
 // ── File preview (JWT-authenticated blob fetch) ──────
 
-function FilePreview({ doc }: { doc: OriginalDocument }) {
+export function FilePreview({ doc }: { doc: Pick<OriginalDocument, 'id' | 'content_type' | 'file_name'> }) {
   const [objectUrl, setObjectUrl] = useState('')
   const [failed, setFailed] = useState(false)
 
@@ -47,14 +47,17 @@ function FilePreview({ doc }: { doc: OriginalDocument }) {
   useEffect(() => {
     if (!previewable) return
     let url = ''
+    const controller = new AbortController()
     api
-      .get(documentFileUrl(doc.id), { responseType: 'blob' })
+      .get(documentFileUrl(doc.id), { responseType: 'blob', signal: controller.signal })
       .then(({ data }) => {
+        if (controller.signal.aborted) return
         url = URL.createObjectURL(data)
         setObjectUrl(url)
       })
       .catch(() => setFailed(true))
     return () => {
+      controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
   }, [doc.id, doc.content_type, previewable])
