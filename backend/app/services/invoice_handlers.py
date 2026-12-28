@@ -6,6 +6,7 @@ replay after a worker loss. Broker messages never select arbitrary functions.
 """
 
 from app.services.invoice_analysis import analyze_handler, refresh_handler
+from app.services.invoice_confirmations import generate_failed, generate_handler
 
-HANDLERS: dict = {"analyze": analyze_handler, "refresh": refresh_handler}
-FAILURE_HANDLERS: dict = {}
+HANDLERS: dict = {"analyze": analyze_handler, "refresh": refresh_handler, "generate": generate_handler}
+FAILURE_HANDLERS: dict = {"generate": generate_failed}

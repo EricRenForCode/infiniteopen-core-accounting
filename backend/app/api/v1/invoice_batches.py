@@ -23,6 +23,7 @@ from app.models.period import Period
 from app.models.user import User
 from app.schemas.voucher import AuxiliaryRef
 from app.services.document_duplicates import content_key
+from app.services.invoice_confirmations import cancel_generation
 from app.services.invoice_files import FORMATS, stage_file
 from app.services.invoice_jobs import enqueue_job
 
@@ -298,8 +299,10 @@ async def cancel(batch_id: UUID, db: Database, user: Actor) -> dict:
     batch = await owned_batch(db, batch_id, user.id, lock=True)
     if batch.status == "cancelled":
         return await commit_batch_response(db, batch)
-    if batch.status in {"generating", "completed"}:
-        raise HTTPException(409, "凭证正在生成或批次已完成")
+    if batch.status == "completed":
+        raise HTTPException(409, "批次已完成")
+    if batch.status == "generating":
+        await cancel_generation(db, batch)
     batch.status = "cancelled"
     batch.version += 1
     for item in await _items(db, batch.id):
@@ -308,7 +311,7 @@ async def cancel(batch_id: UUID, db: Database, user: Actor) -> dict:
             item.version += 1
     await db.execute(
         update(BatchJob).where(
-            BatchJob.batch_id == batch.id, BatchJob.status.in_(["pending", "running"]),
+            BatchJob.batch_id == batch.id, BatchJob.status.in_(["pending", "dispatched", "running"]),
         ).values(status="cancelled", lease_id=None)
     )
     _audit(db, batch, "CANCEL_INVOICE_BATCH")
