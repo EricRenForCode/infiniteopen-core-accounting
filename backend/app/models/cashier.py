@@ -5,6 +5,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 from sqlalchemy import (
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     Index,
     Numeric,
     String,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -93,3 +95,30 @@ class BankJournal(Base, UUIDPrimaryKeyMixin):
 
     def __repr__(self) -> str:
         return f"<BankJournal {self.date} {self.summary}>"
+
+
+class BankReconciliationMatch(Base, UUIDPrimaryKeyMixin):
+    """A one-to-one pairing, retained after release for the audit history."""
+
+    __tablename__ = "bank_reconciliation_matches"
+
+    bank_entry_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bank_journals.id"), index=True)
+    voucher_entry_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("voucher_entries.id"))
+    source: Mapped[str] = mapped_column(String(10))
+    # Only legacy explicit links lack a known operator.
+    matched_by: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("users.id"))
+    matched_by_name: Mapped[str] = mapped_column(String(100))
+    matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    released_by: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("users.id"))
+    released_by_name: Mapped[Optional[str]] = mapped_column(String(100))
+    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    release_reason: Mapped[Optional[str]] = mapped_column(String(10))
+
+    __table_args__ = (
+        CheckConstraint("source IN ('auto', 'manual', 'import')", name="ck_bank_match_source"),
+        CheckConstraint("release_reason IN ('manual', 'refresh')", name="ck_bank_match_release"),
+        Index("uq_bank_match_active_statement", "bank_entry_id", unique=True,
+              postgresql_where=text("released_at IS NULL"), sqlite_where=text("released_at IS NULL")),
+        Index("uq_bank_match_active_posting", "voucher_entry_id", unique=True,
+              postgresql_where=text("released_at IS NULL"), sqlite_where=text("released_at IS NULL")),
+    )
