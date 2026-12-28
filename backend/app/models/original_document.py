@@ -8,7 +8,7 @@ from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import BigInteger, Date, ForeignKey, Index, Numeric, String
+from sqlalchemy import Text, event, BigInteger, Date, ForeignKey, Index, Numeric, String
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -83,6 +83,8 @@ class OriginalDocument(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     invoice_no: Mapped[Optional[str]] = mapped_column(
         String(100), nullable=True, comment="发票号码"
     )
+    invoice_key: Mapped[Optional[str]] = mapped_column(Text, index=True)
+    content_key: Mapped[Optional[str]] = mapped_column(String(64), index=True)
     summary: Mapped[Optional[str]] = mapped_column(
         String(200), nullable=True, comment="摘要"
     )
@@ -116,3 +118,12 @@ class OriginalDocument(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
     def __repr__(self) -> str:
         return f"<OriginalDocument {self.file_name} [{self.status}]>"
+
+
+@event.listens_for(OriginalDocument, "before_insert")
+@event.listens_for(OriginalDocument, "before_update")
+def _document_identity(mapper, connection, document):
+    from app.services.document_duplicates import invoice_key, storage_digest
+
+    document.invoice_key = invoice_key(document.invoice_no) or None
+    document.content_key = storage_digest(document.storage_key)

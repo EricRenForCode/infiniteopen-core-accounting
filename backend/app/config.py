@@ -110,6 +110,7 @@ class Settings(BaseSettings):
     # ── Invoice batches (opt-in, with a separate draft creation gate)
     INVOICE_BATCH_ENABLED: bool = False
     INVOICE_BATCH_WRITE_ENABLED: bool = False
+    INVOICE_BATCH_LLM_ENABLED: bool = False
 
     # ── File Uploads ──────────────────────────────────────────
     UPLOAD_DIR: str = Field(

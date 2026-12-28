@@ -233,5 +233,9 @@ async def delete_template(
     if not template:
         raise HTTPException(status_code=404, detail="模板不存在")
 
+    from app.models.invoice_rule import InvoiceRule
+
+    if await db.scalar(select(InvoiceRule.id).where(InvoiceRule.template_id == template_id).limit(1)):
+        raise HTTPException(409, "模板有制单规则历史，请停用模板以保留依据")
     await db.delete(template)
     return {"message": "模板已删除"}
