@@ -45,6 +45,7 @@ class RecognitionResult(BaseModel):
     total_amount: Optional[Decimal] = None
     counterparty_name: Optional[str] = None
     invoice_no: Optional[str] = None
+    invoice_code: Optional[str] = None
     summary: str = ""
     suggested_entries: list[SuggestedEntry] = Field(default_factory=list)
     confidence: Decimal = Decimal("0.5")
@@ -229,6 +230,8 @@ def _map_aliyun_invoice(ocr_data: dict) -> Optional[RecognitionResult]:
     sub_msgs = ocr_data.get("subMsgs") or []
     if not sub_msgs:
         return None
+    if len(sub_msgs) != 1 or ocr_data.get("count", 1) != 1:
+        return RecognitionResult(warnings=["检测到多张票据或票数不符，请拆分后再识别"])
     sub = sub_msgs[0]
     op = str(sub.get("op") or "").strip()
     type_label = str(sub.get("type") or "票据").strip()
@@ -240,9 +243,9 @@ def _map_aliyun_invoice(ocr_data: dict) -> Optional[RecognitionResult]:
 
     amount = _ocr_amount(data, "invoiceAmountPreTax")
     tax_amount = _ocr_amount(data, "invoiceTax")
-    total_amount = _ocr_amount(data, "totalAmount") or amount
+    total_amount = _ocr_amount(data, "totalAmount")
     issue_date = _ocr_date(data, "invoiceDate") or _ocr_date(data, "date")
-    invoice_no = _field_value(data, "invoiceNumber") or _field_value(data, "invoiceCode")
+    invoice_no = _field_value(data, "invoiceNumber")
     counterparty = _field_value(data, "sellerName")
 
     warnings: list[str] = []
@@ -265,16 +268,21 @@ def _map_aliyun_invoice(ocr_data: dict) -> Optional[RecognitionResult]:
         debit_code = debit_code or "6602"  # 管理费用: generic expense fallback
 
     summary = f"取得{type_label}" + (f"（{counterparty}）" if counterparty else "")
-    entry_amount = total_amount or amount or Decimal("0")
+    if not total_amount and op in ("invoice", "vat_invoice"):
+        warnings.append("未能识别价税合计，请核对后填写")
+        entry_amount = Decimal("0")
+    else:
+        entry_amount = total_amount or amount or Decimal("0")
     entries = [
         SuggestedEntry(account_code=debit_code, summary=summary, debit_amount=entry_amount),
         SuggestedEntry(account_code="1001", summary=summary, credit_amount=entry_amount),
     ]
 
-    confidence = Decimal("0.9") if (amount or total_amount) and issue_date else Decimal("0.6")
+    confidence = Decimal("0.9") if entry_amount and issue_date else Decimal("0.6")
 
     return RecognitionResult(
         document_type=doc_type,
+        invoice_code=_field_value(data, "invoiceCode"),
         issue_date=issue_date,
         amount=amount,
         tax_amount=tax_amount,
