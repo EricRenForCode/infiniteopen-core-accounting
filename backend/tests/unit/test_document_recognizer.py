@@ -171,3 +171,18 @@ async def test_non_image_suffix_skips_ocr_even_if_configured(monkeypatch, tmp_pa
         "ledger.xlsx", "application/vnd.ms-excel", 100, file_path=file_path
     )
     assert result is not None
+
+
+def test_single_upload_never_silently_selects_first_invoice():
+    response = _vat_invoice_ocr_response()
+    response["subMsgs"] *= 2
+    result = recognizer._map_aliyun_invoice(response)
+    assert not result.suggested_entries and result.warnings
+
+
+def test_single_invoice_does_not_substitute_code_or_pretax_amount():
+    response = _vat_invoice_ocr_response(invoiceNumber="", invoiceCode="0123456789", totalAmount="")
+    result = recognizer._map_aliyun_invoice(response)
+    assert result.invoice_no is None and result.invoice_code == "0123456789"
+    assert result.total_amount is None and result.confidence < Decimal("0.8")
+    assert not any(entry.debit_amount for entry in result.suggested_entries)
