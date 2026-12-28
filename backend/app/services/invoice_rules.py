@@ -84,19 +84,24 @@ async def propose(db, fields, context):
         ])
 
     template_id, rule = context.get("template_id"), None
-    if not template_id:
+    if not template_id or fields.get("seller_tax_id"):
         candidates = await db.scalars(select(InvoiceRule).where(
             InvoiceRule.enabled.is_(True),
             InvoiceRule.seller_tax_id == clean(fields.get("seller_tax_id")).upper(),
         ).order_by(InvoiceRule.id).with_for_update(read=True).execution_options(populate_existing=True))
-        matches = [r for r in candidates if clean(r.keyword) in clean(fields.get("summary"))]
-        if len(matches) != 1:
+        matches = [r for r in candidates if clean(r.keyword) in clean(fields.get("summary"))
+                   and (not template_id or str(r.template_id) == str(template_id))]
+        if len(matches) > 1 and template_id:
+            if len({(r.template_digest, tuple(r.amount_sources)) for r in matches}) == 1:
+                matches = matches[:1]
+        if len(matches) > 1 or (not matches and not template_id):
             issues.append(_issue("RULE_CONFLICT", "命中多条规则，请指定适用模板") if matches else
                           _issue("RULE_MISSING", "缺少适用的业务规则，请指定模板或借贷科目"))
             return result
-        rule = matches[0]
-        template_id = rule.template_id
-        result.update(rule_id=str(rule.id), rule_version=rule.version)
+        if matches:
+            rule = matches[0]
+            template_id = rule.template_id
+            result.update(rule_id=str(rule.id), rule_version=rule.version)
     try:
         template_id = UUID(str(template_id))
     except ValueError:

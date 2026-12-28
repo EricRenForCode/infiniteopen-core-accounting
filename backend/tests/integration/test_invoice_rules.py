@@ -97,3 +97,22 @@ async def test_llm_opt_in_and_candidates_only(async_session, test_accounts, monk
     assert not await recommend(async_session, FIELDS)
     assert (await recommend(async_session, FIELDS))["debit_code"] == "6602"
     assert FIELDS["buyer_tax_id"] not in called[0] and FIELDS["buyer_name"] not in called[0]
+
+
+async def test_selected_template_resolves_gross_and_tax_sources(
+    client, async_session, test_accounts, auth_headers, monkeypatch,
+):
+    monkeypatch.setenv("INVOICE_BATCH_ENABLED", "true")
+    cash, expense, liability = test_accounts
+    template = VoucherTemplate(name="三行示例", entries=[
+        {"dc_side": "debit", "account_id": str(expense.id)},
+        {"dc_side": "debit", "account_id": str(liability.id)},
+        {"dc_side": "credit", "account_id": str(cash.id)},
+    ])
+    async_session.add(template)
+    await async_session.commit()
+    req = {"template_id": str(template.id), "keyword": "纸张", "seller_tax_id": FIELDS["seller_tax_id"],
+           "amount_sources": ["amount", "tax_amount", "total_amount"]}
+    assert (await client.post(RULES, json=req, headers=auth_headers)).status_code == 201
+    proposal = await propose(async_session, FIELDS, {"template_id": str(template.id)})
+    assert [row["debit_amount"] for row in proposal["entries"]] == ["100.00", "13.00", "0.00"]
