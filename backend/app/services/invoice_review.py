@@ -18,6 +18,7 @@ from app.services.voucher_numbering import lock_period_for_write
 
 BUSY = {"pending", "uploaded", "processing"}
 CHECKABLE = {"recognized", "review", "ready"}
+MANUAL_OCR_CODES = {"OCR_UNAVAILABLE", "OCR_EMPTY"}
 SOFT_OCR_CODES = {"OCR_FIELD", "OCR_SCORE", "AMOUNT_MISMATCH"}
 PROPOSAL_KEYS = ("basis", "company_version", "rule_id", "rule_version", "template_id", "template_version")
 
@@ -59,7 +60,7 @@ def field_issues(item: InvoiceBatchItem) -> list[dict]:
     issues = []
     for issue in item.evidence.get("ocr_issues", []):
         code = issue["code"]
-        if code == "OCR_UNAVAILABLE" and item.evidence.get("pages") == 1 and reviewed:
+        if code in MANUAL_OCR_CODES and item.evidence.get("pages") == 1 and reviewed:
             continue
         if code not in SOFT_OCR_CODES:
             issues.append(issue)
@@ -92,6 +93,11 @@ async def _assess(db, batch, item, doc, matches) -> tuple[list, list, dict]:
     evidence["match_signature"] = match_signature(matches)
     issues = duplicate_issues(matches, item.decision)
     issues += field_issues(item)
+    if item.decision.get("entries_stale"):
+        issues.append({
+            "code": "ENTRIES_STALE",
+            "message": "票面信息已修改，请按新金额、税额和用途重新核对分录及科目",
+        })
     if not item.fields.get("total_amount"):
         return issues, [], evidence
     context = {**batch.context, **item.decision}

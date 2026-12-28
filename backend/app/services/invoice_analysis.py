@@ -1,6 +1,11 @@
 """Replay-safe worker handlers for invoice analysis and the whole-batch check."""
 
+import asyncio
+from dataclasses import dataclass
+import hashlib
+import os
 from pathlib import Path
+import stat
 
 from sqlalchemy import select
 
@@ -9,9 +14,47 @@ from app.api.v1.invoice_batches import ensure_batch_actor, require_batch_enabled
 from app.config import Settings
 from app.models.invoice_batch import InvoiceBatch, InvoiceBatchItem
 from app.models.original_document import OriginalDocument
-from app.services.invoice_review import refresh_batch, save_document, unchanged
+from app.services.document_duplicates import storage_digest
+from app.services.invoice_review import MANUAL_OCR_CODES, refresh_batch, save_document, unchanged
 from app.services.invoice_rules import recommend
 from app.services.voucher_numbering import lock_period_for_write
+
+
+@dataclass(frozen=True)
+class VerifiedInvoice:
+    """Use the exact bytes that were verified, even if the file is replaced."""
+
+    name: str
+    suffix: str
+    content: bytes
+
+    def read_bytes(self) -> bytes:
+        return self.content
+
+
+def _verified_source(key: str, size: int) -> VerifiedInvoice | None:
+    digest = storage_digest(key)
+    settings = Settings()
+    if not digest or not 0 < size <= settings.UPLOAD_MAX_BYTES:
+        return None
+    root = Path(settings.UPLOAD_DIR) / "original_documents"
+    path = root / key
+    try:
+        if root.is_symlink():
+            return None
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != size:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            if not os.path.samestat(before, os.fstat(stream.fileno())):
+                return None
+            content = stream.read(size + 1)
+    except OSError:
+        return None
+    if len(content) != size or hashlib.sha256(content).hexdigest() != digest:
+        return None
+    return VerifiedInvoice(key, path.suffix, content)
 
 
 async def _processing(db, batch_id):
@@ -49,13 +92,18 @@ async def analyze_handler(factory, batch_id, item_id, payload):
             item.status = "recognized"
             await refresh_batch(db, batch)
             return
-        path = Path(Settings().UPLOAD_DIR) / "original_documents" / doc.storage_key
+        key, size = doc.storage_key, doc.file_size
         item.status = "processing"
         batch.version += 1
 
-    if path.is_symlink():
-        raise ValueError("unexpected attachment type")
-    result = await recognize_invoice(path)
+    source = await asyncio.to_thread(_verified_source, key, size)
+    if source is None:
+        result = {
+            "source": "upload", "fields": {}, "evidence": {}, "pages": None, "count": None,
+            "issues": [{"code": "FILE_INTEGRITY", "message": "原件缺失、非普通文件或内容已变化，请恢复原件后重试"}],
+        }
+    else:
+        result = await recognize_invoice(source)
     fields = result["fields"]
     suggestion = {}
     if fields.get("summary"):
@@ -81,7 +129,7 @@ async def analyze_handler(factory, batch_id, item_id, payload):
                 "ocr_issues": result["issues"], "pages": result["pages"], "count": result["count"],
                 "invoice_type": result.get("type"), "recommendation": suggestion,
             }
-            if any(i["code"] == "OCR_UNAVAILABLE" for i in result["issues"]):
+            if any(i["code"] in MANUAL_OCR_CODES | {"FILE_INTEGRITY"} for i in result["issues"]):
                 item.status, item.issues = "failed", result["issues"]
                 item.error = item.issues[0]["message"]
             else:

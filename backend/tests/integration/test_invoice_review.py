@@ -249,3 +249,101 @@ async def test_draft_totals_and_cross_period_require_explicit_review(
     })
     assert changed.json()["items"][0]["status"] == "review"
     assert "价税合计不一致" in changed.json()["items"][0]["issues"][0]["message"]
+
+
+@pytest.mark.parametrize("manual", [True, False])
+async def test_source_edits_require_separate_review_of_existing_manual_posting_choices(
+    company, client, auth_headers, test_period, engine, monkeypatch, manual,
+):
+    async def recognize(file_path):
+        return sample(0, invoiceTax="13", totalAmount="113")
+
+    path, [item] = await analyze(client, auth_headers, test_period, engine, monkeypatch, recognize)
+    endpoint = f"{path}/items/{item['id']}"
+
+    async def edit(current, **kwargs):
+        response = await client.patch(endpoint, headers=auth_headers, json={
+            "action": "edit", "version": current["version"], **kwargs,
+        })
+        assert response.status_code == 200, response.text
+        return response.json()["items"][0]
+
+    if manual:
+        expense, credit = item["entries"]
+        previous = {"entries": [
+            dict(expense, debit_amount="100.00"),
+            dict(expense, debit_amount="13.00", summary="税额"),
+            credit,
+        ]}
+        # Same gross amount, but a different tax allocation.
+        change = {"amount": "110", "tax_amount": "3"}
+    else:
+        previous = {"fields": {"debit_code": "6602", "credit_code": "2202"}}
+        change = {"summary": "另一种用途"}
+    item = await edit(item, **previous)
+    assert item["status"] == "ready"
+    submitted = {**previous, "fields": {**previous.get("fields", {}), **change}}
+    item = await edit(item, **submitted)
+    assert item["status"] == "review"
+    assert any(issue["code"] == "ENTRIES_STALE" for issue in item["issues"])
+    item = await edit(item, **submitted)
+    assert item["status"] == "review"  # merely echoing the form cannot confirm
+    if manual:
+        submitted["entries"][0]["debit_amount"] = "110.00"
+        submitted["entries"][1]["debit_amount"] = "3.00"
+    item = await edit(item, **submitted, confirm_entries=True)
+    assert item["status"] == "ready"
+    if manual:
+        assert item["entries"][1]["debit_amount"] == "3.00"
+
+
+@pytest.mark.parametrize("manual", [True, False])
+async def test_empty_ocr_can_be_retried_or_fully_reviewed(
+    company, client, auth_headers, test_period, engine, monkeypatch, manual,
+):
+    from app.ai.invoice_ocr import parse_invoice
+
+    async def recognize(file_path):
+        return parse_invoice({"count": 1, "subMsgs": [{
+            "type": "增值税普通发票", "op": "invoice", "result": {"data": {}},
+        }]})
+
+    path, [item] = await analyze(client, auth_headers, test_period, engine, monkeypatch, recognize)
+    assert item["status"] == "failed" and item["issues"][0]["code"] == "OCR_EMPTY"
+    if manual:
+        result = await client.patch(f"{path}/items/{item['id']}", headers=auth_headers, json={
+            "version": item["version"], "action": "edit", "fields": sample(1)["fields"],
+        })
+        row = result.json()["items"][0]
+        assert row["status"] == "ready" and row["evidence"]["ocr_issues"][0]["code"] == "OCR_EMPTY"
+    else:
+        retried = await client.post(path + "/retry", headers=auth_headers, json={"item_ids": [item["id"]]})
+        assert retried.status_code == 200 and retried.json()["items"][0]["status"] == "uploaded"
+
+
+@pytest.mark.parametrize("replace", ["same-size", "symlink"])
+async def test_untrusted_file_never_reaches_ocr_or_manual_approval(
+    company, client, auth_headers, test_period, engine, monkeypatch, tmp_path, replace,
+):
+    verify = invoice_analysis._verified_source
+
+    def tamper(key, size):
+        path = tmp_path / "original_documents" / key
+        if replace == "symlink":
+            target = path.rename(tmp_path / "other.jpg")
+            path.symlink_to(target)
+        else:
+            data = path.read_bytes()
+            path.write_bytes(data[:-1] + b"!")
+        return verify(key, size)
+
+    async def recognize(file_path):
+        pytest.fail("OCR must never receive a modified or linked file")
+
+    monkeypatch.setattr(invoice_analysis, "_verified_source", tamper)
+    path, [item] = await analyze(client, auth_headers, test_period, engine, monkeypatch, recognize)
+    assert item["status"] == "failed" and item["issues"][0]["code"] == "FILE_INTEGRITY"
+    response = await client.patch(f"{path}/items/{item['id']}", headers=auth_headers, json={
+        "version": item["version"], "action": "edit", "fields": sample(1)["fields"],
+    })
+    assert response.status_code == 409

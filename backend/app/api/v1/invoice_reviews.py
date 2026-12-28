@@ -15,7 +15,7 @@ from app.models.invoice_batch import InvoiceBatchItem
 from app.models.original_document import OriginalDocument
 from app.schemas.voucher import AuxiliaryRef
 from app.services.invoice_matches import find_matches, match_signature
-from app.services.invoice_review import CHECKABLE, refresh_batch, save_document, unchanged
+from app.services.invoice_review import CHECKABLE, MANUAL_OCR_CODES, refresh_batch, save_document, unchanged
 from app.services.voucher_numbering import lock_period_for_write
 
 router = APIRouter()
@@ -52,6 +52,7 @@ class Review(Revision):
     entries: list[CorrectionLine] | None = Field(None, max_length=100)
     reason: str | None = Field(None, max_length=500)
     confirm_duplicate: StrictBool = False
+    confirm_entries: StrictBool = False
 
 
 class Selection(Revision):
@@ -143,9 +144,20 @@ def _edit(item: InvoiceBatchItem, body: Review) -> None:
             decision["manual_entries"] = [line.model_dump(mode="json", exclude_none=True) for line in body.entries]
         else:
             decision.pop("manual_entries", None)
-    if any(fields.get(k) != item.fields.get(k) for k in FIELD_KEYS):
+    changed = any(fields.get(key) != item.fields.get(key) for key in FIELD_KEYS)
+    if changed:
         decision.pop("duplicate_matches", None)
         item.evidence = {**item.evidence, "recommendation": {}}
+        # The editor sends back existing entries and choices even when only the
+        # source changed. Matching gross totals cannot prove a tax split remains
+        # correct. Show the revised proposal before accepting a new decision.
+        previous = ("manual_entries", "debit_code", "credit_code", "template_id", "auxiliaries")
+        if any(item.decision.get(key) for key in previous) or (item.entries and body.entries):
+            decision["entries_stale"] = True
+    if body.confirm_entries:
+        if changed or not item.decision.get("entries_stale"):
+            raise HTTPException(409, "请先保存票面修改，再核对更新后的分录")
+        decision.pop("entries_stale")
     item.fields, item.decision = fields, decision
 
 
@@ -183,7 +195,7 @@ async def review_one(batch_id: UUID, item_id: UUID, body: Review, db: Database, 
         if item.status not in CHECKABLE | {"failed"}:
             raise HTTPException(409, "请先恢复该票据")
         if item.status == "failed" and not (
-            item.evidence.get("pages") == 1 and any(i["code"] == "OCR_UNAVAILABLE" for i in item.issues)
+            item.evidence.get("pages") == 1 and any(i["code"] in MANUAL_OCR_CODES for i in item.issues)
         ):
             raise HTTPException(409, "识别失败，请先重试或暂缓")
         await lock_period_for_write(db, batch.period_id)

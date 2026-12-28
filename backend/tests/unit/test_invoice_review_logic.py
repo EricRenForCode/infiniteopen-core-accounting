@@ -60,3 +60,27 @@ def test_duplicates_are_bound_to_reviewed_identities():
     assert duplicate_issues([{**match, "voucher_id": "new"}], decision)
     assert duplicate_issues([{**match, "blocked": True}], decision)
     assert duplicate_issues([{**match, "identity": ["different"]}], decision)
+
+
+def test_modified_fields_must_be_saved_before_posting_choices_are_reconfirmed():
+    item = subject()
+    item.decision = {"debit_code": "6602", "entries_stale": True}
+    with pytest.raises(HTTPException, match="先保存票面"):
+        _edit(item, Review(version=1, action="edit", fields={"summary": "另一种用途"}, confirm_entries=True))
+
+
+def test_verified_input_uses_exact_checked_bytes(monkeypatch, tmp_path):
+    from app.services.document_duplicates import storage_name
+    from app.services.invoice_analysis import _verified_source
+
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path))
+    content = b"\xff\xd8\xffapproved"
+    key = storage_name(content, ".jpg")
+    path = tmp_path / "original_documents" / key
+    path.parent.mkdir()
+    path.write_bytes(content)
+    verified = _verified_source(key, len(content))
+    path.write_bytes(b"another file")
+    assert verified.read_bytes() == content
+    assert _verified_source(key, len(content)) is None
+    assert _verified_source("../" + key, len(content)) is None
