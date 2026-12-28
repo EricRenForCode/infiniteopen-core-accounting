@@ -5,5 +5,7 @@ Handlers must recheck item versions/status under the batch lock and be safe to
 replay after a worker loss. Broker messages never select arbitrary functions.
 """
 
-HANDLERS: dict = {}
+from app.services.invoice_analysis import analyze_handler, refresh_handler
+
+HANDLERS: dict = {"analyze": analyze_handler, "refresh": refresh_handler}
 FAILURE_HANDLERS: dict = {}

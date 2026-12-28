@@ -36,6 +36,7 @@ from app.api.v1 import (
     health,
     invoice_rules,
     invoice_batches,
+    invoice_reviews,
     original_documents,
     periods,
     reports,
@@ -91,6 +92,7 @@ api_router.include_router(
 )
 
 api_router.include_router(invoice_rules.router, prefix="/invoice-batches", tags=["invoice-batches"])
+api_router.include_router(invoice_reviews.router, prefix="/invoice-batches", tags=["invoice-batches"])
 api_router.include_router(invoice_batches.router, prefix="/invoice-batches", tags=["invoice-batches"])
 
 # §3.13 — Admin

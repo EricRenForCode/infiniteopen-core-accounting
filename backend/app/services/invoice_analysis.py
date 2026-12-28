@@ -1,0 +1,96 @@
+"""Replay-safe worker handlers for invoice analysis and the whole-batch check."""
+
+from pathlib import Path
+
+from sqlalchemy import select
+
+from app.ai.invoice_ocr import recognize_invoice
+from app.api.v1.invoice_batches import ensure_batch_actor, require_batch_enabled
+from app.config import Settings
+from app.models.invoice_batch import InvoiceBatch, InvoiceBatchItem
+from app.models.original_document import OriginalDocument
+from app.services.invoice_review import refresh_batch, save_document, unchanged
+from app.services.invoice_rules import recommend
+from app.services.voucher_numbering import lock_period_for_write
+
+
+async def _processing(db, batch_id):
+    batch = await db.scalar(select(InvoiceBatch).where(InvoiceBatch.id == batch_id).with_for_update())
+    if not batch or batch.status != "processing":
+        return None
+    require_batch_enabled()
+    await ensure_batch_actor(db, batch.owner_id)
+    return batch
+
+
+async def _target(db, batch_id, item_id, payload):
+    batch = await _processing(db, batch_id)
+    if not batch:
+        return None
+    item = await db.scalar(select(InvoiceBatchItem).where(
+        InvoiceBatchItem.batch_id == batch.id, InvoiceBatchItem.id == item_id,
+        InvoiceBatchItem.status.in_(("uploaded", "processing")),
+        InvoiceBatchItem.version == payload["version"],
+    ).with_for_update())
+    if not item or item.decision or item.voucher_id:
+        return None
+    return batch, item
+
+
+async def analyze_handler(factory, batch_id, item_id, payload):
+    """Do not keep a session open while reading the image or contacting OCR."""
+    async with factory.begin() as db:
+        target = await _target(db, batch_id, item_id, payload)
+        if not target:
+            return
+        batch, item = target
+        doc = await db.get(OriginalDocument, item.document_id) if item.document_id else None
+        if not unchanged(doc, item):
+            item.status = "recognized"
+            await refresh_batch(db, batch)
+            return
+        path = Path(Settings().UPLOAD_DIR) / "original_documents" / doc.storage_key
+        item.status = "processing"
+        batch.version += 1
+
+    if path.is_symlink():
+        raise ValueError("unexpected attachment type")
+    result = await recognize_invoice(path)
+    fields = result["fields"]
+    suggestion = {}
+    if fields.get("summary"):
+        async with factory() as db:
+            suggestion = await recommend(db, fields)
+
+    async with factory.begin() as db:
+        target = await _target(db, batch_id, item_id, payload)
+        if not target:
+            return
+        batch, item = target
+        await lock_period_for_write(db, batch.period_id)
+        doc = await db.scalar(select(OriginalDocument).where(
+            OriginalDocument.id == item.document_id,
+        ).with_for_update())
+        item.version += 1
+        batch.version += 1
+        item.status = "recognized"
+        if unchanged(doc, item):
+            item.fields = {**fields, "voucher_date": fields.get("issue_date")}
+            item.evidence = {
+                **item.evidence, "source": result["source"], "ocr_fields": result["evidence"],
+                "ocr_issues": result["issues"], "pages": result["pages"], "count": result["count"],
+                "invoice_type": result.get("type"), "recommendation": suggestion,
+            }
+            if any(i["code"] == "OCR_UNAVAILABLE" for i in result["issues"]):
+                item.status, item.issues = "failed", result["issues"]
+                item.error = item.issues[0]["message"]
+            else:
+                await save_document(db, doc, item)
+        await refresh_batch(db, batch)
+
+
+async def refresh_handler(factory, batch_id, item_id, payload):
+    async with factory.begin() as db:
+        batch = await _processing(db, batch_id)
+        if batch:
+            await refresh_batch(db, batch)
