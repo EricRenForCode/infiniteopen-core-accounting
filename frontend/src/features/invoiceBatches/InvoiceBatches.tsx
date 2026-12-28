@@ -24,9 +24,9 @@ function Start({
   busy: boolean
 }) {
   const { periods, currentPeriod, isError } = useCurrentPeriod()
-  const open = periods.filter((p) => p.status === 'open')
+  const open = periods.filter((p) => p.status === 'open' && (!isDemo || p.id === '2026-06'))
   const [chosen, setChosen] = useState('')
-  const periodId = open.find((p) => p.id === (chosen || currentPeriod?.id))?.id ?? ''
+  const periodId = open.find((p) => p.id === (isDemo ? '2026-06' : chosen || currentPeriod?.id))?.id ?? ''
   const [files, setFiles] = useState<File[]>([])
   const [error, setError] = useState('')
   const [choices, setChoices] = useState<Choices>({})
@@ -374,11 +374,15 @@ function Workspace({ ocr, write }: { ocr: boolean; write: boolean }) {
           本地模拟 · 只使用内置样票，生成的草稿仅保存在当前演示账套。不会上传文件或调用外部模型。
         </p>
       ) : !ocr ? (
-        <p className={warning}>尚未配置 OCR。可保存批次，待管理员配置后重试识别，或逐张核对。</p>
+        <p className={warning}>
+          优先在本地核对 PDF 文字和二维码。尚未配置阿里云
+          OCR，无法在本地读取的票据可人工补录或待配置后重试。外部模型建议需单独启用。
+        </p>
       ) : (
         !id && (
           <p className="rounded-lg bg-blue-50 px-4 py-3 text-blue-900">
-            发票将发送至已配置的阿里云 OCR。启用外部模型建议时，部分项目字段会用于推荐科目。
+            优先在本地核对 PDF 文字和二维码。无法在本地读取的票据将发送至已配置的阿里云
+            OCR。单独启用外部模型建议后，部分项目字段会用于推荐科目。
           </p>
         )
       )}

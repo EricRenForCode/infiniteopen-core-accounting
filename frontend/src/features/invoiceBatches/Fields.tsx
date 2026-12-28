@@ -52,7 +52,7 @@ export function Panel({
     >
       <header className="sticky top-0 z-10 border-b bg-card px-5 py-3">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-lg font-semibold" id={id}>
+          <h3 className="min-w-0 truncate text-lg font-semibold" id={id} title={title}>
             {title}
           </h3>
           <button aria-label="关闭" className="rounded p-1 hover:bg-slate-100" onClick={onClose} disabled={busy}>

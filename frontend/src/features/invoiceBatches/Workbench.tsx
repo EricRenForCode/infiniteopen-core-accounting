@@ -73,26 +73,28 @@ function Confirm({
           </div>
         ))}
       </div>
-      <table className="w-full text-right text-sm">
-        <thead className="text-muted-foreground">
-          <tr>
-            <th className="text-left">科目汇总</th>
-            <th>借方</th>
-            <th>贷方</th>
-          </tr>
-        </thead>
-        <tbody>
-          {totals(preview).map(([code, v]) => (
-            <tr key={code} className="border-b">
-              <td className="py-2 text-left">
-                {code} {names.get(code) ?? catalog.accounts.find((a) => a.code === code)?.name}
-              </td>
-              <td className="amount">{currency(v.debit)}</td>
-              <td className="amount">{currency(v.credit)}</td>
+      <div className="overflow-auto">
+        <table className="w-full text-right text-sm">
+          <thead className="text-muted-foreground">
+            <tr>
+              <th className="text-left">科目汇总</th>
+              <th>借方</th>
+              <th>贷方</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {totals(preview).map(([code, v]) => (
+              <tr key={code} className="border-b">
+                <td className="py-2 text-left">
+                  {code} {names.get(code) ?? catalog.accounts.find((a) => a.code === code)?.name}
+                </td>
+                <td className="amount">{currency(v.debit)}</td>
+                <td className="amount">{currency(v.credit)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <details>
         <summary className={link + ' cursor-pointer'}>查看 {preview.items.length} 张草稿明细</summary>
         {preview.items.map((i) => (
@@ -114,7 +116,7 @@ function Confirm({
             本次未选 {rest.length} 张{' '}
             {['review', 'deferred', 'excluded', 'generated', 'ready'].map((status) => {
               const n = rest.filter((i) => i.status === status).length
-              return n ? itemLabels[status as keyof typeof itemLabels] + ' ' + n + ' ' : ''
+              return n ? ' · ' + itemLabels[status as keyof typeof itemLabels] + ' ' + n + ' 张' : ''
             })}
           </summary>
           {rest.map((i) => (
@@ -347,21 +349,24 @@ export default function Workbench(props: Props) {
           </p>
         )}
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[700px] text-left text-sm">
-          <thead className="border-y bg-slate-50 text-muted-foreground">
+      <div className="@container">
+        <table className="block w-full text-left text-sm @3xl:table">
+          <thead className="hidden border-y bg-slate-50 text-muted-foreground @3xl:table-header-group">
             <tr>
               <th className="pl-4 py-2">文件 / 发票号</th>
               <th>销售方 / 项目</th>
               <th className="pr-5 text-right">价税合计</th>
               <th>状态与处理依据</th>
-              <th className="pr-4 text-right">操作</th>
+              <th className="break-all text-right @3xl:pr-4">操作</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="block border-t @3xl:table-row-group @3xl:border-t-0">
             {visible.map((i) => (
-              <tr key={i.id} className="border-b last:border-0 hover:bg-slate-50">
-                <td className="max-w-52 px-4 py-3">
+              <tr
+                key={i.id}
+                className="grid grid-cols-2 items-center gap-2 border-b p-4 last:border-0 hover:bg-slate-50 @3xl:table-row @3xl:p-0"
+              >
+                <td className="min-w-0 @3xl:max-w-52 @3xl:px-4 @3xl:py-3">
                   <div className="flex items-center gap-3">
                     {selectable.includes(i) && (
                       <input
@@ -382,12 +387,14 @@ export default function Workbench(props: Props) {
                     </div>
                   </div>
                 </td>
-                <td className="max-w-48 break-all pr-3">
+                <td className="col-span-2 flex flex-wrap gap-1.5 break-all text-muted-foreground @3xl:table-cell @3xl:max-w-48 @3xl:pr-3 @3xl:text-foreground">
                   {i.fields.counterparty_name || '—'}
                   <p className="text-xs text-muted-foreground">{i.fields.summary}</p>
                 </td>
-                <td className="amount pr-5 text-right">{currency(i.fields.total_amount)}</td>
-                <td className="max-w-64 py-3 pr-3">
+                <td className="amount col-start-2 row-start-1 break-all text-right @3xl:pr-5">
+                  {currency(i.fields.total_amount)}
+                </td>
+                <td className="min-w-0 @3xl:max-w-64 @3xl:py-3 @3xl:pr-3">
                   <span
                     className={
                       isException(i)
@@ -404,13 +411,17 @@ export default function Workbench(props: Props) {
                     {i.issues.length > 1 && ' 等 ' + i.issues.length + ' 项'}
                   </p>
                 </td>
-                <td className="pr-4 text-right">
+                <td className="break-all text-right @3xl:pr-4">
                   {i.voucher_id ? (
                     <Link className={link} to="/vouchers/$voucherId" params={{ voucherId: i.voucher_id }}>
                       {i.voucher_no || '查看草稿'}
                     </Link>
                   ) : (
-                    <button disabled={busy} className={link} onClick={() => setReview(i)}>
+                    <button
+                      disabled={busy}
+                      className={link + ' rounded-md px-3 py-2 max-md:bg-blue-50'}
+                      onClick={() => setReview(i)}
+                    >
                       {isException(i) && editable ? '核对' : '查看'}
                     </button>
                   )}
