@@ -1,6 +1,7 @@
 """Owner-scoped file manifests and durable invoice preparation requests."""
 
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -103,11 +104,18 @@ async def _items(db: AsyncSession, batch_id: UUID) -> list[InvoiceBatchItem]:
     ))
 
 
+def _utc(value):
+    # SQLite returns UTC-naive timestamps on reload; keep retries identical.
+    if isinstance(value, datetime) and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
 def _response(batch: InvoiceBatch, items: list[InvoiceBatchItem]) -> dict:
     return {
         "id": batch.id, "period_id": batch.period_id, "status": batch.status,
-        "created_at": batch.created_at, "version": batch.version, "context": batch.context,
-        "items": [{c.name: getattr(item, c.name) for c in InvoiceBatchItem.__table__.columns}
+        "created_at": _utc(batch.created_at), "version": batch.version, "context": batch.context,
+        "items": [{c.name: _utc(getattr(item, c.name)) for c in InvoiceBatchItem.__table__.columns}
                   for item in items],
     }
 
@@ -115,6 +123,13 @@ def _response(batch: InvoiceBatch, items: list[InvoiceBatchItem]) -> dict:
 async def batch_response(db: AsyncSession, batch: InvoiceBatch) -> dict:
     await db.flush()
     return _response(batch, await _items(db, batch.id))
+
+
+async def commit_batch_response(db: AsyncSession, batch: InvoiceBatch) -> dict:
+    """Do not acknowledge a write until commit succeeds (the dependency exits after response)."""
+    result = await batch_response(db, batch)
+    await db.commit()
+    return result
 
 
 def _audit(db: AsyncSession, batch: InvoiceBatch, action: str, **values) -> None:
@@ -158,7 +173,7 @@ async def create_batch(body: CreateBatch, db: Database, user: Actor) -> dict:
             raise HTTPException(422, "批量制单仅支持 JPG、PNG 和 PDF")
         db.add(InvoiceBatchItem(batch_id=batch.id, client_file_id=slot.client_file_id, file_name=name))
     _audit(db, batch, "CREATE_INVOICE_BATCH", file_count=len(body.files))
-    return await batch_response(db, batch)
+    return await commit_batch_response(db, batch)
 
 
 @router.get("")
@@ -203,7 +218,7 @@ async def upload_file(
             doc = await db.get(OriginalDocument, item.document_id)
             if not doc or staged.digest != await content_key(doc.storage_key):
                 raise HTTPException(409, "该文件标识已上传不同内容，请重新创建批次")
-            return await batch_response(db, batch)
+            return await commit_batch_response(db, batch)
         if batch.status != "uploading" or item.status != "pending":
             raise HTTPException(409, "清单已封存或原文件已被删除")
         target = staged.publish()
@@ -220,7 +235,7 @@ async def upload_file(
         item.version += 1
         batch.version += 1
         _audit(db, batch, "UPLOAD_INVOICE", item_id=str(item.id), document_id=str(doc.id))
-        return await batch_response(db, batch)
+        return await commit_batch_response(db, batch)
 
 
 async def _analyze(db: AsyncSession, item: InvoiceBatchItem) -> None:
@@ -256,7 +271,7 @@ async def finalize(
     batch.status = "processing"
     batch.version += 1
     _audit(db, batch, "FINALIZE_INVOICE_BATCH", excluded=sorted(excluded))
-    return await batch_response(db, batch)
+    return await commit_batch_response(db, batch)
 
 
 @router.post("/{batch_id}/retry")
@@ -275,14 +290,14 @@ async def retry(batch_id: UUID, body: RetryBatch, db: Database, user: Actor) -> 
     batch.version += 1
     batch.status = "processing"
     _audit(db, batch, "RETRY_INVOICE_BATCH", item_ids=[str(i.id) for i in items])
-    return await batch_response(db, batch)
+    return await commit_batch_response(db, batch)
 
 
 @router.post("/{batch_id}/cancel")
 async def cancel(batch_id: UUID, db: Database, user: Actor) -> dict:
     batch = await owned_batch(db, batch_id, user.id, lock=True)
     if batch.status == "cancelled":
-        return await batch_response(db, batch)
+        return await commit_batch_response(db, batch)
     if batch.status in {"generating", "completed"}:
         raise HTTPException(409, "凭证正在生成或批次已完成")
     batch.status = "cancelled"
@@ -297,4 +312,4 @@ async def cancel(batch_id: UUID, db: Database, user: Actor) -> dict:
         ).values(status="cancelled", lease_id=None)
     )
     _audit(db, batch, "CANCEL_INVOICE_BATCH")
-    return await batch_response(db, batch)
+    return await commit_batch_response(db, batch)

@@ -54,6 +54,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://accounting:accounting@db:5432/core_accounting
+      - REDIS_URL=redis://redis:6379/0
     volumes:
       - ./backend:/app
     command: >
@@ -89,8 +92,14 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://accounting:accounting@db:5432/core_accounting
+      - REDIS_URL=redis://redis:6379/0
+    volumes:
+      - ./backend/uploads:/app/uploads:ro
     command: >
       celery -A app.tasks worker
+      --beat --schedule=/tmp/ca-beat
       --loglevel=info
       --concurrency=2
     profiles:

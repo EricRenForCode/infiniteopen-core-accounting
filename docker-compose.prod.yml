@@ -118,7 +118,11 @@ services:
         condition: service_healthy
       backend:
         condition: service_healthy
-    command: celery -A app.tasks:celery_app worker --loglevel=warning --concurrency=4
+    volumes:
+      - uploads:/app/uploads:ro
+    # A leaderless database sweep can tolerate multiple beat instances. Keep
+    # the local scheduling file outside the uploads volume.
+    command: celery -A app.tasks:celery_app worker --beat --schedule=/tmp/ca-beat --loglevel=warning --concurrency=4
     # The API image healthcheck probes port 8000. This process is a worker.
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.tasks:celery_app inspect ping -t 10 | grep -q pong"]
