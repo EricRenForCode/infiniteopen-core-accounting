@@ -13,6 +13,7 @@ import VoucherList from '@/features/vouchers/VoucherList'
 import VoucherDetail from '@/features/vouchers/VoucherDetail'
 import VoucherTemplateList from '@/features/vouchers/VoucherTemplateList'
 import VoucherTemplateForm from '@/features/vouchers/VoucherTemplateForm'
+import InvoiceBatches from '@/features/invoiceBatches/InvoiceBatches'
 import DocumentList from '@/features/documents/DocumentList'
 import DocumentDetail from '@/features/documents/DocumentDetail'
 import TrialBalance from '@/features/ledgers/TrialBalance'
@@ -245,6 +246,15 @@ const originalDocumentsIndexRoute = createRoute({
   getParentRoute: () => originalDocumentsRoute,
   path: '/',
   component: DocumentList,
+})
+
+const invoiceBatchesRoute = createRoute({
+  getParentRoute: () => originalDocumentsRoute,
+  path: '/batches',
+  validateSearch: (search): { batch?: string } => ({
+    batch: typeof search.batch === 'string' && /^[\w-]{1,100}$/.test(search.batch) ? search.batch : undefined,
+  }),
+  component: InvoiceBatches,
 })
 
 const originalDocumentDetailRoute = createRoute({
@@ -555,6 +565,7 @@ export const routeTree = rootRoute.addChildren([
   ]),
   originalDocumentsRoute.addChildren([
     originalDocumentsIndexRoute,
+    invoiceBatchesRoute,
     originalDocumentDetailRoute,
   ]),
   ledgersRoute.addChildren([

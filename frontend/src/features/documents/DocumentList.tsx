@@ -1,3 +1,4 @@
+import { useCapabilities } from '@/features/invoiceBatches/catalog'
 import { isDemo } from '@/demo/mode'
 import { useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
@@ -130,6 +131,7 @@ function UploadDialog({ open, onClose }: { open: boolean; onClose: () => void })
 }
 
 export default function DocumentList() {
+  const { data: batches } = useCapabilities()
   const navigate = useNavigate()
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
@@ -268,13 +270,18 @@ export default function DocumentList() {
 
   return (
     <div className="p-6">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
         <div>
           <h2 className="text-2xl font-bold">原始凭证</h2>
           <p className="text-sm text-muted-foreground mt-1">
             {isDemo ? '演示仅使用内置样票，可体验识别、校对和生成凭证草稿。' : '上传票据附件，识别校对后生成记账凭证'}
           </p>
         </div>
+        <div className="flex gap-2">
+        {batches?.enabled && <Link to="/original-documents/batches"
+          className="rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100">
+          发票批量制单
+        </Link>}
         {!isDemo && <button
           onClick={() => setShowUpload(true)}
           className="flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-sm text-white font-medium hover:bg-accent/90"
@@ -282,6 +289,7 @@ export default function DocumentList() {
           <Upload size={16} />
           上传票据
         </button>}
+        </div>
       </div>
 
       {deleteError && (
