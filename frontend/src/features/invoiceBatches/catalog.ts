@@ -6,13 +6,26 @@ import type { Account } from '@/types/account'
 import type { AuxEntity } from '@/types/auxiliary'
 import { path, type Template, type Capabilities } from './batch'
 
+// Reloading immediately after a 50-file upload can exhaust the reverse proxy's burst.
+// Apply to GET queries only. Never replay a preview, approval or other mutation.
+export const readRetry = {
+  retry(failures: number, error: unknown) {
+    const status = (error as { response?: { status?: number } })?.response?.status
+    return failures < 3 && (!status || [429, 502, 503, 504].includes(status))
+  },
+  retryDelay(attempt: number, error: unknown) {
+    const headers = (error as { response?: { headers?: Record<string, string> } })?.response?.headers
+    return Math.max(2 ** (attempt + 1), Number(headers?.['retry-after']) || 0) * 1000
+  },
+}
+
 export function useCapabilities() {
   const maker = useUserStore((s) => (s.can('voucher:create') ? s.user?.id : null))
   return useQuery({
     queryKey: ['invoice-capabilities', maker],
     queryFn: async () => (await api.get<Capabilities>(path + '/capabilities')).data,
     enabled: !!maker,
-    retry: false,
+    ...readRetry,
     staleTime: 30000,
   })
 }
@@ -32,6 +45,7 @@ async function rows<T>(url: string) {
 export function useCatalog() {
   const actor = useUserStore((s) => s.user?.id)
   const accounts = useQuery({
+    ...readRetry,
     queryKey: ['invoice-accounts', actor],
     queryFn: async () => {
       const all = await rows<Account>('/accounts')
@@ -40,6 +54,7 @@ export function useCatalog() {
     },
   })
   const templates = useQuery({
+    ...readRetry,
     queryKey: ['invoice-templates', actor],
     queryFn: async () => (await rows<Template>('/voucher-templates')).filter((t) => t.is_enabled),
   })
@@ -55,6 +70,7 @@ export function useEntities(type: AuxTypeValue) {
   const actor = useUserStore((s) => s.user?.id)
   return useQuery({
     queryKey: ['invoice-entities', actor, type],
+    ...readRetry,
     queryFn: async () =>
       (await rows<AuxEntity>('/auxiliaries/' + AuxTypeApiPath[type])).filter((e) => e.is_enabled),
     staleTime: 60000,

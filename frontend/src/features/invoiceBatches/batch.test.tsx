@@ -7,6 +7,7 @@ import { currency, isException, totals, type Batch, type Preview } from './batch
 import { fileError, manifest, uploadFiles } from './upload'
 import Workbench from './Workbench'
 import { EntryList } from './Fields'
+import { readRetry } from './catalog'
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
@@ -22,6 +23,29 @@ beforeEach(() => {
   }
 })
 afterEach(() => vi.restoreAllMocks())
+
+it('recovers a limited batch read after reload without retrying authorization failures', async () => {
+  const throttled = { response: { status: 503 } }
+  const queryFn = vi
+    .fn()
+    .mockRejectedValueOnce(throttled)
+    .mockRejectedValueOnce(throttled)
+    .mockResolvedValue('ready')
+  const client = new QueryClient()
+  const result = await client.fetchQuery({
+    queryKey: ['batch'],
+    queryFn,
+    ...readRetry,
+    retryDelay: 0,
+  })
+  expect(result).toBe('ready')
+  expect(queryFn).toHaveBeenCalledTimes(3)
+  expect(readRetry.retry(3, throttled)).toBe(false)
+  expect(readRetry.retry(0, { response: { status: 403 } })).toBe(false)
+  expect(readRetry.retryDelay(1, throttled)).toBe(4000)
+  expect(readRetry.retryDelay(0, { response: { headers: { 'retry-after': '10' } } })).toBe(10000)
+  client.clear()
+})
 
 it('shows the auxiliary code and name from the confirmation without a live lookup', () => {
   render(

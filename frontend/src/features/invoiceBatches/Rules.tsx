@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import api from '@/lib/api'
 import { useUserStore } from '@/stores/userStore'
-import type { Catalog } from './catalog'
+import { readRetry, type Catalog } from './catalog'
 import { errorText, labels, path, type BatchItem } from './batch'
 import { Panel, TemplateField, button, input, link, primary } from './Fields'
 
@@ -24,6 +24,7 @@ export function Rules({ catalog, items, close }: { catalog: Catalog; items: Batc
   const actor = useUserStore((s) => s.user?.id)
   const manage = useUserStore((s) => s.can('account:manage'))
   const rules = useQuery({
+    ...readRetry,
     queryKey: ['invoice-rules', actor],
     queryFn: async () => (await api.get<Rule[]>(path + '/rules')).data,
   })
