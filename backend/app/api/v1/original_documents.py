@@ -13,7 +13,7 @@ DELETE /original-documents/{id}                 — delete (only if no active vo
 
 import math
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import quote
@@ -30,15 +30,13 @@ from app.ai.document_recognizer import recognize_document
 from app.config import Settings
 from app.core.database import get_db
 from app.core.security import auth_scheme, get_current_user, require_permission, verify_token
-from app.models.account import Account
 from app.models.original_document import (
     DOCUMENT_STATUSES,
     DOCUMENT_TYPES,
     OriginalDocument,
 )
-from app.models.period import Period
 from app.models.user import User
-from app.models.voucher import Voucher, VoucherEntry
+from app.models.voucher import Voucher
 from app.schemas.common import PaginatedResponse
 from app.schemas.original_document import (
     CreateVoucherDraftRequest,
@@ -47,8 +45,8 @@ from app.schemas.original_document import (
     OriginalDocumentResponse,
     UpdateOriginalDocumentRequest,
 )
+from app.services.document_drafts import create_document_draft
 from app.services.document_duplicates import check_document_link, storage_name
-from app.services.voucher_numbering import lock_period_for_write, save_numbered_voucher
 
 router = APIRouter()
 
@@ -315,6 +313,7 @@ async def recognize(
     if doc.status in ("voucher_created", "archived"):
         raise HTTPException(status_code=409, detail="已生成凭证或已归档，不可再识别")
 
+    original_version = doc.updated_at
     file_path = _upload_root() / doc.storage_key
     result = await recognize_document(
         doc.file_name,
@@ -327,6 +326,9 @@ async def recognize(
     doc = await _load_document(db, document_id, lock=True)
     if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
         raise HTTPException(status_code=409, detail="已生成凭证或已归档，不可再识别")
+
+    if doc.updated_at != original_version:
+        raise HTTPException(status_code=409, detail="识别期间原始凭证已变更，请刷新并核对")
 
     doc.document_type = result.document_type
     doc.issue_date = result.issue_date or doc.issue_date
@@ -404,129 +406,12 @@ async def create_voucher_draft(
     The draft still goes through the normal audit + post workflow — AI/OCR
     output never reaches the ledger without human confirmation.
     """
-    # Keep the period -> document lock order. Legacy callers without a
-    # request body may only use the *unmodified* issue date in its own month.
-    if body is not None:
-        period_id = body.period_id
-        voucher_date = body.voucher_date
-        expected_issue_date = body.issue_date
-    else:
-        source = (await db.execute(
-            select(OriginalDocument.issue_date).where(OriginalDocument.id == document_id)
-        )).one_or_none()
-        if not source:
-            raise HTTPException(status_code=404, detail="原始凭证不存在")
-        if source.issue_date is None:
-            raise HTTPException(status_code=409, detail="缺少票据日期，请选择并确认凭证日期")
-        voucher_date = expected_issue_date = source.issue_date
-        period_id = await db.scalar(select(Period.id).where(
-            Period.year == voucher_date.year, Period.month == voucher_date.month,
-        ))
-        if period_id is None:
-            raise HTTPException(status_code=409, detail="票据所属期间不存在，请明确选择入账期间和凭证日期")
-
-    period = await lock_period_for_write(db, period_id)
-    if not period or period.status != "open":
-        raise HTTPException(status_code=409, detail="会计期间未开放，请重新选择入账期间")
-    if (voucher_date.year, voucher_date.month) != (period.year, period.month):
-        raise HTTPException(status_code=409, detail="凭证日期不在所选入账期间内")
-
-    doc = await _load_document(db, document_id, lock=True)
-    if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
-        raise HTTPException(status_code=409, detail="该原始凭证已关联记账凭证或已归档")
-    if doc.issue_date != expected_issue_date:
-        raise HTTPException(status_code=409, detail="票据日期已变更，请刷新并核对后重试")
-    if doc.issue_date != voucher_date and not (body and body.confirm_date_change):
-        raise HTTPException(status_code=409, detail="凭证日期与票据日期不同，请核对并确认后重试")
-
-    suggested = (doc.recognized_fields or {}).get("suggested_entries") or []
-    if not suggested:
-        raise HTTPException(
-            status_code=409, detail="没有可用的建议分录，请先运行识别并校对"
-        )
-
-    # 1. Resolve account codes → accounts
-    codes = {str(e.get("account_code", "")).strip() for e in suggested}
-    acct_result = await db.execute(
-        select(Account).where(Account.code.in_(codes), Account.is_enabled == True)  # noqa: E712
-    )
-    accounts = {a.code: a for a in acct_result.scalars().all()}
-    missing = codes - set(accounts.keys())
-    if missing:
-        raise HTTPException(
-            status_code=409, detail=f"建议分录中的科目不存在或已禁用: {sorted(missing)}"
-        )
-
-    # 2. Validate entry amounts — they must be explicit after人工校对
-    def _amt(raw: object) -> Decimal:
-        try:
-            return Decimal(str(raw or "0"))
-        except InvalidOperation:
-            return Decimal("0")
-
-    lines: list[dict] = []
-    for e in suggested:
-        debit, credit = _amt(e.get("debit_amount")), _amt(e.get("credit_amount"))
-        if debit == 0 and credit == 0:
-            raise HTTPException(
-                status_code=409, detail="建议分录金额缺失，请先校对金额"
-            )
-        if debit > 0 and credit > 0:
-            raise HTTPException(
-                status_code=409, detail="建议分录借贷金额互斥，请先校对"
-            )
-        lines.append(
-            {
-                "account": accounts[str(e.get("account_code", "")).strip()],
-                "summary": str(e.get("summary") or doc.summary or "原始凭证入账")[:200],
-                "debit": debit,
-                "credit": credit,
-            }
-        )
-
-    total_debit = sum((line["debit"] for line in lines), Decimal("0"))
-    total_credit = sum((line["credit"] for line in lines), Decimal("0"))
-    if total_debit != total_credit or total_debit == 0:
-        raise HTTPException(
-            status_code=409,
-            detail=f"建议分录借贷不平衡（借 {total_debit} / 贷 {total_credit}），请先校对",
-        )
-
-    # 3. Create the draft voucher and entries while both locks are held.
-    voucher = Voucher(
-        date=voucher_date,
-        period_id=period.id,
-        attachments=1,
-        status="draft",
-        creator_id=current_user.id,
-        source="document",
-    )
-    await save_numbered_voucher(db, period, voucher)
-
-    for i, line in enumerate(lines, start=1):
-        db.add(
-            VoucherEntry(
-                voucher_id=voucher.id,
-                row_number=i,
-                account_id=line["account"].id,
-                summary=line["summary"],
-                debit_amount=line["debit"],
-                credit_amount=line["credit"],
-            )
-        )
-
-    await check_document_link(
-        db, doc, voucher.id, current_user.id, body.confirmed_duplicate_voucher_ids if body else [],
-    )
-    doc.voucher_id = voucher.id
-    doc.status = "voucher_created"
-    await db.flush()
-
+    voucher = await create_document_draft(db, document_id, current_user.id, body)
     return {
         "voucher_id": str(voucher.id),
         "voucher_no": voucher.voucher_no,
-        "period_id": str(period.id),
-        "voucher_date": voucher_date.isoformat(),
+        "period_id": str(voucher.period_id),
+        "voucher_date": voucher.date.isoformat(),
         "message": "凭证草稿已生成，请核对后提交审核",
     }
 
