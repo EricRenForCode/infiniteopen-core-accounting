@@ -18,6 +18,7 @@ from app.models.asset import FixedAsset, FixedAssetDepreciation, FixedAssetDispo
 from app.models.system_param import SystemParam
 from app.models.original_document import OriginalDocument
 from app.models.invoice_batch import BatchJob, InvoiceBatch, InvoiceBatchItem
+from app.models.invoice_confirmation import InvoiceConfirmation, InvoiceReceipt
 
 __all__ = [
     # Base
@@ -62,4 +63,6 @@ __all__ = [
     "InvoiceBatch",
     "InvoiceBatchItem",
     "BatchJob",
+    "InvoiceConfirmation",
+    "InvoiceReceipt",
 ]
