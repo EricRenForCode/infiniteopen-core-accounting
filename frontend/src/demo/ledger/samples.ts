@@ -5,6 +5,22 @@ const samples = [
   { title: '办公网络服务费', amount: '580.00', date: '2026-06-21', vendor: '示例网络服务商' },
 ]
 
+// Deterministic invoice facsimiles for the batch exercise. SVG interpolations
+// stay independent of editable demo state and request parameters.
+export function batchSample(i: number) {
+  return {
+    title: i === 49 ? '票面模糊' : i >= 46 ? samples[i % 2].title : i >= 42 ? '会议用品' : '日常办公耗材',
+    vendor: i >= 46 ? samples[i % 2].vendor : i >= 42 ? '示例会务公司' : '示例文具厂',
+    amount: i === 49 ? '无法识别' : i >= 46 ? samples[i % 2].amount : (120 + i * 5).toFixed(2),
+    date: i >= 46 ? samples[i % 2].date : '2026-06-' + String(i % 25 + 1).padStart(2, '0'),
+  }
+}
+
+function lookup(id: string) {
+  const batch = /^batch-demo-([0-9]|[1-4][0-9])$/.exec(id)
+  return batch ? batchSample(Number(batch[1])) : samples.find((_, i) => id === 'sample-' + i)
+}
+
 export function documentSamples(): OriginalDocument[] {
   return samples.map(({ title, date }, i) => ({
     id: 'sample-' + i, file_name: title + '.svg', content_type: 'image/svg+xml',
@@ -16,11 +32,10 @@ export function documentSamples(): OriginalDocument[] {
 }
 
 export function recognition(id: string) {
-  const i = samples.findIndex((_, n) => id === 'sample-' + n)
-  const { title, amount, date, vendor } = samples[i]
+  const { title, amount, date, vendor } = lookup(id)!
   return {
     issue_date: date, amount, total_amount: amount, summary: title, counterparty_name: vendor,
-    invoice_no: 'SAMPLE-00' + (i + 1), recognized_fields: suggestedFields(title, amount),
+    invoice_no: id.startsWith('batch-demo-') ? 'BATCH-' + id.slice(11) : 'SAMPLE-00' + (Number(id.slice(-1)) + 1), recognized_fields: suggestedFields(title, amount),
   }
 }
 
@@ -36,7 +51,7 @@ function suggestedFields(summary: string, amount: string) {
 
 // The SVG is built solely from immutable sample values, never from editable fields.
 export function sampleFile(id: string) {
-  const sample = samples.find((_, i) => id === 'sample-' + i)
+  const sample = lookup(id)
   if (!sample) return
   const { title, amount, date, vendor } = sample
   return new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="680" height="396" viewBox="0 0 680 396">
