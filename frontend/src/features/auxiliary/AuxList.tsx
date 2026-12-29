@@ -2,14 +2,10 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { Plus, Pencil, Trash2, Search } from 'lucide-react'
-
-interface AuxEntity {
-  id: string
-  code: string
-  name: string
-  is_enabled: boolean
-  created_at: string
-}
+import { isDemo } from '@/demo/mode'
+import { usePermission } from '@/hooks/usePermission'
+import type { AuxEntity } from '@/types/auxiliary'
+import AuxReview from './AuxReview'
 
 interface PaginatedAux {
   items: AuxEntity[]
@@ -30,7 +26,11 @@ const TYPE_LABELS: Record<AuxType, { label: string; codeLabel: string; nameLabel
 
 export default function AuxList() {
   const queryClient = useQueryClient()
+  const { can } = usePermission()
+  const canManage = can('aux:manage')
+  const canList = isDemo || canManage
   const [auxType, setAuxType] = useState<AuxType>('departments')
+  const [review, setReview] = useState<AuxEntity | null>(null)
   const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
@@ -41,10 +41,14 @@ export default function AuxList() {
   const [formError, setFormError] = useState('')
 
   const labels = TYPE_LABELS[auxType]
+  const ledger = !isDemo && can('ledger:read')
+  const aging = !isDemo && auxType === 'counterparties' && can('report:read')
+  const reviewLabel = ledger && aging ? '辅助账与账龄' : ledger ? '辅助账' : '往来账龄'
 
   // Query list
   const { data, isLoading, isError } = useQuery<PaginatedAux>({
     queryKey: ['auxiliaries', auxType, page, search],
+    enabled: canList,
     queryFn: async () => {
       const params: Record<string, string | number> = {
         page,
@@ -172,6 +176,12 @@ export default function AuxList() {
     resetForm()
   }
 
+  if (!canList) return <p role="alert" className="p-6">没有辅助核算档案管理权限</p>
+  if (review && (ledger || aging)) {
+    return <AuxReview type={auxType} entity={review} title={reviewLabel}
+      ledger={ledger} aging={aging} onBack={() => setReview(null)} />
+  }
+
   return (
     <div className="p-6 max-w-5xl mx-auto">
       {/* Header */}
@@ -184,6 +194,7 @@ export default function AuxList() {
         </div>
         <button
           onClick={openCreate}
+          disabled={!canManage}
           className="flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 transition-colors"
         >
           <Plus size={16} />
@@ -229,7 +240,7 @@ export default function AuxList() {
       </div>
 
       {/* Form Modal */}
-      {showForm && (
+      {showForm && canManage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
           <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md">
             <h3 className="text-lg font-bold mb-4">
@@ -317,7 +328,7 @@ export default function AuxList() {
 
       {/* Table */}
       {data && (
-        <div className="rounded-lg border bg-card overflow-hidden">
+        <div className="rounded-lg border bg-card overflow-x-auto">
           <table className="w-full">
             <thead>
               <tr className="border-b bg-gray-50">
@@ -375,8 +386,16 @@ export default function AuxList() {
                     {new Date(item.created_at).toLocaleDateString('zh-CN')}
                   </td>
                   <td className="px-4 py-2.5 text-right">
-                    <div className="flex items-center justify-end gap-1">
+                    <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+                      {(ledger || aging) && (
+                        <button
+                          onClick={() => setReview(item)}
+                          aria-label={`${reviewLabel} ${item.code} ${item.name}`}
+                          className="rounded px-2 py-1.5 text-sm text-accent hover:bg-gray-100"
+                        >{reviewLabel}</button>
+                      )}
                       <button
+                        disabled={!canManage}
                         onClick={() => openEdit(item)}
                         className="p-1.5 rounded hover:bg-gray-100 transition-colors"
                         title="编辑"
@@ -384,6 +403,7 @@ export default function AuxList() {
                         <Pencil size={14} className="text-muted-foreground" />
                       </button>
                       <button
+                        disabled={!canManage}
                         onClick={() => {
                           if (confirm(`确定删除"${item.name}"吗？`)) {
                             deleteMut.mutate(item.id)

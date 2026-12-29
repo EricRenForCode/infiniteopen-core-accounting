@@ -155,11 +155,19 @@ class VoucherResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
-class VoucherListParams(BaseModel):
-    """Query params for GET /vouchers."""
+class VoucherPrintResponse(VoucherResponse):
+    """Printable voucher with system settings and exact totals."""
 
-    page: int = Field(default=1, ge=1)
-    page_size: int = Field(default=20, ge=1, le=100)
+    company_name: str | None
+    currency: str
+    total_debit: Decimal
+    total_credit: Decimal
+    reversed_voucher_no: str | None
+
+
+class VoucherFilters(BaseModel):
+    """The displayed list and workbook use the same scope and ordering."""
+
     sort: str = Field(default="date")
     order: str = Field(default="desc", pattern="^(asc|desc)$")
     date_from: Optional[Date] = None
@@ -169,6 +177,11 @@ class VoucherListParams(BaseModel):
     period_id: Optional[UUID] = None
 
 
+class VoucherListParams(VoucherFilters):
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100)
+
+
 class ImportVoucherRequest(BaseModel):
     """POST /vouchers/import — Excel file upload (handled via Form)."""
 
@@ -176,15 +189,10 @@ class ImportVoucherRequest(BaseModel):
     override_existing: bool = False
 
 
-class ExportVoucherRequest(BaseModel):
-    """GET /vouchers/export query params."""
+class ExportVoucherRequest(VoucherFilters):
+    """GET /vouchers/export returns all matching entries as a workbook."""
 
-    format: str = Field(default="excel", pattern="^(excel|pdf)$")
-    date_from: Optional[Date] = None
-    date_to: Optional[Date] = None
-    status: Optional[str] = None
-    keyword: Optional[str] = None
-    period_id: Optional[UUID] = None
+    format: str = Field(default="excel", pattern="^excel$")
 
 
 # ── Voucher Template Schemas (§3.4) ───────────────────────────

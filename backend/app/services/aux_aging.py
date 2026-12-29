@@ -15,6 +15,7 @@ class AgingLine(NamedTuple):
     reversed_voucher_id: UUID | None
     date: date
     amount: Decimal  # Debit minus credit
+    is_opening: bool = False
 
 
 _RANGES = ((30, "0-30天"), (90, "31-90天"), (180, "91-180天"), (365, "181-365天"), (None, ">365天"))
@@ -38,8 +39,9 @@ def age_balances(lines: Iterable[AgingLine], as_of: date) -> list[AgingBucket]:
         if days < 0:
             continue
         age = next(i for i, (limit, _) in enumerate(_RANGES) if limit is None or days <= limit)
-        buckets[age].count += 1
-        buckets[age].movement_amount += line.amount
+        if not line.is_opening:
+            buckets[age].count += 1
+            buckets[age].movement_amount += line.amount
         # Group a posted reversal with its source even if the voucher numbers
         # sort in the opposite order. Unposted reversals are absent from lines.
         key = (line.account_id, line.reversed_voucher_id or line.voucher_id)

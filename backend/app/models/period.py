@@ -1,16 +1,18 @@
 """Period, CarryForward, and CarryTemplate models — §2.6, §2.7, §2.8"""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, List, Optional
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     SmallInteger,
     String,
@@ -131,6 +133,37 @@ class AccountBalance(Base, UUIDPrimaryKeyMixin):
 
     def __repr__(self) -> str:
         return f"<AccountBalance {self.account_id} P:{self.period_id}>"
+
+
+class OpeningDetail(Base, UUIDPrimaryKeyMixin):
+    """Original outstanding lots at cutover. These never roll into another period."""
+
+    __tablename__ = "opening_details"
+
+    period_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("periods.id"))
+    account_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("accounts.id"))
+    line_no: Mapped[int] = mapped_column(Integer)
+    original_date: Mapped[Optional[date]] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), comment="借正贷负")
+    quantity: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 4))
+    department_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("departments.id"))
+    individual_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("individuals.id"))
+    counterparty_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("counterparties.id"))
+    project_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("projects.id"))
+
+    __table_args__ = (
+        UniqueConstraint("period_id", "account_id", "line_no", name="uq_opening_detail_line"),
+        CheckConstraint("amount <> 0 AND (quantity IS NULL OR quantity > 0)", name="ck_opening_detail_amount"),
+        CheckConstraint(
+            "original_date IS NOT NULL OR (department_id IS NULL AND individual_id IS NULL "
+            "AND counterparty_id IS NULL AND project_id IS NULL)", name="ck_opening_detail_date",
+        ),
+        Index("ix_opening_detail_account", "account_id"),
+        Index("ix_opening_detail_department", "department_id"),
+        Index("ix_opening_detail_individual", "individual_id"),
+        Index("ix_opening_detail_counterparty", "counterparty_id"),
+        Index("ix_opening_detail_project", "project_id"),
+    )
 
 
 class CarryTemplate(Base, UUIDPrimaryKeyMixin):

@@ -11,6 +11,27 @@
 
 `BACKUP_DIR` 可指定专用备份目录。不要指定共享文件夹、Git 跟踪目录或对外提供下载的路径。**快照包含明文密钥、账目和原始票据**，目录权限应为 `700`，文件 `600`。加密保留异机或离线副本，记录时间、项目名、部署提交、迁移版本和外部配置。校验清单用于发现损坏，不能证明来源可信。只恢复可信快照。
 
+## 网页备份与恢复演练
+
+正式版有 `admin:backup` 权限的用户可在「系统管理 → 数据备份」创建、刷新和下载。生产镜像内置 PostgreSQL 15 客户端，使用独立的 `webbackups` 卷，挂载至 `/app/private-backups`，由应用账户独占。非容器安装请配置独立的 `WEB_BACKUP_DIR`，权限为 `700`，并安装与数据库匹配的 `pg_dump`。请监控可用空间并按组织策略归档清理，网页不会自动过期或删除文件。
+
+ZIP 含当前账套所在数据库模式的 `database.dump`、同一快照中登记的票据原件和 `SHA256SUMS`。缺失或校验失败会中止创建。建议在空闲时操作，超时先刷新列表。下载文件含敏感财务及账户数据，须另行加密保存。环境配置、密钥、未登记文件和任务队列不在包内。升级、整机迁移仍用下方 `--full` 流程。两种格式的恢复命令不同。
+
+下例适用于默认 `public` 模式。先在隔离的 PostgreSQL 15 实例配置好连接环境，核对主机与用户，准备可信的 ZIP 绝对路径 `ARCHIVE`。在空目录中执行，全程不要连接业务库。命令出错请停止。
+
+```bash
+set -e
+umask 077
+unzip "${ARCHIVE:?请先指定备份 ZIP 的绝对路径}"
+sha256sum -c SHA256SUMS  # macOS 可用 shasum -a 256 -c SHA256SUMS
+createdb ca_web_restore_check
+pg_restore --schema=public --no-owner --no-acl --exit-on-error --single-transaction \
+  --dbname=ca_web_restore_check database.dump
+psql -X -v ON_ERROR_STOP=1 -d ca_web_restore_check -c 'SELECT version_num FROM alembic_version'
+```
+
+新库已有 `public` 模式，保留 `--schema=public` 以避免重复创建。自定义部署需先创建相同名称的空模式并替换该参数。以独立项目和同一提交启动，配置新库连接、权限及独立上传卷。先把解包的 `uploads/original_documents/` 原样放入新项目对应上传目录，并确保应用账户可读写，无票据时可跳过。按下方恢复检查核对用户、凭证、期初明细、各期余额及原件。网页不提供覆盖现用库的操作。
+
 ## 1. 完整备份
 
 安排维护窗口，停止外部写入，等 Celery 任务处理完毕。快照不含 Redis 队列、容器、证书、宿主机环境变量或外部存储。若改过默认上传路径或挂载，先核实真实文件位置并单独备份。

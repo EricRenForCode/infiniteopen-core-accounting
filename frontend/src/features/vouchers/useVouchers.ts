@@ -144,26 +144,45 @@ export function useUpdateVoucher() {
   })
 }
 
-export function useDeleteVoucher() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async (id: string) => {
-      await api.delete(`/vouchers/${id}`)
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
+export function useVoucherReversals(voucher: Voucher) {
+  return useQuery({
+    queryKey: ['vouchers', 'reversals', voucher.id],
+    enabled: voucher.status === 'posted' || voucher.status === 'reversed',
+    staleTime: 0,
+    queryFn: async () => {
+      const { data } = await api.get<PaginatedVouchers>('/vouchers', {
+        params: { reversed_voucher_id: voucher.id },
+      })
+      return data.items
     },
   })
+}
+
+function previewHeaders(voucher: Voucher) {
+  if (!voucher.review_version) throw new Error('请重新加载并核对凭证版本')
+  return { 'If-Match': '"' + voucher.review_version + '"' }
+}
+
+export type VoucherAction = 'delete' | 'reverse' | 'post'
+
+export async function applyVoucherAction(voucher: Voucher, action: VoucherAction, date: string) {
+  if (action === 'post') return reviewVoucher(voucher, 'post')
+  const url = '/vouchers/' + voucher.id
+  const headers = previewHeaders(voucher)
+  if (action === 'delete') {
+    await api.delete(url, { headers })
+    return null
+  }
+  return (await api.post<Voucher>(url + '/reverse', undefined, {
+    params: { reversal_date: date }, headers,
+  })).data
 }
 
 // Always send the version the user saw. Never silently retry with a newer version.
 export async function reviewVoucher(voucher: Voucher, action: 'audit' | 'post') {
   const url = '/vouchers/' + voucher.id + '/' + action
   if (isDemo) return (await api.post<Voucher>(url)).data
-  if (!voucher.review_version) throw new Error('请重新加载并核对凭证版本')
-  return (await api.post<Voucher>(url, undefined, {
-    headers: { 'If-Match': '"' + voucher.review_version + '"' },
-  })).data
+  return (await api.post<Voucher>(url, undefined, { headers: previewHeaders(voucher) })).data
 }
 
 function useTransition(action: 'unaudit' | 'submit') {

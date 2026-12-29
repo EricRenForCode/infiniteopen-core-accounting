@@ -131,7 +131,7 @@ docker compose -f docker-compose.prod.yml exec -T backend alembic current
 docker compose -f docker-compose.prod.yml exec -T backend alembic heads
 ```
 
-1. 核对 `db`、`redis`、`backend`、`celery-worker`、`nginx` 均为健康状态。`current` 应与 `heads` 一致，本次版本为 `013`。
+1. 核对 `db`、`redis`、`backend`、`celery-worker`、`nginx` 均为健康状态。`current` 应与 `heads` 一致，本次版本为 `014`。
 2. 用用户实际打开的地址访问 `/api/v1/health`，检查响应中的 `status`、`db`、`redis` 三项均为 `ok`。仅凭 HTTP 200 无法判断 Redis 是否正常。核对首页、登录和访问限制。
 3. 用 `admin` 和本次生成的初始密码登录，在用户管理中修改密码并重新登录。新建不同的制单人和审核人，配置相应角色。首次安装不会自动创建业务期间或期初余额。
 4. **在隔离测试账套中**建立期间、核对科目和期初借贷平衡。上传一张测试票据，制单人送审，另一人审核，再记账。确认试算平衡、总账和报表一致，下载附件核对原件。验证未记账凭证阻止结账，处理完后再验证结账和结转。

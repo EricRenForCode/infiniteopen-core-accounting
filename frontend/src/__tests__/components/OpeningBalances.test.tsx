@@ -81,3 +81,80 @@ it('explains why a carried opening cannot be changed', () => {
   expect(screen.getByLabelText('现金期初借方')).toBeDisabled()
   expect(screen.getByRole('button', { name: '保存期初余额' })).toBeDisabled()
 })
+
+it('shows the original customer on locked openings without loading editable archives', () => {
+  const get = vi.spyOn(api, 'get')
+  show({ editable: false, rows: [{
+    ...view.rows[0], aux_types: ['单位'], auxiliary_labels: { A: '01 - 客户甲（已停用）' },
+    details: [{ original_date: '2026-04-01', quantity: null, auxiliaries: { 单位: 'A' },
+      opening_debit: '100.00', opening_credit: '0.00' }],
+  }] })
+  fireEvent.click(screen.getByRole('button', { name: /期初明细/ }))
+  expect(screen.getByText('01 - 客户甲（已停用）')).toBeVisible()
+  expect(get).not.toHaveBeenCalled()
+})
+
+it('keeps customer allocations and quantity with the original date, even when the account nets to zero', async () => {
+  const detail = {
+    original_date: '2026-04-01', quantity: '1.2000', auxiliaries: { 单位: 'A' },
+    opening_debit: '100.00', opening_credit: '0.00',
+  }
+  const lots = [detail, {
+    ...detail, auxiliaries: { 单位: 'B' }, opening_debit: '0.00', opening_credit: '100.00',
+  }]
+  const row = { ...view.rows[1], aux_types: ['单位'], is_quantity: true, details: lots }
+  const current = { ...view, rows: [row, view.rows[0], view.rows[2]] }
+  show(current)
+  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: current })
+  fireEvent.click(screen.getByRole('button', { name: '保存期初余额' }))
+  await waitFor(() => expect(put).toHaveBeenCalledWith('/periods/may/opening-balances', {
+    entries: expect.arrayContaining([{
+      account_id: 'bank', opening_debit: '0.00', opening_credit: '0.00', details: lots,
+    }]),
+  }))
+})
+
+it('checks the customer, date, quantity and detail net and confirms full removal', async () => {
+  const row = { ...view.rows[0], aux_types: ['单位'], is_quantity: true, quantity_unit: '件' }
+  const entry = {
+    original_date: '2026-04-30', quantity: '0.0001', auxiliaries: { 单位: 'A' },
+    opening_debit: '100.00', opening_credit: '0.00',
+  }
+  const initial = { ...view, rows: [row, view.rows[2]] }
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { pages: 1, items: [{ id: 'A', code: '01', name: '客户甲' }] } })
+  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { ...initial, rows: [
+    { ...row, details: [entry] }, view.rows[2],
+  ] } })
+  show(initial)
+  const save = screen.getByRole('button', { name: '保存期初余额' })
+  expect(save).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: /期初明细/ }))
+  fireEvent.click(screen.getByText(/添加明细/))
+  await screen.findByRole('option', { name: /客户甲/ })
+  change('单位辅助核算', 'A')
+  change('原始业务日期', '2026-05-01')
+  expect(screen.getByText(/业务日期必须早于/)).toBeVisible()
+  change('原始业务日期', entry.original_date)
+  change('数量（件）', '0.00001')
+  expect(save).toBeDisabled()
+  change('数量（件）', entry.quantity)
+  change('明细借方', '99.99')
+  expect(screen.getByText('明细净额与科目余额不符')).toBeVisible()
+  change('明细借方', '100.00')
+  fireEvent.click(save)
+  expect(await screen.findByText('期初余额已保存')).toBeVisible()
+  expect(put).toHaveBeenCalledWith('/periods/may/opening-balances', { entries: [
+    { account_id: 'cash', opening_debit: '100.00', opening_credit: '0.00', details: [entry] },
+    { account_id: 'capital', opening_debit: '0.00', opening_credit: '100.00' },
+  ] })
+  fireEvent.click(screen.getByText('移除明细'))
+  fireEvent.click(screen.getByText('将明细净额填入科目'))
+  change('资本期初贷方', '')
+  fireEvent.click(save)
+  fireEvent.click(screen.getByText('取消'))
+  expect(put).toHaveBeenCalledTimes(1)
+  fireEvent.click(save)
+  fireEvent.click(screen.getByText('清空并保存'))
+  await waitFor(() => expect(put).toHaveBeenLastCalledWith('/periods/may/opening-balances',
+    { entries: [], confirm_clear_details: true }))
+})

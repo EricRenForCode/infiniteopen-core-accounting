@@ -14,6 +14,8 @@ import { useUserStore } from '@/stores/userStore'
 import { fen, yuan } from '@/lib/money'
 import { reviewActionIssues } from './reviewReadiness'
 import { VoucherStatusLabels } from '@/lib/constants'
+import { isDemo } from '@/demo/mode'
+import { VoucherExportButton } from './VoucherExportButton'
 
 function formatDate(iso: string) {
   return iso?.slice(0, 10) || '日期缺失'
@@ -56,16 +58,19 @@ function VoucherResults({ period }: { period: Period }) {
     setBatch(null)
   }
 
+  // Only the list paginates. The workbook uses this same scope and sorting.
+  const filters: Record<string, string> = { sort, order: sortOrder }
+  if (periodId) filters.period_id = periodId
+  if (keyword) filters.keyword = keyword
+  if (statusFilter) filters.status = statusFilter
+  if (dateFrom) filters.date_from = dateFrom
+  if (dateTo) filters.date_to = dateTo
+
   const { data, isLoading, isError, isFetching, refetch } = useQuery({
     staleTime: 0,
     queryKey: ['vouchers', periodId, page, pageSize, keyword, statusFilter, dateFrom, dateTo, sort, sortOrder],
     queryFn: async () => {
-      const params: Record<string, string | number> = { page, page_size: pageSize, sort, order: sortOrder }
-      if (periodId) params.period_id = periodId
-      if (keyword) params.keyword = keyword
-      if (statusFilter) params.status = statusFilter
-      if (dateFrom) params.date_from = dateFrom
-      if (dateTo) params.date_to = dateTo
+      const params = { ...filters, page, page_size: pageSize }
       const { data } = await api.get<VoucherListResponse>('/vouchers', { params })
       return data
     },
@@ -303,6 +308,9 @@ function VoucherResults({ period }: { period: Period }) {
         <span className="text-xs text-muted-foreground ml-auto">
           {data ? `共 ${data.total} 条` : ''}
         </span>
+        {!isDemo && can('report:export') && (
+          <VoucherExportButton filters={filters} disabled={isFetching || isError || !data?.total} />
+        )}
       </div>
 
       {/* Table */}

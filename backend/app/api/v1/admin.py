@@ -15,13 +15,15 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.security import get_current_user, hash_password, require_permission, require_role
+from app.core.security import get_current_user, get_user_permissions, hash_password, require_permission, require_role
 from app.models.audit import AuditLog
+from app.services.web_backups import archive_path, create_archive, list_archives
 from app.models.system_param import SystemParam
 from app.models.user import Role, User
 from app.schemas.common import PaginatedResponse
@@ -372,37 +374,48 @@ async def list_audit_logs(
 # ── Backup Management ─────────────────────────────────────────
 
 
-@router.post("/backup")
+async def _backup_user(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+    _: bool = Depends(require_permission("admin:backup")),
+) -> User:
+    # Check the current grant as well as the permission issued at login.
+    await db.refresh(user, attribute_names=["role"])
+    if "admin:backup" not in get_user_permissions(user):
+        raise HTTPException(403, "当前账号没有数据备份权限")
+    return user
+
+
+@router.post("/backup", response_model=BackupResponse, status_code=201)
 async def create_backup(
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    _: bool = Depends(require_permission("admin:backup")),
-) -> dict:
-    """Trigger a manual database backup.
-
-    Run pg_dump to a backup directory.
-    """
-    raise NotImplementedError(
-        "create_backup:\n"
-        "1. Execute pg_dump (subprocess) with connection params from settings\n"
-        "2. Compress output (gzip)\n"
-        "3. Store in backups/ directory with timestamp\n"
-        "4. Return {id, name, size, created_at}"
-    )
+    current_user: User = Depends(_backup_user),
+) -> BackupResponse:
+    item = await create_archive(db)
+    db.add(AuditLog(user_id=current_user.id, action="BACKUP", resource_type="backup",
+                    ip_address=db.info.get("audit_client_ip"), resource_id=UUID(item.id), new_values={"size_bytes": item.size_bytes}))
+    await db.commit()
+    return item
 
 
 @router.get("/backups", response_model=list[BackupResponse])
-async def list_backups(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    _: bool = Depends(require_permission("admin:backup")),
+def list_backups(
+    _: User = Depends(_backup_user),
 ) -> list[BackupResponse]:
-    """List available backups."""
-    raise NotImplementedError(
-        "list_backups:\n"
-        "1. List files in backups/ directory\n"
-        "2. Return file metadata (name, size, created_at)"
-    )
+    return list_archives()
+
+
+@router.get("/backups/{backup_id}/download")
+async def download_backup(
+    backup_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(_backup_user),
+) -> FileResponse:
+    path = archive_path(backup_id)
+    db.add(AuditLog(user_id=current_user.id, action="DOWNLOAD", resource_type="backup", ip_address=db.info.get("audit_client_ip"), resource_id=backup_id))
+    await db.commit()
+    return FileResponse(path, filename=path.name, media_type="application/zip",
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 # ── System Parameters ─────────────────────────────────────────

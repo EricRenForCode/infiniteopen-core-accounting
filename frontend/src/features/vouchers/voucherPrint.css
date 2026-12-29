@@ -1,0 +1,35 @@
+.voucher-print-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow: auto;
+  padding: 1rem;
+  background: rgb(15 23 42 / 55%);
+}
+.voucher-print-paper {
+  max-width: 960px;
+  min-width: 700px;
+  margin: 0 auto;
+  padding: 2rem;
+  color: black;
+  background: white;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.voucher-print-paper table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.voucher-print-paper tr { break-inside: avoid; }
+.voucher-print-paper th, .voucher-print-paper td { border: 1px solid; padding: 7px; white-space: pre-wrap; }
+.voucher-print-paper .amount { text-align: right; font-variant-numeric: tabular-nums; }
+.voucher-print-paper .voucher-print-header { padding: 0 0 10px; border: none; font-weight: normal; }
+.voucher-print-header h2 { font-size: 22px; font-weight: bold; letter-spacing: .3em; margin-bottom: 14px; }
+@media print {
+  body:has(> .voucher-print-layer) > :not(.voucher-print-layer), .voucher-print-tools { display: none !important; }
+  html:has(.voucher-print-layer), body:has(> .voucher-print-layer), .voucher-print-layer {
+    position: static;
+    overflow: visible;
+    height: auto;
+    padding: 0;
+    background: white;
+  }
+  .voucher-print-paper { padding: 0; min-width: 0; max-width: none; font-size: 10pt; }
+}
