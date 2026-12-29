@@ -2,6 +2,8 @@ from decimal import Decimal
 
 import pytest
 
+from tests.review import voucher_action
+
 
 @pytest.mark.asyncio
 async def test_date_range_carries_earlier_movements_on_both_sides(
@@ -19,7 +21,7 @@ async def test_date_range_carries_earlier_movements_on_both_sides(
         assert result.status_code == 201, result.text
         url = f"/api/v1/vouchers/{result.json()['id']}"
         for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
-            response = await client.post(f"{url}/{action}", headers=headers)
+            response = await voucher_action(client, f"{url}/{action}", headers=headers)
             assert response.status_code == 200, response.text
 
     for account, direction, column in ((cash, "借", "current_debit"), (payable, "贷", "current_credit")):

@@ -8,6 +8,7 @@ import pytest
 from openpyxl import load_workbook
 from sqlalchemy import select
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.period import Period
 from app.models.voucher import Voucher
@@ -38,7 +39,7 @@ async def book(client, async_session, auth_headers, auth_headers_user2, test_acc
         for action, headers in (
             ("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers),
         ):
-            response = await client.post(f"/api/v1/vouchers/{vid}/{action}", headers=headers)
+            response = await voucher_action(client, f"/api/v1/vouchers/{vid}/{action}", headers=headers)
             assert response.status_code == 200, response.text
 
     async def post(summary, lines, period=test_period):

@@ -1,9 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { voucherDocumentOptions } from '@/features/documents/useOriginalDocuments'
 import { useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
-import api from '@/lib/api'
 import { fen, yuan } from '@/lib/money'
-import type { Voucher } from './useVouchers'
+import { reviewVoucher, type Voucher } from './useVouchers'
 import { expectsDocuments, hasReviewDocuments } from './reviewReadiness'
 import { auxiliaryName } from './auxiliary'
 
@@ -35,7 +34,7 @@ export function BatchReviewDialog({ batch: { rows, action }, valid, onClose }: P
   const { mutate, data: results, isPending } = useMutation({
     mutationFn: async () => {
       // Only submit this immutable preview, never re-read a live checkbox list.
-      const outcomes = await Promise.allSettled(rows.map(row => api.post('/vouchers/' + row.id + '/' + action)))
+      const outcomes = await Promise.allSettled(rows.map(row => reviewVoucher(row, action)))
       return outcomes.map(outcome => outcome.status === 'fulfilled' ? null : failure(outcome.reason))
     },
     onSuccess: () => {

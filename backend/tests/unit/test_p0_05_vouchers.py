@@ -10,6 +10,7 @@ from openpyxl import Workbook
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.auxiliary import Counterparty, Department, EntryAuxiliary, Individual, Project
 from app.models.period import AccountBalance
@@ -71,7 +72,7 @@ async def test_mixed_import_rejects_wrong_month_and_incomplete_vouchers_before_p
     await async_session.commit()
 
     for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
-        response = await client.post(f"{url}/{action}", headers=headers)
+        response = await voucher_action(client, f"{url}/{action}", headers=headers)
         assert response.status_code == 200, response.text
     balances = (await async_session.scalars(select(AccountBalance))).all()
     assert len(balances) == 2
@@ -180,14 +181,14 @@ async def test_import_requires_enabled_leaf_accounts_and_all_required_archives(
     await async_session.commit()
     submitted = await client.post(f"{url}/submit", headers=auth_headers)
     assert submitted.status_code == 200, submitted.text
-    audited = await client.post(f"{url}/audit", headers=auth_headers_user2)
+    audited = await voucher_action(client, f"{url}/audit", headers=auth_headers_user2)
     assert audited.status_code == 200, audited.text
     refs = audited.json()["entries"][0]["auxiliaries"]
     assert {r["aux_type"] for r in refs} == set(expense.aux_types)
 
     department.is_enabled = False
     await async_session.commit()
-    blocked = await client.post(f"{url}/post", headers=auth_headers)
+    blocked = await voucher_action(client, f"{url}/post", headers=auth_headers)
     assert blocked.status_code == 409 and "部门" in blocked.json()["error"]["message"]
     assert await async_session.scalar(select(AccountBalance)) is None
 
@@ -220,7 +221,7 @@ async def test_historical_defects_block_both_transitions_without_side_effects(
     await async_session.commit()
 
     original = voucher.status, voucher.auditor_id
-    response = await client.post(f"{URL}/{voucher.id}/{action}", headers=auth_headers_user2)
+    response = await voucher_action(client, f"{URL}/{voucher.id}/{action}", headers=auth_headers_user2)
     assert response.status_code == 409, response.text
     await async_session.refresh(voucher)
     assert (voucher.status, voucher.auditor_id) == original

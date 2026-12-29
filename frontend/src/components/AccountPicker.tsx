@@ -15,7 +15,7 @@ export interface SelectedAccount {
 
 interface AccountPickerProps {
   value?: string
-  onChange: (account: SelectedAccount) => void
+  onChange: (account: AccountTreeNode) => void
   disabled?: boolean
   excludeIds?: string[]
   filter?: (account: AccountTreeNode) => boolean
@@ -40,6 +40,17 @@ function normalizeAccountTree(data: unknown): AccountTreeNode[] {
       : []
 
   return rawTree.map((node) => normalizeAccountNode(node as AccountTreeNode))
+}
+
+function findAccount(id: string, nodes: AccountTreeNode[]): AccountTreeNode | null {
+  for (const node of nodes) {
+    if (node.id === id) return node
+    if (node.children.length) {
+      const found = findAccount(id, node.children)
+      if (found) return found
+    }
+  }
+  return null
 }
 
 export function AccountPicker({
@@ -121,21 +132,6 @@ export function AccountPicker({
     return () => document.removeEventListener('mousedown', handler)
   }, [])
 
-  // Find selected account display
-  const findAccount = useCallback(
-    (id: string, nodes: AccountTreeNode[]): AccountTreeNode | null => {
-      for (const node of nodes) {
-        if (node.id === id) return node
-        if (node.children.length) {
-          const found = findAccount(id, node.children)
-          if (found) return found
-        }
-      }
-      return null
-    },
-    [],
-  )
-
   const selectedAccount = value ? findAccount(value, tree) : null
 
   const toggleExpand = (id: string) => {
@@ -180,10 +176,7 @@ export function AccountPicker({
           )}
           style={{ paddingLeft: `${8 + indent}px` }}
           onClick={() => {
-            onChange({
-              id: node.id, code: node.code, name: node.name,
-              aux_types: node.aux_types || [], is_quantity: node.is_quantity,
-            })
+            onChange(node)
             setOpen(false)
           }}
         >

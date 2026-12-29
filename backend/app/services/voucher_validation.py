@@ -13,6 +13,7 @@ from app.models.auxiliary import Counterparty, Department, EntryAuxiliary, Indiv
 from app.models.period import Period
 from app.models.voucher import VoucherEntry
 from app.schemas.voucher import CreateVoucherRequest, VoucherEntrySchema
+from app.services.account_structure import inconsistent_accounts, type_mismatch
 
 
 # Type in the chart of accounts -> attribute prefix and archive table.
@@ -49,13 +50,19 @@ async def load_accounts(
     db: AsyncSession, condition: ColumnElement[bool],
 ) -> Sequence[tuple[Account, bool]]:
     """Read current account settings and distinguish parent accounts from leaves."""
-    return (await db.execute(
-        select(Account, Account.children.any())
+    accounts = (await db.scalars(
+        select(Account)
         .where(condition)
         .order_by(Account.id)
         .with_for_update(read=True, of=Account)
         .execution_options(populate_existing=True)
-    )).tuples().all()
+    )).all()
+    # A concurrent child insert can commit while the share lock waits.
+    # Query parenthood after locking, not in the earlier statement's snapshot.
+    parents = set(await db.scalars(
+        select(Account.parent_id).where(Account.parent_id.in_([a.id for a in accounts]))
+    ))
+    return [(account, account.id in parents) for account in accounts]
 
 
 def validate_account(account: Account, is_parent: bool, row: int | None = None) -> None:
@@ -140,6 +147,11 @@ async def validate_voucher(
         account.id: (account, is_parent)
         for account, is_parent in await load_accounts(db, Account.id.in_({e.account_id for e in entries}))
     }
+    children = [a.id for a, _ in accounts.values() if a.parent_id]
+    if children:
+        bad = await db.scalar(inconsistent_accounts().where(Account.id.in_(children)).limit(1))
+        if bad is not None:
+            raise VoucherValidationError(type_mismatch(bad))
     checked = []
     refs: dict[str, dict[UUID, int]] = {}
     for raw in entries:

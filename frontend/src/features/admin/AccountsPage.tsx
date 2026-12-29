@@ -1,4 +1,6 @@
 import { useState, useMemo } from 'react'
+import type { AxiosError } from 'axios'
+import type { ApiError } from '@/types/api'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
 import type { Account, AccountTreeNode, CreateAccountRequest, UpdateAccountRequest } from '@/types/account'
@@ -32,6 +34,7 @@ const AUX_OPTIONS: Array<{ value: AuxTypeValue; label: string }> = [
 
 interface AccountForm {
   parent_id: string
+  level: number
   code: string
   name: string
   type: AccountTypeValue
@@ -44,6 +47,7 @@ interface AccountForm {
 
 const emptyForm: AccountForm = {
   parent_id: '',
+  level: 1,
   code: '',
   name: '',
   type: AccountType.ASSET,
@@ -55,6 +59,11 @@ const emptyForm: AccountForm = {
 }
 
 // ─── Helpers ─────────────────────────────────────────
+
+function accountError(error: Error, fallback: string) {
+  const data = (error as AxiosError<ApiError & { detail?: unknown }>).response?.data
+  return data?.error?.message || (typeof data?.detail === 'string' ? data.detail : fallback)
+}
 
 function flattenTree(
   nodes: AccountTreeNode[],
@@ -101,28 +110,13 @@ export default function AccountsPage() {
 
   // ─── Data Fetching ──────────────────────────────────
 
-  // Flat list (for search/filter convenience)
-  const { data: accountsData } = useQuery({
-    queryKey: ['accounts', 'flat', typeFilter, showDisabled],
-    queryFn: async () => {
-      const params: Record<string, string | number> = {
-        page: 1,
-        page_size: 500,
-      }
-      if (typeFilter !== 'all') params.type = typeFilter
-      if (!showDisabled) params.is_enabled = 'true'
-
-      const { data } = await api.get('/accounts', { params })
-      return data
-    },
-  })
-
   // Tree (for hierarchical display)
   const { data: tree = [], isLoading } = useQuery<AccountTreeNode[]>({
     queryKey: ['accounts', 'tree', showDisabled],
     queryFn: async () => {
       const params: Record<string, string> = {}
-      if (!showDisabled) params.is_enabled = 'true'
+      if (showDisabled) params.include_disabled = 'true'
+      else params.is_enabled = 'true'
       const { data } = await api.get('/accounts/tree', { params })
       // Backend returns AccountTreeResponse { accounts, total_count }; the table needs the array.
       return data.accounts ?? []
@@ -140,8 +134,8 @@ export default function AccountsPage() {
       queryClient.invalidateQueries({ queryKey: ['accounts'] })
       handleCloseForm()
     },
-    onError: (error: any) => {
-      setFormError(error.response?.data?.detail || '创建科目失败')
+    onError: (error) => {
+      setFormError(accountError(error, '创建科目失败'))
     },
   })
 
@@ -155,8 +149,10 @@ export default function AccountsPage() {
       handleCloseForm()
       setInlineEditId(null)
     },
-    onError: (error: any) => {
-      setFormError(error.response?.data?.detail || '更新科目失败')
+    onError: (error) => {
+      const message = accountError(error, '更新科目失败')
+      if (showForm) setFormError(message)
+      else alert(message)
     },
   })
 
@@ -168,9 +164,8 @@ export default function AccountsPage() {
       queryClient.invalidateQueries({ queryKey: ['accounts'] })
       setDeleteTarget(null)
     },
-    onError: (error: any) => {
-      const detail = error.response?.data?.detail || '删除科目失败'
-      alert(detail)
+    onError: (error) => {
+      alert(accountError(error, '删除科目失败'))
       setDeleteTarget(null)
     },
   })
@@ -182,6 +177,7 @@ export default function AccountsPage() {
       setEditingAccount(account)
       setForm({
         parent_id: account.parent_id || '',
+        level: account.level,
         code: account.code,
         name: account.name,
         type: account.type,
@@ -215,20 +211,14 @@ export default function AccountsPage() {
       return
     }
 
-    // Compute level: 1 for root, parent.level + 1 for children
-    const parentLevel = form.parent_id
-      ? accountsData?.accounts?.find((a: Account) => a.id === form.parent_id)?.level
-      : null
-    const level = parentLevel != null ? parentLevel + 1 : 1
-
     const payload: CreateAccountRequest = {
       code: form.code.trim(),
       name: form.name.trim(),
-      level,
+      level: form.level,
       type: form.type,
       dc_type: form.dc_type,
       is_cash: form.is_cash,
-      aux_types: form.aux_types.length > 0 ? form.aux_types : undefined,
+      aux_types: form.aux_types,
       is_quantity: form.is_quantity,
       quantity_unit: form.is_quantity ? form.quantity_unit.trim() : undefined,
     }
@@ -690,7 +680,7 @@ export default function AccountsPage() {
         <span>
           共{' '}
           <span className="font-medium text-foreground">
-            {accountsData?.total ?? visibleItems.length}
+            {flattenAll.size}
           </span>{' '}
           个科目
         </span>
@@ -724,11 +714,19 @@ export default function AccountsPage() {
                 <label className="block text-sm font-medium mb-1">上级科目</label>
                 <AccountPicker
                   value={form.parent_id || undefined}
-                  onChange={(acc) => setForm({ ...form, parent_id: acc.id })}
-                  excludeIds={editingAccount ? [editingAccount.id] : undefined}
-                  filter={(node) => node.level < 3}
+                  disabled={!!editingAccount}
+                  onChange={(acc) => setForm({
+                    ...form, parent_id: acc.id, level: acc.level + 1,
+                    type: acc.type, dc_type: acc.dc_type, is_cash: acc.is_cash,
+                  })}
+                  filter={(node) => node.level < 4 && node.is_enabled}
                   placeholder="无（一级科目）"
                 />
+                {form.parent_id && !editingAccount && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    明细科目沿用上级类型，余额方向默认与上级一致。已有余额或凭证的科目不能直接新增下级。
+                  </p>
+                )}
               </div>
 
               {/* Code */}
@@ -739,6 +737,7 @@ export default function AccountsPage() {
                 <input
                   type="text"
                   value={form.code}
+                  disabled={!!editingAccount}
                   onChange={(e) => setForm({ ...form, code: e.target.value })}
                   className="w-full rounded-md border px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent"
                   placeholder="例如：1001"
@@ -766,6 +765,7 @@ export default function AccountsPage() {
                 </label>
                 <select
                   value={form.type}
+                  disabled={!!editingAccount || !!form.parent_id}
                   onChange={(e) => setForm({ ...form, type: e.target.value as AccountTypeValue })}
                   className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
                 >
@@ -789,6 +789,7 @@ export default function AccountsPage() {
                       name="dc_type"
                       value="D"
                       checked={form.dc_type === 'D'}
+                      disabled={!!editingAccount}
                       onChange={() => setForm({ ...form, dc_type: 'D' })}
                       className="text-accent"
                     />
@@ -800,6 +801,7 @@ export default function AccountsPage() {
                       name="dc_type"
                       value="C"
                       checked={form.dc_type === 'C'}
+                      disabled={!!editingAccount}
                       onChange={() => setForm({ ...form, dc_type: 'C' })}
                       className="text-accent"
                     />

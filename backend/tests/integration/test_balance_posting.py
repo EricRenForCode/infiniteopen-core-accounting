@@ -4,6 +4,8 @@ from decimal import Decimal
 
 import pytest
 
+from tests.review import voucher_action
+
 
 async def _set_openings(client, headers, period, entries):
     response = await client.put(
@@ -62,9 +64,9 @@ async def test_post_through_reverse_openings_and_close_period(
         url = f"/api/v1/vouchers/{created.json()['id']}"
         submitted = await client.post(f"{url}/submit", headers=auth_headers)
         assert submitted.status_code == 200, submitted.text
-        audited = await client.post(f"{url}/audit", headers=auth_headers_user2)
+        audited = await voucher_action(client, f"{url}/audit", headers=auth_headers_user2)
         assert audited.status_code == 200, audited.text
-        posted = await client.post(f"{url}/post", headers=auth_headers)
+        posted = await voucher_action(client, f"{url}/post", headers=auth_headers)
         assert posted.status_code == 200, posted.text
 
     rows = await _trial_balance(client, auth_headers, test_period)

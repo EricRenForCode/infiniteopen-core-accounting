@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import event, select, update
 from sqlalchemy.orm import Session
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.period import AccountBalance, Period
 
@@ -55,7 +56,7 @@ async def test_nonzero_rows_replace_all_openings_and_clear_provisional_carries(
     july = await client.post("/api/v1/periods", headers=auth_headers, json={"year": 2026, "month": 7})
     assert july.status_code == 201, july.text
     july_id = UUID(july.json()["id"])
-    posted = await client.post(f"/api/v1/vouchers/{audited_voucher.id}/post", headers=auth_headers)
+    posted = await voucher_action(client, f"/api/v1/vouchers/{audited_voucher.id}/post", headers=auth_headers)
     assert posted.status_code == 200, posted.text
 
     # The UI omits cleared rows. A June posting must survive both replacements.
@@ -241,7 +242,7 @@ async def test_unposted_vouchers_block_preflight_and_close_until_soft_deleted(
     if audit:
         submitted = await client.post(f"{url}/submit", headers=auth_headers)
         assert submitted.status_code == 200, submitted.text
-        audited = await client.post(f"{url}/audit", headers=auth_headers_user2)
+        audited = await voucher_action(client, f"{url}/audit", headers=auth_headers_user2)
         assert audited.status_code == 200, audited.text
     for deleted in (False, True):
         if deleted:

@@ -4,6 +4,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from tests.review import voucher_action
 from app.core.audit import install_audit_listeners
 from app.models.audit import AuditLog
 
@@ -31,7 +32,7 @@ async def test_audit_history(
         ("submit", maker, 200), ("audit", maker, 403), ("audit", reviewer, 200),
         ("post", maker, 200),
     ]:
-        result = await client.post(f"{url}/{action}", headers=actor)
+        result = await voucher_action(client, f"{url}/{action}", headers=actor)
         assert result.status_code == expected, result.text
     history = (await async_session.scalars(
         select(AuditLog).where(AuditLog.resource_type == "vouchers", AuditLog.resource_id == vid)

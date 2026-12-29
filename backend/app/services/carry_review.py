@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Account
@@ -41,23 +41,63 @@ class CarryReview:
     required: list[str] = field(default_factory=list)
     optional: list[str] = field(default_factory=list)
     count: int = 0
+    year_end: list[str] | None = None
 
     @property
     def issue(self) -> str | None:
+        if self.year_end:
+            return (
+                "年末必做结转未完成。请先将各损益科目结转至 4103 本年利润，"
+                "再将本年利润余额转入利润分配，并核对结转凭证已记账。"
+            )
         if self.required:
             return f"{len(self.required)} 项必做结转未完成，请核对并重新结转"
         return None
 
     def check(self) -> dict:
         detail = self.issue or ("本期无待结转余额" if self.count else "无结转模板")
+        if self.year_end == [] and not self.required:
+            detail = "损益科目和本年利润余额均已清零"
         if self.optional:
             note = f"{len(self.optional)} 项选做模板待核对"
-            detail = f"{detail}，另有 {note}" if self.required else note
+            detail = f"{detail} 另有 {note}" if self.issue else note
         return {
-            "id": 7, "name": "结转模板执行",
-            "status": "fail" if self.required else "warn" if self.optional else "pass",
-            "detail": detail, "items": self.required + self.optional,
+            "id": 7, "name": "年末结转" if self.year_end is not None else "结转模板执行",
+            "status": "fail" if self.issue else "warn" if self.optional else "pass",
+            "detail": detail, "items": (self.year_end or []) + self.required + self.optional,
         }
+
+
+def is_profit_account(*, include_distribution: bool = False) -> ColumnElement[bool]:
+    """Share the 4103 subtree across closing and reports. Only the balance sheet includes 4104."""
+    # Keep legacy prefixes as well as actual descendants with custom codes,
+    # including retired accounts. UNION also terminates on cyclic legacy data.
+    prefix = Account.code.startswith("4103")
+    if include_distribution:
+        prefix |= Account.code.startswith("4104")
+    profit = select(Account.id).where(Account.type == "equity", prefix).cte(recursive=True)
+    profit = profit.union(select(Account.id).join(profit, Account.parent_id == profit.c.id))
+    return (Account.type == "equity") & Account.id.in_(select(profit.c.id))
+
+
+async def _year_end_residuals(db: AsyncSession, period: Period, *, show_amounts: bool) -> list[str]:
+    """Check every account separately even if templates are absent or incomplete."""
+    net = AccountBalance.closing_debit - AccountBalance.closing_credit
+    balances = (await db.execute(
+        select(Account.code, Account.name, net)
+        .join(AccountBalance, AccountBalance.account_id == Account.id)
+        .where(
+            AccountBalance.period_id == period.id, net != 0,
+            Account.type.in_(("revenue", "expense")) | is_profit_account(),
+        )
+        .order_by(Account.code)
+    )).all()
+    if not show_amounts:
+        return ["请有账簿权限的同事核对年末科目余额"] if balances else []
+    return [
+        f"{code} {name} · {'借' if amount > 0 else '贷'} {abs(amount):,.2f} 元"
+        for code, name, amount in balances
+    ]
 
 
 async def review_carry(db: AsyncSession, period: Period, *, show_amounts: bool) -> CarryReview:
@@ -66,6 +106,8 @@ async def review_carry(db: AsyncSession, period: Period, *, show_amounts: bool) 
         .order_by(CarryTemplate.sort_order, CarryTemplate.name, CarryTemplate.id)
     )).all()
     review = CarryReview(count=len(templates))
+    if period.month == 12:
+        review.year_end = await _year_end_residuals(db, period, show_amounts=show_amounts)
     if not templates:
         return review
 
@@ -96,7 +138,11 @@ async def review_carry(db: AsyncSession, period: Period, *, show_amounts: bool) 
         return review
     source_ids = {s for sources, _ in parsed.values() for s in sources}
     account_ids = source_ids | {t for _, t in parsed.values()}
-    accounts = {a.id: a for a in await db.scalars(select(Account).where(Account.id.in_(account_ids)))}
+    account_rows = (await db.execute(
+        select(Account, is_profit_account()).where(Account.id.in_(account_ids))
+    )).all()
+    accounts = {a.id: a for a, _ in account_rows}
+    profit_targets = {a.id for a, profit in account_rows if profit and a.id in targets}
     balances = {b.account_id: b for b in await db.scalars(
         select(AccountBalance).where(AccountBalance.period_id == period.id, AccountBalance.account_id.in_(source_ids))
     )}
@@ -114,8 +160,7 @@ async def review_carry(db: AsyncSession, period: Period, *, show_amounts: bool) 
         # A split revenue/expense closing is one P&L operation once started.
         # This default never enrolls material or cost templates by association.
         same_profit_close = (
-            destination in targets and target is not None
-            and target.type == "equity" and target.code.startswith("4103")
+            destination in profit_targets
             and all(s in accounts and accounts[s].type in ("revenue", "expense") for s in sources)
         )
         required = template.rules.get("required_on_close", template.id in used or same_profit_close)

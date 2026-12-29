@@ -2,6 +2,7 @@
 
 import pytest
 
+from tests.review import voucher_action
 from app.models.auxiliary import Department, EntryAuxiliary
 
 
@@ -60,7 +61,7 @@ async def test_incomplete_review_records_cannot_be_approved(
         draft_voucher.source = "document"
     await async_session.commit()
     previous = draft_voucher.status
-    response = await client.post(f"{URL}/{draft_voucher.id}/audit", headers=auth_headers_user2)
+    response = await voucher_action(client, f"{URL}/{draft_voucher.id}/audit", headers=auth_headers_user2)
     assert response.status_code == 409
     reason = {"creator": "制单人", "document": "原始凭证", "account": "科目", "auxiliary": "辅助核算"}
     assert reason[missing] in response.json()["error"]["message"]

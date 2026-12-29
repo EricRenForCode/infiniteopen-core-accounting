@@ -6,7 +6,8 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
-from app.api.v1.vouchers import post_voucher, unaudit_voucher
+from tests.review import voucher_action
+from app.api.v1.vouchers import get_voucher, post_voucher, unaudit_voucher
 from app.models.auxiliary import Department, EntryAuxiliary
 from app.models.period import AccountBalance
 from app.models.voucher import Voucher
@@ -14,13 +15,15 @@ from app.models.voucher import Voucher
 
 async def test_retry_preserves_original_posting(async_session, audited_voucher, test_user):
     voucher_id = audited_voucher.id
-    first = await post_voucher(voucher_id, async_session, test_user)
+    preview = await get_voucher(voucher_id, async_session, test_user)
+    if_match = f'"{preview.review_version}"'
+    first = await post_voucher(voucher_id, async_session, test_user, if_match=if_match)
     assert first.status == "posted"
     assert first.posted_at is not None
     stored_time = await async_session.scalar(select(Voucher.posted_at).where(Voucher.id == voucher_id))
 
     with pytest.raises(HTTPException) as error:
-        await post_voucher(voucher_id, async_session, test_user)
+        await post_voucher(voucher_id, async_session, test_user, if_match=if_match)
     assert error.value.status_code == 409
     assert audited_voucher.posted_at == stored_time
 
@@ -79,10 +82,12 @@ async def test_failed_movement_rolls_back_status_and_balances(
             raise RuntimeError("credit failed")
         apply_movement(balance, debit, credit)
 
+    preview = await get_voucher(voucher_id, async_session, test_user)
+    if_match = f'"{preview.review_version}"'
     with monkeypatch.context() as patch:
         patch.setattr(AccountBalance, "apply_movement", fail_second_movement)
         with pytest.raises(RuntimeError, match="credit failed"):
-            await post_voucher(voucher_id, async_session, test_user)
+            await post_voucher(voucher_id, async_session, test_user, if_match=if_match)
         # The request dependency rolls back on exceptions.
         await async_session.rollback()
 
@@ -90,7 +95,7 @@ async def test_failed_movement_rolls_back_status_and_balances(
     assert stored.status == "audited"
     assert stored.posted_at is None
     assert await async_session.scalar(select(AccountBalance)) is None
-    retry = await post_voucher(voucher_id, async_session, test_user)
+    retry = await post_voucher(voucher_id, async_session, test_user, if_match=if_match)
     assert retry.status == "posted"
 
 
@@ -109,7 +114,7 @@ async def test_transition_responses_keep_auxiliary_details(
         ("audit", auth_headers_user2, "audited"),
         ("post", auth_headers, "posted"),
     ):
-        response = await client.post(f"{url}/{action}", headers=headers)
+        response = await voucher_action(client, f"{url}/{action}", headers=headers)
         assert response.status_code == 200, response.text
         assert response.json()["status"] == state
         auxiliary, = response.json()["entries"][0]["auxiliaries"]

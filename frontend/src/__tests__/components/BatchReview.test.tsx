@@ -15,6 +15,7 @@ vi.mock('@tanstack/react-router', () => ({
 function row(id: string, status = 'submitted') {
   return {
     id, voucher_no: 'JZ-' + id, date: '2026-06-15', period_id: 'june', attachments: 0, status,
+    review_version: id.padStart(64, '0'),
     linked_document_ids: [] as string[], creator_id: 'u1', creator_name: '陈会计', source: 'manual',
     entries: ['管理费用', '库存现金'].map((name, i) => ({
       id: String(i), row_number: i + 1, account: { id: name, name, code: i ? '1001' : '6602' },
@@ -90,9 +91,26 @@ it('previews the exact eligible rows, submits only these and reports partial suc
   fireEvent.click(modal.getByText('确认审核'))
   expect(await modal.findByText('已结账')).toBeVisible()
   expect(modal.getByRole('status')).toHaveTextContent('已审核 1 张，未成功 1 张')
-  expect(vi.mocked(api.post).mock.calls.map(c => c[0])).toEqual(['/vouchers/001/audit', '/vouchers/002/audit'])
+  expect(vi.mocked(api.post).mock.calls).toEqual(['001', '002'].map(id => [
+    '/vouchers/' + id + '/audit', undefined, { headers: { 'If-Match': '"' + row(id).review_version + '"' } },
+  ]))
   fireEvent.click(modal.getByText('关闭'))
   expect(screen.queryByText('批量审核')).toBeNull()
+})
+
+it('posts the version shown in the dialog and never retries a stale posting', async () => {
+  const voucher = row('001', 'audited')
+  await show([voucher])
+  vi.mocked(api.post).mockRejectedValueOnce({
+    response: { status: 412, data: { error: { message: '凭证已变更，请重新核对' } } },
+  })
+  fireEvent.click(screen.getAllByRole('checkbox')[1])
+  fireEvent.click(screen.getByText('批量记账'))
+  fireEvent.click(screen.getByText('确认记账'))
+  expect(await screen.findByText('凭证已变更，请重新核对')).toBeVisible()
+  expect(api.post).toHaveBeenCalledExactlyOnceWith('/vouchers/001/post', undefined, {
+    headers: { 'If-Match': '"' + voucher.review_version + '"' },
+  })
 })
 
 it('blocks a stale preview, and only offers posting on audited rows', async () => {

@@ -10,6 +10,7 @@ from alembic.config import Config
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from tests.review import voucher_action
 from app.models.asset import FixedAsset, FixedAssetDepreciation
 from app.models.cashier import BankJournal, CashJournal
 
@@ -92,7 +93,7 @@ async def test_008_preserves_legacy_drafts_and_protects_review_history(
     await migrate(command.upgrade, "008")
     legacy = (await client.get(url, headers=auth_headers)).json()
     assert legacy["status"] == "draft" and legacy["rejections"] == []
-    assert (await client.post(f"{url}/audit", headers=auth_headers_user2)).status_code == 409
+    assert (await voucher_action(client, f"{url}/audit", headers=auth_headers_user2)).status_code == 409
     assert (await client.post(f"{url}/submit", headers=auth_headers)).status_code == 200
     with pytest.raises(DBAPIError, match="Cannot downgrade 008"):
         await migrate(command.downgrade, "007")

@@ -41,7 +41,7 @@ const initial = {
     },
   ],
 }
-const submitted = { ...initial, status: 'submitted' }
+const submitted = { ...initial, status: 'submitted', review_version: 'b'.repeat(64) }
 const returned = { ...initial, status: 'rejected', rejections: [note] }
 const failure = { response: { data: { error: { message: '期间已结账' } } } }
 
@@ -53,7 +53,7 @@ function openPage(userId: 'maker' | 'reviewer', status = 'draft', create = false
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   api.get.mockImplementation(async (url: string) => {
-    if (url === '/vouchers/v1') return { data: status === 'rejected' ? returned : { ...initial, status } }
+    if (url === '/vouchers/v1') return { data: status === 'rejected' ? returned : { ...initial, status, review_version: 'a'.repeat(64) } }
     if (url === '/original-documents') return { data: { items: [], total: 0 } }
     if (url === '/periods/current') return { data: period }
     if (url === '/periods') return { data: { periods: [period] } }

@@ -2,7 +2,7 @@ import { isDemo } from '@/demo/mode'
 import { DemoVoucherActions } from './DemoVoucherActions'
 import { fen, yuan } from '@/lib/money'
 import { auxiliaryName } from './auxiliary'
-import { hasReviewDocuments, reviewIssues } from './reviewReadiness'
+import { hasReviewDocuments, reviewActionIssues } from './reviewReadiness'
 import { useState } from 'react'
 import { Link, useParams, useNavigate } from '@tanstack/react-router'
 import {
@@ -211,7 +211,10 @@ export default function VoucherDetail() {
   const canAudit = !!userId && can('voucher:audit') && userId !== voucher.creator_id
   const canUnaudit = can('voucher:unaudit')
 
-  const issues = reviewIssues(voucher)
+  const issues = reviewActionIssues(voucher)
+  const auditStatus = (auditMutation.error as { response?: { status?: number } } | null)?.response?.status
+  const staleReview = auditMutation.variables?.id === voucher.id && (auditStatus === 412 || auditStatus === 428)
+  if (staleReview) issues.push(voucherError(auditMutation.error, '请重新加载并核对凭证版本'))
   const refreshing = isFetching || docs.isFetching
   if (docs.isError || (!docs.isLoading && !linkedDocuments?.items)) {
     issues.push('关联原始凭证加载失败')
@@ -221,9 +224,9 @@ export default function VoucherDetail() {
   const canApprove = !refreshing && !docs.isLoading && !issues.length
 
   function handleAudit() {
-    if (!canApprove || rejectMutation.isPending) return
+    if (!voucher || !canApprove || rejectMutation.isPending) return
     unauditMutation.reset()
-    auditMutation.mutate(voucherId)
+    auditMutation.mutate(voucher)
   }
 
   function handleUnaudit() {
@@ -405,7 +408,7 @@ export default function VoucherDetail() {
             type="button"
             className="shrink-0 rounded-md border bg-white px-3 py-2 disabled:opacity-50"
             disabled={refreshing}
-            onClick={() => { void refetch(); void docs.refetch() }}
+            onClick={() => { auditMutation.reset(); void refetch(); void docs.refetch() }}
           >
             重新加载
           </button>
@@ -495,7 +498,7 @@ export default function VoucherDetail() {
       )}
 
       {/* Audit mutation error */}
-      {auditMutation.isError && (
+      {auditMutation.isError && !staleReview && (
         <div className="mt-4 rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-600">
           {voucherError(auditMutation.error, '审核操作失败')}
         </div>

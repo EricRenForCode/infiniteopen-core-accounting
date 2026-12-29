@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.auxiliary import Counterparty
 from app.models.period import Period
@@ -31,7 +32,7 @@ async def test_auxiliary_opening_and_historical_cutoff(
     async def approve(vid):
         for action, headers in [("submit", auth_headers), ("audit", auth_headers_user2),
                                 ("post", auth_headers)]:
-            response = await client.post(f"/api/v1/vouchers/{vid}/{action}", headers=headers)
+            response = await voucher_action(client, f"/api/v1/vouchers/{vid}/{action}", headers=headers)
             assert response.status_code == 200, response.text
 
     async def post(period, day, amount, account=receivable, party=customer, draft=False):

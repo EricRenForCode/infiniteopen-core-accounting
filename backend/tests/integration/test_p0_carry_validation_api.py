@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.auxiliary import Counterparty, EntryAuxiliary
 from app.models.period import AccountBalance, CarryForward, CarryTemplate
@@ -26,7 +27,7 @@ async def _execute(client, headers, period_id, *templates):
 
 async def _approve(client, maker, reviewer, vid):
     for action, headers in [("submit", maker), ("audit", reviewer), ("post", maker)]:
-        response = await client.post(f"/api/v1/vouchers/{vid}/{action}", headers=headers)
+        response = await voucher_action(client, f"/api/v1/vouchers/{vid}/{action}", headers=headers)
         assert response.status_code == 200, response.text
 
 

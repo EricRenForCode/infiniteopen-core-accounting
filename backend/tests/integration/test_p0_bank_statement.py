@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import func, select
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.cashier import BankJournal
 from app.models.period import AccountBalance, Period
@@ -103,7 +104,7 @@ async def test_voucher_number_alone_does_not_identify_two_equal_postings(
     assert purchase.status_code == 201, purchase.text
     voucher = purchase.json()
     for action, headers in [("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)]:
-        result = await client.post(f"/api/v1/vouchers/{voucher['id']}/{action}", headers=headers)
+        result = await voucher_action(client, f"/api/v1/vouchers/{voucher['id']}/{action}", headers=headers)
         assert result.status_code == 200, result.text
     row = {"date": "2026-06-10", "debit": 100, "summary": "回款"}
     rejected = await client.post(f"{BANK}/import", headers=auth_headers, json={

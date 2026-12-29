@@ -6,6 +6,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select, text
 
+from tests.review import review_headers, voucher_action
 from app.models.account import Account
 from app.models.period import AccountBalance, Period
 
@@ -25,6 +26,9 @@ async def _race(engine, period_id, client, url, headers, other_headers, other_ac
           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
           AND mode = 'RowShareLock' AND cardinality(pg_blocking_pids(pid)) > 0
     """)
+    headers = await review_headers(client, url, headers)
+    if other_action == "post":
+        other_headers = await review_headers(client, url, other_headers)
     async with asyncio.timeout(10), asyncio.TaskGroup() as requests:
         async with engine.begin() as gate:
             await gate.execute(select(Period.id).where(Period.id == period_id).with_for_update())
@@ -56,11 +60,11 @@ async def test_two_posters_count_one_receipt_in_all_reports(
     url = f"/api/v1/vouchers/{created.json()['id']}"
     submitted = await client.post(f"{url}/submit", headers=auth_headers)
     assert submitted.status_code == 200, submitted.text
-    audited = await client.post(f"{url}/audit", headers=auth_headers_user2)
+    audited = await voucher_action(client, f"{url}/audit", headers=auth_headers_user2)
     assert audited.status_code == 200, audited.text
 
     await _race(engine, test_period.id, client, url, auth_headers, auth_headers_user2, "post")
-    assert (await client.post(f"{url}/post", headers=auth_headers)).status_code == 409
+    assert (await voucher_action(client, f"{url}/post", headers=auth_headers)).status_code == 409
 
     async def report(path):
         response = await client.get(f"/api/v1/{path}", params=params, headers=auth_headers)

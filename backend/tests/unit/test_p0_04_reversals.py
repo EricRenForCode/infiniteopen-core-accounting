@@ -8,6 +8,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import delete, select, text
 
+from tests.review import voucher_action
 from app.models.auxiliary import Department, EntryAuxiliary
 from app.models.period import Period
 from app.models.voucher import Voucher, VoucherEntry
@@ -23,7 +24,7 @@ async def _get(client, headers, path, **params):
 
 
 async def _transition(client, headers, voucher, action, expected=200):
-    response = await client.post(f"{VOUCHERS}/{voucher['id']}/{action}", headers=headers)
+    response = await voucher_action(client, f"{VOUCHERS}/{voucher['id']}/{action}", headers=headers)
     assert response.status_code == expected, response.text
     return response.json()
 

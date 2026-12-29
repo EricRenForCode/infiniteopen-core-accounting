@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.cashier import BankJournal, CashJournal
 from app.models.period import AccountBalance
@@ -51,9 +52,9 @@ async def post_receipt(client, creator, auditor, period, account, other):
     url = f"/api/v1/vouchers/{created.json()['id']}"
     submitted = await client.post(f"{url}/submit", headers=creator)
     assert submitted.status_code == 200, submitted.text
-    audited = await client.post(f"{url}/audit", headers=auditor)
+    audited = await voucher_action(client, f"{url}/audit", headers=auditor)
     assert audited.status_code == 200, audited.text
-    posted = await client.post(f"{url}/post", headers=creator)
+    posted = await voucher_action(client, f"{url}/post", headers=creator)
     assert posted.status_code == 200, posted.text
     return posted.json()
 
