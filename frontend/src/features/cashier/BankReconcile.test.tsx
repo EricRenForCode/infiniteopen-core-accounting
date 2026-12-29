@@ -42,7 +42,7 @@ function open() {
     { id: 'june', year: 2026, month: 6, status: 'open' },
     { id: 'may', year: 2026, month: 5, status: 'closed' },
   ] })
-  client.setQueryData(['accounts', 'tree'], [
+  client.setQueryData(['accounts', 'tree', true], [
     { id: 'funds', code: '1002', name: '银行存款', children: [], is_cash: true },
   ])
   render(<QueryClientProvider client={client}><BankReconcile /></QueryClientProvider>)

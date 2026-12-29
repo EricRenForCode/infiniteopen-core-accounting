@@ -2,15 +2,14 @@ from datetime import date
 
 import pytest
 
-from app.core.security import create_access_token
 from app.models.asset import FixedAsset, FixedAssetDepreciation
 from app.models.period import AccountBalance, CarryForward, CarryTemplate
 from app.models.voucher import Voucher
 
 
 @pytest.mark.asyncio
-async def test_period_details_scoped_to_month_and_token(
-    client, auth_headers, test_user, test_period, test_accounts, async_session,
+async def test_period_details_scoped_to_month_and_live_permissions(
+    client, auth_headers, limited_headers, test_user, test_period, test_accounts, async_session,
 ):
     assets = [
         FixedAsset(
@@ -34,9 +33,7 @@ async def test_period_details_scoped_to_month_and_token(
     ])
     await async_session.commit()
 
-    limited = create_access_token(
-        user_id=str(test_user.id), username=test_user.username, role="viewer", permissions=["ai:use"],
-    )
+    limited = await limited_headers("ai:use")
     for method, path in [("GET", "/carry-forward/check"), ("POST", "/ai/period/check")]:
         async def check(headers):
             res = await client.request(
@@ -54,7 +51,7 @@ async def test_period_details_scoped_to_month_and_token(
             f"{cash.code} {cash.name} · 贷 1,234.00 元",
             f"{liability.code} {liability.name} · 借 1,234.00 元",
         ]
-        redacted = await check({"Authorization": f"Bearer {limited}"})
+        redacted = await check(limited)
         assert redacted[3]["items"] == redacted[5]["items"] == []
         assert "5 项" in redacted[3]["detail"]
 

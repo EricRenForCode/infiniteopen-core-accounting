@@ -10,12 +10,11 @@ from alembic import command
 from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 
-from app.core.security import create_access_token
 from app.models.cashier import BankJournal, BankReconciliationMatch
 from app.models.period import Period
 from app.models.voucher import Voucher, VoucherEntry
 from app.services.bank_reconciliation import _match, bank_reconciliation_check
-from tests.integration.test_p0_10_migrations import _migrate
+from tests.integration.test_p0_10_migrations import _check_downgrade_guard, _migrate
 from tests.unit.test_p0_09_journals import (
     BANK, RECONCILE, bank_account, movement, post_receipt, scope,
 )
@@ -142,7 +141,7 @@ async def test_import_priority_and_release(client, auth_headers, auth_headers_us
 
 
 async def test_reject_wrong_scope_amount_direction_permission_and_closed_month(
-    client, auth_headers, ledger, async_session, test_period, test_user, draft_voucher,
+    client, auth_headers, ledger, async_session, test_period, limited_headers, draft_voucher,
 ):
     params, _ = ledger
     await submit(client, auth_headers, params, movement(date="2026-06-01"),
@@ -161,9 +160,9 @@ async def test_reject_wrong_scope_amount_direction_permission_and_closed_month(
          {"voucher_entry_id": str(draft_voucher.entries[0].id)}]:
         await run(client, auth_headers, {**pair, **change}, "/match", 409)
 
-    token = create_access_token(str(test_user.id), test_user.username, "finance_staff", [])
+    restricted = await limited_headers()
     for path in ("", "/match", "/unmatch"):
-        await run(client, {"Authorization": "Bearer " + token}, pair, path, 403)
+        await run(client, restricted, pair, path, 403)
     selected = await run(client, auth_headers, pair, "/match")
     assert selected["matched"][0]["source"] == "manual"  # same month, > 3 days
     test_period.status = "closed"
@@ -188,11 +187,19 @@ async def test_concurrent_claims_of_one_posting(engine, client, auth_headers, le
 
 
 async def test_populated_009_keeps_legacy_links_and_guards_downgrade(
-    engine, async_session, client, auth_headers, ledger,
+    engine, async_session, client, auth_headers, test_period, test_accounts, test_user, test_user2,
 ):
     if engine.dialect.name != "postgresql":
         pytest.skip("Requires PostgreSQL migrations")
-    params, voucher = ledger
+    from tests.conftest import _create_voucher
+
+    # Build a legacy posting without the immutable snapshots added in 017.
+    bank = await bank_account(async_session)
+    params = scope(bank, test_period)
+    voucher = await _create_voucher(
+        async_session, test_user, test_period, test_accounts[2], bank, "posted",
+        amount=Decimal("500"), auditor=test_user2, posted=True,
+    )
     await async_session.commit()
     async with engine.begin() as connection:
         await connection.run_sync(_migrate, command.downgrade, "009")
@@ -200,7 +207,7 @@ async def test_populated_009_keeps_legacy_links_and_guards_downgrade(
     # upgrading through the matching and original statement migrations.
     await async_session.execute(BankJournal.__table__.insert().values(
         date=date(2026, 6, 1), period_id=UUID(params["period_id"]), account_id=UUID(params["account_id"]),
-        debit=500, credit=0, balance=500, voucher_id=UUID(voucher["id"]), summary="历史收款",
+        debit=500, credit=0, balance=500, voucher_id=voucher.id, summary="历史收款",
     ))
     await async_session.commit()
     async with engine.begin() as connection:
@@ -210,4 +217,4 @@ async def test_populated_009_keeps_legacy_links_and_guards_downgrade(
     assert result["history"][0]["operator"] == "历史导入"
     with pytest.raises(DBAPIError, match="Cannot downgrade 010"):
         async with engine.begin() as connection:
-            await connection.run_sync(_migrate, command.downgrade, "009")
+            await connection.run_sync(_check_downgrade_guard, "010")

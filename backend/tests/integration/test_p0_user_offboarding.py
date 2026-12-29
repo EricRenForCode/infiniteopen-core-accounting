@@ -5,6 +5,7 @@ import asyncio
 import pytest
 from sqlalchemy import func, select, text
 
+from app.core.security import ROLE_PERMISSIONS
 from app.models.user import Role, User
 from tests.review import voucher_action
 
@@ -14,7 +15,7 @@ USERS = "/api/v1/admin/users"
 
 @pytest.fixture
 async def roles(async_session, test_user):
-    test_user.role = Role(name="admin", permissions={})
+    test_user.role = Role(name="admin", permissions={p: True for p in ROLE_PERMISSIONS["admin"]})
     staff = Role(name="finance_staff", permissions={"voucher:create": True})
     reader = Role(name="read_only", permissions={"ledger:read": True})
     async_session.add_all([staff, reader])
@@ -51,7 +52,8 @@ async def test_role_change_returns_new_role_and_requires_a_live_admin(
     # A previously issued token must not authorize another change.
     refused = await client.put(f"{USERS}/{test_user.id}", headers=auth_headers,
                                json={"role_id": str(test_user2.role_id)})
-    assert refused.status_code == 403
+    assert refused.status_code == 401
+    assert refused.json()["error"]["code"] == "SESSION_REVOKED"
 
 
 async def test_disabled_admin_and_delegated_user_do_not_replace_admin(
@@ -141,4 +143,5 @@ async def test_in_flight_draft_rechecks_maker_after_disable(
                     AND cardinality(pg_blocking_pids(pid)) > 0)
             """)):
                 await asyncio.sleep(0.01)
-    assert request.result().status_code == 403, request.result().text
+    assert request.result().status_code == 401, request.result().text
+    assert request.result().json()["error"]["code"] == "SESSION_REVOKED"

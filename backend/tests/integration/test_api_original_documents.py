@@ -9,12 +9,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import create_access_token
 from app.main import app
 from app.models.original_document import OriginalDocument
 from app.models.voucher import Voucher
 
-from tests.conftest import _create_test_period, _create_test_user
+from tests.conftest import _create_test_period
 
 pytestmark = pytest.mark.asyncio
 
@@ -71,17 +70,11 @@ async def test_upload_sanitizes_path_traversal(client, auth_headers):
     assert ".." not in doc["file_name"]
 
 
-async def test_upload_requires_permission(client, async_session: AsyncSession):
-    user = await _create_test_user(async_session, username="readonly1")
-    token = create_access_token(
-        user_id=str(user.id),
-        username=user.username,
-        role="finance_staff",
-        permissions=["report:read"],
-    )
+async def test_upload_requires_permission(client, limited_headers):
+    headers = await limited_headers("report:read")
     resp = await client.post(
         "/api/v1/original-documents/upload",
-        headers={"Authorization": f"Bearer {token}"},
+        headers=headers,
         files={"file": ("a.pdf", b"x", "application/pdf")},
     )
     assert resp.status_code == 403
@@ -112,18 +105,12 @@ async def test_list_and_filters(client, auth_headers):
     assert resp.json()["total"] == 2
 
 
-async def test_list_allows_report_reader(client, async_session: AsyncSession):
+async def test_list_allows_report_reader(client, limited_headers):
     """report:read alone (no voucher:create) can view the台账."""
-    user = await _create_test_user(async_session, username="readonly2")
-    token = create_access_token(
-        user_id=str(user.id),
-        username=user.username,
-        role="finance_staff",
-        permissions=["report:read"],
-    )
+    headers = await limited_headers("report:read")
     resp = await client.get(
         "/api/v1/original-documents",
-        headers={"Authorization": f"Bearer {token}"},
+        headers=headers,
     )
     assert resp.status_code == 200
 

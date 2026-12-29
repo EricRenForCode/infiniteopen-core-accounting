@@ -8,7 +8,6 @@ from sqlalchemy import event, select, update
 from sqlalchemy.orm import Session
 
 from app.core.audit import install_audit_listeners
-from app.core.security import create_access_token
 from app.models.account import Account
 from app.models.audit import AuditLog
 from app.models.auxiliary import Counterparty, Department, Individual, Project
@@ -293,7 +292,7 @@ async def test_legacy_missing_details_are_visible_but_never_guessed(
 
 
 async def test_all_dimensions_use_enabled_archives_under_existing_permissions(
-    client, test_user, async_session, customers, test_period, test_accounts,
+    client, limited_headers, async_session, customers, test_period, test_accounts,
 ):
     ar, a, _ = customers
     _, _, payable = test_accounts
@@ -303,13 +302,8 @@ async def test_all_dimensions_use_enabled_archives_under_existing_permissions(
     async_session.add_all([obj for _, _, obj in refs])
     await async_session.commit()
 
-    def token(*permissions):
-        jwt = create_access_token(user_id=str(test_user.id), username=test_user.username, role="staff",
-                                  permissions=list(permissions))
-        return {"Authorization": "Bearer " + jwt}
-
-    manager = token("account:manage")
-    reader = token("report:read", "ledger:read")
+    manager = await limited_headers("account:manage")
+    reader = await limited_headers("report:read", "ledger:read")
     entries = _entries(ar, payable)
     entries[0]["details"] = [_lot(a, auxiliaries={kind: str(obj.id) for kind, _, obj in refs})]
     assert (await client.put(_openings(test_period.id), headers=reader, json={"entries": entries})).status_code == 403

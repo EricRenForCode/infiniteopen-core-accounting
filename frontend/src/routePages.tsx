@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import VoucherForm from '@/features/vouchers/VoucherForm'
 import api from '@/lib/api'
 import { demoEnabled } from '@/demo/mode'
@@ -9,9 +10,12 @@ import type { Permission } from '@/lib/constants'
 export function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(() =>
+    sessionStorage.getItem('session_revoked') ? '您的账户权限已变更，请重新登录。' : '',
+  )
   const [loading, setLoading] = useState(false)
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const setUser = useUserStore((s) => s.setUser)
 
   async function handleSubmit(e: FormEvent) {
@@ -27,6 +31,8 @@ export function LoginPage() {
     try {
       const { data } = await api.post('/auth/login', { username, password })
 
+      queryClient.clear()
+      sessionStorage.removeItem('session_revoked')
       localStorage.setItem('access_token', data.tokens.access_token)
       localStorage.setItem('refresh_token', data.tokens.refresh_token)
 

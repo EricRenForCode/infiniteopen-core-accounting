@@ -35,7 +35,6 @@ from app.models.user import User
 from app.models.voucher import Voucher, VoucherEntry, VoucherRejection
 from app.models.period import Period
 from app.models.account import Account
-from app.models.system_param import SystemParam
 from app.models.auxiliary import EntryAuxiliary
 from app.models.original_document import OriginalDocument
 from app.schemas.common import PaginatedResponse
@@ -54,6 +53,7 @@ from app.schemas.voucher import (
 from app.services.document_drafts import require_draft_maker
 from app.services.document_duplicates import check_document_link
 from app.services.voucher_export import XLSX, export_entries
+from app.services.voucher_header import freeze_print_header, print_header
 from app.services.voucher_numbering import (
     MAX_VOUCHER_NO_LENGTH,
     lock_period_for_write,
@@ -96,7 +96,8 @@ def _entry_to_response(entry: VoucherEntry) -> VoucherEntryResponse:
         account={
             "id": str(account.id),
             "code": account.code,
-            "name": account.name,
+            "name": entry.account_name,
+            "quantity_unit": entry.quantity_unit,
             "dc_type": account.dc_type,
             "is_quantity": bool(account.is_quantity),
             "aux_types": account.aux_types or [],
@@ -148,15 +149,16 @@ def _review_version(v: Voucher) -> str:
     entries = [
         (
             e.row_number, e.id, e.account_id, e.summary, amount(e.debit_amount), amount(e.credit_amount),
-            amount(e.quantity), amount(e.price),
+            amount(e.quantity), amount(e.price), e.account.code, e.account_name, e.quantity_unit,
+            bool(e.account.is_quantity), sorted(e.account.aux_types or []),
             sorted(auxiliary_identity(a) for a in e.auxiliaries),
         )
         for e in v.entries
     ]
     snapshot = (
         v.id, v.voucher_no, v.period_id, v.date, v.status, _review_timestamp(v.updated_at),
-        v.creator_id, v.auditor_id, v.attachments, v.source, v.reversed_voucher_id,
-        sorted(entries), sorted(doc.id for doc in v.original_documents),
+        v.creator_id, v.creator_name, v.auditor_id, v.auditor_name, v.attachments, v.source, v.reversed_voucher_id,
+        v.company_name_snapshot, v.currency_snapshot, sorted(entries), sorted(doc.id for doc in v.original_documents),
     )
     return hashlib.sha256(json.dumps(snapshot, default=str, separators=(",", ":")).encode()).hexdigest()
 
@@ -183,9 +185,9 @@ def _voucher_to_response(v: Voucher) -> VoucherResponse:
         attachments=v.attachments,
         status=v.status,
         creator_id=v.creator_id,
-        creator_name=v.creator.display_name if v.creator else None,
+        creator_name=v.creator_name,
         auditor_id=v.auditor_id,
-        auditor_name=v.auditor.display_name if v.auditor else None,
+        auditor_name=v.auditor_name,
         posted_at=v.posted_at,
         source=v.source,
         reversed_voucher_id=v.reversed_voucher_id,
@@ -204,6 +206,9 @@ def _review_load_options():
     auxiliaries = selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries)
     return (
         selectinload(Voucher.original_documents).load_only(OriginalDocument.id),
+        selectinload(Voucher.creator).load_only(User.display_name),
+        selectinload(Voucher.auditor).load_only(User.display_name),
+        selectinload(Voucher.entries).selectinload(VoucherEntry.account),
         auxiliaries.selectinload(EntryAuxiliary.department),
         auxiliaries.selectinload(EntryAuxiliary.individual),
         auxiliaries.selectinload(EntryAuxiliary.counterparty),
@@ -216,9 +221,6 @@ def _voucher_load_options():
     return (
         *_review_load_options(),
         selectinload(Voucher.rejections),
-        selectinload(Voucher.creator).load_only(User.display_name),
-        selectinload(Voucher.auditor).load_only(User.display_name),
-        selectinload(Voucher.entries).selectinload(VoucherEntry.account),
     )
 
 
@@ -392,9 +394,12 @@ async def create_voucher(
         attachments=body.attachments,
         status="submitted" if body.submit_for_review else "draft",
         creator_id=current_user.id,
+        creator_name_snapshot=current_user.display_name if body.submit_for_review else None,
         source="document" if body.original_document_id is not None else "manual",
         entries=[new_voucher_entry(entry) for entry in body.entries],
     )
+    if body.submit_for_review:
+        await freeze_print_header(db, voucher)
     await save_numbered_voucher(db, period, voucher)
     if body.original_document_id is not None:
         # Do not send a voucher for review if its supporting document failed
@@ -458,13 +463,7 @@ def _can_retry_deleted_reversal(linked) -> bool:
     )
 
 
-@router.get("/{voucher_id}", response_model=VoucherDetailResponse, response_model_exclude_unset=True)
-async def get_voucher(
-    voucher_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> VoucherResponse:
-    """Get voucher detail with entries and auxiliary核算 references."""
+async def _get_voucher_record(db: AsyncSession, voucher_id: UUID) -> Voucher:
     result = await db.execute(
         select(Voucher)
         .options(*_voucher_load_options())
@@ -473,7 +472,17 @@ async def get_voucher(
     voucher = result.unique().scalar_one_or_none()
     if not voucher:
         raise HTTPException(status_code=404, detail="凭证不存在")
+    return voucher
 
+
+@router.get("/{voucher_id}", response_model=VoucherDetailResponse, response_model_exclude_unset=True)
+async def get_voucher(
+    voucher_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> VoucherResponse:
+    """Get voucher detail with entries and auxiliary核算 references."""
+    voucher = await _get_voucher_record(db, voucher_id)
     detail = _voucher_to_response(voucher)
     if voucher.status == "reversed" and _can_retry_deleted_reversal(await _reversal_links(db, voucher.id)):
         return VoucherDetailResponse(**detail.model_dump(), retry_deleted_reversal=True)
@@ -518,6 +527,9 @@ async def update_voucher(
     await _validate_draft(db, period, voucher_date, entries, reversal=voucher.reversed_voucher_id is not None)
     voucher.date = voucher_date
     voucher.status = "submitted" if body.submit_for_review else "draft"
+    voucher.creator_name_snapshot = current_user.display_name if body.submit_for_review else None
+    if body.submit_for_review:
+        await freeze_print_header(db, voucher)
     if body.attachments is not None:
         voucher.attachments = body.attachments
     if body.entries is not None:
@@ -575,6 +587,8 @@ async def submit_voucher(
     _require_editable(voucher, period, current_user)
     await _validate_locked_voucher(db, voucher, period)
     voucher.status = "submitted"
+    voucher.creator_name_snapshot = current_user.display_name
+    await freeze_print_header(db, voucher)
     return await _commit_review_change(db, voucher)
 
 
@@ -599,6 +613,8 @@ async def reject_voucher(
     voucher, period = await _lock_voucher_for_transition(db, voucher_id)
     _require_reviewable(voucher, period, current_user)
     voucher.status = "rejected"
+    voucher.creator_name_snapshot = None
+    voucher.company_name_snapshot = voucher.currency_snapshot = None
     db.add(VoucherRejection(
         voucher_id=voucher.id,
         reviewer_id=current_user.id,
@@ -624,7 +640,7 @@ async def audit_voucher(
     await _validate_locked_voucher(db, voucher, period)
     _require_review_version(voucher, if_match)
 
-    creator_name = await db.scalar(select(User.display_name).where(User.id == voucher.creator_id))
+    creator_name = voucher.creator_name
     if not (creator_name or "").strip() or not current_user.display_name.strip():
         raise HTTPException(status_code=409, detail="制单人或审核人姓名缺失，请先完善人员资料")
     if voucher.source == "document" and not await db.scalar(
@@ -634,6 +650,11 @@ async def audit_voucher(
 
     voucher.status = "audited"
     voucher.auditor_id = current_user.id
+    await freeze_print_header(db, voucher)
+    voucher.creator_name_snapshot = creator_name
+    voucher.auditor_name_snapshot = current_user.display_name
+    for entry in voucher.entries:
+        entry.freeze_account(entry.account)
     return await _commit_review_change(db, voucher)
 
 
@@ -663,6 +684,10 @@ async def unaudit_voucher(
     # 4. Revert status and clear auditor
     voucher.status = "draft"
     voucher.auditor_id = None
+    voucher.creator_name_snapshot = voucher.auditor_name_snapshot = None
+    voucher.company_name_snapshot = voucher.currency_snapshot = None
+    for entry in voucher.entries:
+        entry.account_name_snapshot = entry.quantity_unit_snapshot = None
     return await _commit_review_change(db, voucher)
 
 
@@ -709,6 +734,9 @@ async def post_voucher(
     # Validate before mutating either side of the reversal or any balances.
     await _validate_locked_voucher(db, voucher, period)
     _require_review_version(voucher, if_match)
+    for entry in voucher.entries:
+        if entry.account_name != entry.account.name or entry.quantity_unit != entry.account.quantity_unit:
+            raise HTTPException(status_code=412, detail="科目资料与审核时不一致，请撤销审核后重新核对")
     if voucher.reversed_voucher_id is not None:
         original = await _lock_reversal_original(db, period, voucher.reversed_voucher_id, voucher)
         original.status = "reversed"
@@ -717,6 +745,13 @@ async def post_voucher(
     now = dt.now(timezone.utc)
     voucher.status = "posted"
     voucher.posted_at = now
+    # Retain identities on pre-snapshot imports as well.
+    await freeze_print_header(db, voucher)
+    voucher.creator_name_snapshot = voucher.creator_name
+    voucher.auditor_name_snapshot = voucher.auditor_name
+    for entry in voucher.entries:
+        if entry.account_name_snapshot is None:
+            entry.freeze_account(entry.account)
 
     # 6. Aggregate entries by account_id (reduce row-lock count)
     account_totals: dict[UUID, dict[str, Decimal]] = {}
@@ -925,11 +960,9 @@ async def print_voucher(
     _: bool = Depends(require_permission("report:export")),
 ) -> VoucherPrintResponse:
     """Return a current, non-deleted voucher ready for the single-voucher print layout."""
-    voucher = await get_voucher(voucher_id, db, current_user)
-    settings = dict((await db.execute(
-        select(SystemParam.key, SystemParam.value)
-        .where(SystemParam.key.in_(("company_name", "base_currency")))
-    )).all())
+    record = await _get_voucher_record(db, voucher_id)
+    company_name, currency = await print_header(db, record)
+    voucher = _voucher_to_response(record)
     original_no = None
     if voucher.reversed_voucher_id:
         original_no = await db.scalar(select(Voucher.voucher_no).where(
@@ -938,8 +971,8 @@ async def print_voucher(
     response.headers["Cache-Control"] = "private, no-store"
     return VoucherPrintResponse(
         **voucher.model_dump(),
-        company_name=settings.get("company_name") or None,
-        currency=settings.get("base_currency") or "CNY",
+        company_name=company_name,
+        currency=currency,
         total_debit=sum((entry.debit_amount for entry in voucher.entries), Decimal("0")),
         total_credit=sum((entry.credit_amount for entry in voucher.entries), Decimal("0")),
         reversed_voucher_no=original_no,

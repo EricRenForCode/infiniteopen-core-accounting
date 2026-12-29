@@ -17,6 +17,7 @@ interface AccountPickerProps {
   value?: string
   onChange: (account: AccountTreeNode) => void
   disabled?: boolean
+  includeDisabled?: boolean
   excludeIds?: string[]
   filter?: (account: AccountTreeNode) => boolean
   placeholder?: string
@@ -57,6 +58,7 @@ export function AccountPicker({
   value,
   onChange,
   disabled = false,
+  includeDisabled = false,
   excludeIds,
   filter,
   placeholder = '选择科目...',
@@ -112,9 +114,11 @@ export function AccountPicker({
   }, [open, updateCoords])
 
   const { data: tree = [] } = useQuery<AccountTreeNode[]>({
-    queryKey: ['accounts', 'tree'],
+    queryKey: includeDisabled ? ['accounts', 'tree', true] : ['accounts', 'tree'],
     queryFn: async () => {
-      const { data } = await api.get('/accounts/tree')
+      const { data } = await api.get('/accounts/tree', {
+        params: includeDisabled ? { include_disabled: true } : undefined,
+      })
       return normalizeAccountTree(data)
     },
     staleTime: 5 * 60 * 1000,
@@ -143,26 +147,19 @@ export function AccountPicker({
     })
   }
 
-  const shouldShow = (node: AccountTreeNode): boolean => {
-    if (excludeIds?.includes(node.id)) return false
-    if (filter && !filter(node)) return false
-    if (!search) return true
-    return (
-      node.code.includes(search) ||
-      node.name.toLowerCase().includes(search.toLowerCase()) ||
-      node.code.replace(/-/g, '').includes(search.replace(/-/g, ''))
-    )
-  }
+  const renderNode = (node: AccountTreeNode, depth: number, parentMatches = false): React.ReactNode => {
+    // A filtered parent only opens its branch. Never pass it to onChange
+    // just because it has a selectable child.
+    const matches = parentMatches || !search || node.code.includes(search)
+      || node.name.toLowerCase().includes(search.toLowerCase())
+      || node.code.replace(/-/g, '').includes(search.replace(/-/g, ''))
+    const selectable = matches && !excludeIds?.includes(node.id) && (!filter || filter(node))
+    const children = node.children.map(child => renderNode(child, depth + 1, matches)).filter(Boolean)
+    const hasChildren = children.length > 0
+    if (!selectable && !hasChildren) return null
 
-  const renderNode = (node: AccountTreeNode, depth: number): React.ReactNode => {
-    if (!shouldShow(node)) {
-      // Still render children if they match
-      const hasMatchingChildren = node.children.some((c) => shouldShow(c) || c.children.length > 0)
-      if (!hasMatchingChildren) return null
-    }
-
-    const hasChildren = node.children.length > 0
-    const isExpanded = expandedIds.has(node.id)
+    // Searching opens matching branches by default. The toggle still works.
+    const isExpanded = search ? !expandedIds.has(node.id) : expandedIds.has(node.id)
     const isSelected = value === node.id
     const indent = depth * 20
 
@@ -175,7 +172,12 @@ export function AccountPicker({
             isSelected && 'bg-blue-50 text-accent font-medium',
           )}
           style={{ paddingLeft: `${8 + indent}px` }}
+          aria-expanded={hasChildren ? isExpanded : undefined}
           onClick={() => {
+            if (!selectable) {
+              toggleExpand(node.id)
+              return
+            }
             onChange(node)
             setOpen(false)
           }}
@@ -197,9 +199,9 @@ export function AccountPicker({
             {node.code}
           </span>
           <span className="truncate">{node.name}</span>
+          {node.is_enabled === false && <span className="text-xs text-muted-foreground">（已停用）</span>}
         </button>
-        {hasChildren && isExpanded &&
-          node.children.map((child) => renderNode(child, depth + 1))}
+        {isExpanded && children}
       </div>
     )
   }
@@ -223,7 +225,7 @@ export function AccountPicker({
             <span className="font-mono text-xs text-muted-foreground mr-2">
               {selectedAccount.code}
             </span>
-            <span>{selectedAccount.name}</span>
+            <span>{selectedAccount.name}{selectedAccount.is_enabled === false && '（已停用）'}</span>
           </>
         ) : (
           placeholder
@@ -248,7 +250,10 @@ export function AccountPicker({
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value)
+                  setExpandedIds(new Set())
+                }}
                 placeholder="搜索科目编码/名称..."
                 className="w-full rounded border px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-accent"
                 autoFocus

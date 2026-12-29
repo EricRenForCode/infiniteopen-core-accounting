@@ -1,3 +1,4 @@
+import { EntryQuantity } from './EntryQuantity'
 import { isDemo } from '@/demo/mode'
 import { DemoVoucherActions } from './DemoVoucherActions'
 import { FormalVoucherActions } from './FormalVoucherActions'
@@ -47,6 +48,7 @@ function EntryRow({ entry }: { entry: VoucherEntry }) {
         <td className="px-3 py-2.5 text-sm">
           <span className="font-mono text-xs text-muted-foreground mr-1.5">{entry.account?.code || '—'}</span>
           <span>{entry.account?.name || '科目资料缺失'}</span>
+          <EntryQuantity entry={entry} />
         </td>
         <td className="px-3 py-2.5 text-sm">{entry.summary}</td>
         <td className="px-3 py-2.5 text-right text-sm font-mono">

@@ -196,13 +196,15 @@ async def write_journal(
             .with_for_update()
         )).all()
 
-    result = (await db.execute(
-        select(Account, Account.children.any()).where(Account.id == account_id)
-        .with_for_update(of=Account).execution_options(populate_existing=True)
-    )).one_or_none()
-    if not result:
+    account = await db.scalar(
+        select(Account).where(Account.id == account_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if not account:
         raise HTTPException(404, "科目不存在")
-    account, is_parent = result
+    # A child may have been committed while we waited for its parent's lock.
+    # Query it in a fresh statement, after acquiring that lock.
+    is_parent = await db.scalar(select(exists().where(Account.parent_id == account_id)))
     if not account.is_enabled or not account.is_cash or is_parent:
         raise HTTPException(400, "请选择启用的现金或银行末级科目")
 

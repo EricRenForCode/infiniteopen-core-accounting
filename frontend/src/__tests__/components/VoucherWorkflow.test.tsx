@@ -31,7 +31,7 @@ const initial = {
   status: 'draft', rejections: [], created_at: '2026-06-09T05:00:00Z',
   entries: [
     {
-      id: '1', row_number: 1, account_id: 'expense', account: { ...accounts[0], aux_types: ['部门'] },
+      id: '1', row_number: 1, account_id: 'expense', account: { ...accounts[0], aux_types: ['部门'], quantity_unit: '件' },
       summary: '交通费', debit_amount: '20.00', credit_amount: '0.00', quantity: '2.0000', price: '10.0000',
       auxiliaries: [{ id: 'aux1', aux_type: '部门', department: { id: 'd1', name: '财务部' } }],
     },
@@ -109,6 +109,12 @@ describe('凭证送审和退回', () => {
       submit_for_review: false,
       entries: expect.arrayContaining([expect.objectContaining({ summary: '交通费 明细补录' })]),
     }))
+  })
+
+  it('审核预览使用分录快照中的数量单位和单价', async () => {
+    openPage('reviewer', 'submitted')
+    expect((await screen.findAllByText('数量 2.0000 件')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('单价 10.0000').length).toBeGreaterThan(0)
   })
 
   it('审核人不能审批或修改未送审的草稿', async () => {

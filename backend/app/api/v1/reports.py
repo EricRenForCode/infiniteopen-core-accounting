@@ -22,8 +22,9 @@ from decimal import Decimal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import CTE
 
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
@@ -886,6 +887,23 @@ def _balance_sheet_line(kind: str, code: str) -> str:
     raise HTTPException(status_code=409, detail=f"科目 {code} 的类型无法归入资产负债表，请核对科目类型")
 
 
+def _statement_groups(standard: ColumnElement, kinds: tuple[str, ...]) -> CTE:
+    """Inherit the first recognized line along each branch, including disabled detail codes."""
+    from sqlalchemy import func
+
+    from app.models.account import Account
+
+    groups = (
+        select(Account.id, standard.label("line"))
+        .where(Account.parent_id.is_(None), Account.type.in_(kinds))
+        .cte(recursive=True)
+    )
+    return groups.union(
+        select(Account.id, func.coalesce(groups.c.line, standard))
+        .join(groups, Account.parent_id == groups.c.id)
+    )
+
+
 @statement_router.get("/balance-sheet", response_model=BalanceSheetResponse)
 async def balance_sheet(
     period_id: UUID = Query(...),
@@ -912,10 +930,26 @@ async def balance_sheet(
     metadata = await report_period(db, period)
     await ensure_statement_types(db, {period_id})
 
+    # Only recognized prefixes of this type may determine a descendant's line.
+    from sqlalchemy import case, func, or_
+
+    prefix = func.substr(AccountModel.code, 1, 4)
+    kinds = ("asset", "liability", "equity")
+    recognized = or_(*(
+        (AccountModel.type == kind) & prefix.in_([code for k, code in _BALANCE_SHEET_PREFIXES if k == kind])
+        for kind in kinds
+    ))
+    groups = _statement_groups(case((recognized, prefix)), kinds)
+
     # Only snapshots have amounts. Retired accounts still contribute on both dates.
     rows = await db.execute(
-        select(AccountModel.type, AccountModel.code, AccountBalance, is_profit_account(include_distribution=True))
+        select(
+            AccountModel.type, func.coalesce(groups.c.line, AccountModel.code),
+            AccountBalance, is_profit_account(include_distribution=True),
+        )
+        .select_from(AccountModel)
         .join(AccountBalance, AccountBalance.account_id == AccountModel.id)
+        .outerjoin(groups, groups.c.id == AccountModel.id)
         .where(AccountBalance.period_id == period_id)
     )
     lines = {
@@ -1086,15 +1120,7 @@ def _income_activity(period_ids: set[UUID], december_ids: set[UUID]):
     prefixes = [key for section in _INCOME_SECTIONS.values() for key in section if key.isdecimal()]
     prefix = func.substr(Account.code, 1, 4)
     standard = case((prefix.in_(prefixes), prefix))
-    groups = (
-        select(Account.id, standard.label("line"))
-        .where(Account.parent_id.is_(None), Account.type.in_(("revenue", "expense")))
-        .cte("income_groups", recursive=True)
-    )
-    groups = groups.union(
-        select(Account.id, func.coalesce(groups.c.line, standard))
-        .join(groups, Account.parent_id == groups.c.id)
-    )
+    groups = _statement_groups(standard, ("revenue", "expense"))
 
     # Read snapshots and adjustments in one statement so a concurrent carry
     # cannot appear on only one side. Preserve activity from snapshot-only data.

@@ -75,6 +75,13 @@ def _json_safe(val: Any) -> Any:
     return val
 
 
+def safe_audit_values(values: dict | None) -> dict | None:
+    """Omit credential hashes from new records and historical API responses."""
+    if not values or "password_hash" not in values:
+        return values
+    return {key: value for key, value in values.items() if key != "password_hash"}
+
+
 def _serialize_instance(instance: Any) -> dict[str, Any]:
     """Serialize a SQLAlchemy model instance to a dict for audit logging.
 
@@ -140,8 +147,8 @@ def _write_audit_log(
         action=action,
         resource_type=table_name,
         resource_id=resource_id,
-        new_values=new_values if action in ("INSERT", "UPDATE") else None,
-        old_values=old_values,
+        new_values=safe_audit_values(new_values) if action in ("INSERT", "UPDATE") else None,
+        old_values=safe_audit_values(old_values),
         ip_address=session.info.get("audit_client_ip"),
     )
     session.add(audit_entry)

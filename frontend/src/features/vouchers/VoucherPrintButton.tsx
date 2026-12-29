@@ -1,3 +1,4 @@
+import { EntryQuantity } from './EntryQuantity'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Printer } from 'lucide-react'
@@ -62,8 +63,7 @@ function PrintPreview({ record, close }: { record: PrintVoucher; close: () => vo
                 <td>
                   {entry.account?.code} {entry.account?.name ?? '科目资料缺失'}
                   {entry.auxiliaries.map(aux => <div key={aux.id}>{aux.aux_type}&emsp;{auxiliaryName(aux)}</div>)}
-                  {entry.quantity != null && <div>数量&emsp;{entry.quantity}</div>}
-                  {entry.price != null && <div>单价&emsp;{entry.price}</div>}
+                  <EntryQuantity entry={entry} />
                 </td>
                 <td className="amount">{fen(entry.debit_amount) ? yuan(fen(entry.debit_amount)) : ''}</td>
                 <td className="amount">{fen(entry.credit_amount) ? yuan(fen(entry.credit_amount)) : ''}</td>

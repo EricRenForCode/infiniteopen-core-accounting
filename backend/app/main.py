@@ -81,7 +81,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Correlation-ID"],
+    expose_headers=["X-Correlation-ID", "X-Session-Revoked"],
 )
 
 # ── Rate Limiting Middleware (§4 / P5) ────────────────────────

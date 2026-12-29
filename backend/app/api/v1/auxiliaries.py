@@ -16,13 +16,12 @@ from itertools import chain
 from typing import Type
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import auth_scheme, get_current_user, require_permission, verify_token
+from app.core.security import get_current_user, get_user_permissions, require_permission
 from app.models.account import Account
 from app.models.auxiliary import (
     Counterparty,
@@ -75,13 +74,8 @@ class AuxiliaryOption(BaseModel):
     name: str
 
 
-async def _can_select_auxiliaries(
-    credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
-) -> bool:
-    payload = verify_token(credentials.credentials)
-    if payload is None:
-        raise HTTPException(401, "Invalid token")
-    if not {"voucher:create", "account:manage"}.intersection(payload.get("permissions", [])):
+async def _can_select_auxiliaries(user: User = Depends(get_current_user)) -> bool:
+    if not {"voucher:create", "account:manage"}.intersection(get_user_permissions(user)):
         raise HTTPException(403, "选择辅助档案需要制单或科目管理权限")
     return True
 

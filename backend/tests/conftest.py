@@ -75,7 +75,7 @@ PG_UUID.bind_processor = _sqlite_uuid_bind_processor
 # ── Imports ──────────────────────────────────────────────────
 
 from app.core.database import get_ai_readonly_db, get_db
-from app.core.security import create_access_token, hash_password
+from app.core.security import create_access_token, get_user_permissions, hash_password
 from app.main import app
 from app.models.base import Base
 from app.models.account import Account
@@ -293,21 +293,37 @@ async def test_user(async_session: AsyncSession) -> User:
 async def test_user2(async_session: AsyncSession) -> User:
     return await _create_test_user(async_session, username="testuser2", display_name="Test User 2")
 
-@pytest_asyncio.fixture
-async def auth_headers(async_session: AsyncSession) -> dict:
-    user = await _create_test_user(async_session)
-    role = await _create_test_role(async_session)
-    perms = list((role.permissions or {}).keys())
-    token = create_access_token(user_id=str(user.id), username=user.username, role=role.name, permissions=perms)
+async def _headers_for(db: AsyncSession, user: User) -> dict[str, str]:
+    await db.refresh(user, attribute_names=["role"])
+    token = create_access_token(
+        user_id=str(user.id), username=user.username, role=user.role.name,
+        permissions=get_user_permissions(user), auth_version=user.auth_version,
+    )
     return {"Authorization": f"Bearer {token}"}
 
+
 @pytest_asyncio.fixture
-async def auth_headers_user2(async_session: AsyncSession) -> dict:
-    user = await _create_test_user(async_session, username="testuser2", display_name="Test User 2")
-    role = await _create_test_role(async_session)
-    perms = list((role.permissions or {}).keys())
-    token = create_access_token(user_id=str(user.id), username=user.username, role=role.name, permissions=perms)
-    return {"Authorization": f"Bearer {token}"}
+async def auth_headers(async_session: AsyncSession, test_user: User) -> dict:
+    return await _headers_for(async_session, test_user)
+
+
+@pytest_asyncio.fixture
+async def auth_headers_user2(async_session: AsyncSession, test_user2: User) -> dict:
+    return await _headers_for(async_session, test_user2)
+
+
+@pytest.fixture
+def limited_headers(async_session: AsyncSession):
+    """Create a real user and role with only the requested permissions."""
+    async def issue(*permissions: str) -> dict[str, str]:
+        name = f"limited-{uuid.uuid4().hex}"
+        role = Role(name=name, permissions={p: True for p in permissions})
+        user = User(username=name, display_name=name, role=role, password_hash="unused")
+        async_session.add(user)
+        await async_session.commit()
+        return await _headers_for(async_session, user)
+
+    return issue
 
 
 # ── Domain Fixtures ───────────────────────────────────────────

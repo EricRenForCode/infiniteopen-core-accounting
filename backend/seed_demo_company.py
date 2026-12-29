@@ -28,6 +28,7 @@ from app.models.cashier import BankJournal, CashJournal
 from app.models.period import AccountBalance, Period
 from app.models.user import Role, User
 from app.models.voucher import Voucher, VoucherEntry
+from app.services.voucher_header import freeze_print_header
 
 
 DEMO_SOURCE = "demo_seed"
@@ -274,10 +275,13 @@ async def create_voucher(
         status="posted",
         creator_id=creator.id,
         auditor_id=auditor.id,
+        creator_name_snapshot=creator.display_name,
+        auditor_name_snapshot=auditor.display_name,
         posted_at=datetime.now(timezone.utc),
         source=DEMO_SOURCE,
         ai_conversation={"demo": True, "scenario": "small_business_mvp"},
     )
+    await freeze_print_header(db, voucher)
     db.add(voucher)
     await db.flush()
 
@@ -294,6 +298,7 @@ async def create_voucher(
             quantity=item.get("quantity"),
             price=item.get("price"),
         )
+        entry.freeze_account(account)
         db.add(entry)
         await db.flush()
         for aux in item.get("auxiliaries", []):

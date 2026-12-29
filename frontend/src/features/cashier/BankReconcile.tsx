@@ -197,7 +197,7 @@ function ReconcileScope({ accountId, onAccount, period }: {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-2xl font-bold">银行对账</h2>
         <div className="flex flex-wrap items-center gap-3">
-          <JournalFilters required accountId={accountId} periodId={periodId}
+          <JournalFilters reconciliation accountId={accountId} periodId={periodId}
             onAccount={onAccount}
             onPeriod={next => { if (next) selectPeriod(next.id) }} />
           <button onClick={() => run()} disabled={!accountId || !periodId || recon.isPending}
@@ -213,7 +213,7 @@ function ReconcileScope({ accountId, onAccount, period }: {
       </p>
       {error && !dialog && <p role="alert" className="text-sm text-red-700">{error}。请核实后重新对账。</p>}
       {recon.isIdle && (
-        <p className="rounded-lg border bg-card px-4 py-12 text-center text-muted-foreground">请选择银行科目和会计期间开始对账</p>
+        <p className="rounded-lg border bg-card px-4 py-12 text-center text-muted-foreground">请选择末级银行账户和会计期间开始对账</p>
       )}
       {data && (
         <>

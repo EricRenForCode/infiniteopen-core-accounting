@@ -3,7 +3,6 @@
 import pytest
 from sqlalchemy import select
 
-from app.core.security import create_access_token
 from app.models.account import Account
 from app.models.period import AccountBalance, CarryForward, Period
 from tests.integration.test_p0_06_income_api import _audit_and_post, _post
@@ -39,11 +38,11 @@ async def books(client, auth_headers, auth_headers_user2, test_accounts, async_s
             assert res.status_code == 200, res.text
             return res.json()["executed"]
 
-        async def check(self, expected, token=None):
-            method, path = ("POST", "ai/period/check") if token else ("GET", "carry-forward/check")
+        async def check(self, expected, limited=None):
+            method, path = ("POST", "ai/period/check") if limited else ("GET", "carry-forward/check")
             res = await client.request(
                 method, "/api/v1/" + path, params={"period_id": str(test_period.id)},
-                headers={"Authorization": f"Bearer {token}"} if token else auth_headers,
+                headers=limited or auth_headers,
             )
             assert res.status_code == 200, res.text
             report = res.json()
@@ -63,7 +62,7 @@ async def books(client, auth_headers, auth_headers_user2, test_accounts, async_s
     return Books()
 
 
-async def test_post_after_carry_requires_rerun_even_after_successful_check(books, async_session, test_user):
+async def test_post_after_carry_requires_rerun_even_after_successful_check(books, async_session, limited_headers):
     await books.sale(800)
     template = await books.template()
     assert await books.carry(template) == 1
@@ -72,9 +71,7 @@ async def test_post_after_carry_requires_rerun_even_after_successful_check(books
     await books.close(409)
     pending = await books.check("fail")
     assert "100.00 元" in pending[0]
-    limited = create_access_token(
-        user_id=str(test_user.id), username=test_user.username, role="viewer", permissions=["ai:use"],
-    )
+    limited = await limited_headers("ai:use")
     assert "100.00" not in str(await books.check("fail", limited))
     assert await books.carry(template) == 1
     assert await books.carry(template) == 0

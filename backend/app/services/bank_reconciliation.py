@@ -103,16 +103,24 @@ async def _load(
         .order_by(BankReconciliationMatch.matched_at, BankReconciliationMatch.id)
     )
     if account_id:
+        # A parent has no aggregate journal. Read after the account lock in
+        # run_reconciliation so a newly committed child is also visible.
+        if await db.scalar(select(Account.id).where(Account.parent_id == account_id).limit(1)):
+            raise HTTPException(400, "银行对账只支持末级科目，请展开上级科目后选择具体账户")
         links = links.where(BankJournal.account_id == account_id)
         balances = balances.where(Account.id == account_id)
         statements = statements.where(BankJournal.account_id == account_id)
         postings = postings.where(VoucherEntry.account_id == account_id)
     else:
-        # is_cash also marks physical cash. Include standard bank accounts even
-        # when a statement is missing, plus custom accounts with a bank history.
-        is_bank = or_(
+        # is_cash also marks physical cash. Local codes like ICBC01 inherit
+        # their bank branch even before a statement arrives or after retirement.
+        banks = select(Account.id).where(or_(
             Account.code.startswith("1002"),
             Account.is_cash.is_(True) & Account.name.contains("银行"),
+        )).cte(recursive=True)
+        banks = banks.union(select(Account.id).join(banks, Account.parent_id == banks.c.id))
+        is_bank = or_(
+            Account.id.in_(select(banks.c.id)),
             Account.id.in_(select(BankJournal.account_id)),
         )
         postings = postings.where(is_bank)
