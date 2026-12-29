@@ -12,6 +12,7 @@ from openpyxl import load_workbook
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.period import AccountBalance, Period
 
@@ -36,7 +37,7 @@ async def test_closed_flows_and_export_ignore_live_flag_in_both_directions(
         assert created.status_code == 201, created.text
         path = f"/api/v1/vouchers/{created.json()['id']}"
         for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
-            result = await client.post(f"{path}/{action}", headers=headers)
+            result = await voucher_action(client, f"{path}/{action}", headers=headers)
             assert result.status_code == 200, result.text
 
     async def check(inflow, outflow):

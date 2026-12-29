@@ -46,6 +46,8 @@ from app.schemas.report import (
     StatementSection,
     TrialBalanceResponse,
 )
+from app.services.account_structure import ensure_statement_types
+from app.services.carry_review import is_profit_account
 from app.services.ledger_scope import balance_direction, ledger_scope
 
 report_router = APIRouter()
@@ -897,10 +899,11 @@ async def balance_sheet(
     if not period:
         raise HTTPException(status_code=404, detail="会计期间不存在")
     metadata = await report_period(db, period)
+    await ensure_statement_types(db, {period_id})
 
     # Only snapshots have amounts. Retired accounts still contribute on both dates.
     rows = await db.execute(
-        select(AccountModel.type, AccountModel.code, AccountBalance)
+        select(AccountModel.type, AccountModel.code, AccountBalance, is_profit_account(include_distribution=True))
         .join(AccountBalance, AccountBalance.account_id == AccountModel.id)
         .where(AccountBalance.period_id == period_id)
     )
@@ -908,12 +911,12 @@ async def balance_sheet(
         name: StatementItem(name=name)
         for _, _, items in _BALANCE_SHEET_SECTIONS for name in items
     }
-    for kind, code, balance in rows:
+    for kind, code, balance, retained in rows:
         opening = balance.opening_debit - balance.opening_credit
         closing = balance.closing_debit - balance.closing_credit
         if not opening and not closing:
             continue
-        item = lines[_balance_sheet_line(kind, code)]
+        item = lines["未分配利润" if retained else _balance_sheet_line(kind, code)]
         # Credit balances reduce assets, debit balances reduce liabilities/equity.
         item.opening += opening if kind == "asset" else -opening
         item.closing += closing if kind == "asset" else -closing
@@ -975,7 +978,7 @@ def _income_closings(period_ids: set[UUID]):
 
     posted = Voucher.in_ledger() & Voucher.period_id.in_(period_ids)
     pnl = Account.type.in_(("revenue", "expense"))
-    profit = (Account.type == "equity") & Account.code.startswith("4103")
+    profit = is_profit_account()
 
     def has_line(condition):
         return (
@@ -1020,7 +1023,7 @@ def _income_closings(period_ids: set[UUID]):
 
 def _income_activity(period_ids: set[UUID]):
     """Signed monthly activity, excluding only profit-closing adjustments."""
-    from sqlalchemy import func
+    from sqlalchemy import case, func
     from app.models.account import Account
     from app.models.period import AccountBalance
 
@@ -1036,15 +1039,33 @@ def _income_activity(period_ids: set[UUID]):
         .subquery()
     )
 
+    # The first standard account in a branch sets the line for all of its
+    # descendants, including local codes such as 6001 → SALES → 01. A custom
+    # root can still contain standard branches, and retired accounts count.
+    prefixes = [key for section in _INCOME_SECTIONS.values() for key in section if key.isdecimal()]
+    prefix = func.substr(Account.code, 1, 4)
+    standard = case((prefix.in_(prefixes), prefix))
+    groups = (
+        select(Account.id, standard.label("line"))
+        .where(Account.parent_id.is_(None), Account.type.in_(("revenue", "expense")))
+        .cte("income_groups", recursive=True)
+    )
+    groups = groups.union(
+        select(Account.id, func.coalesce(groups.c.line, standard))
+        .join(groups, Account.parent_id == groups.c.id)
+    )
+
     # Read snapshots and adjustments in one statement so a concurrent carry
     # cannot appear on only one side. Preserve activity from snapshot-only data.
     net = AccountBalance.current_credit - AccountBalance.current_debit
     return (
         select(
-            Account.code, Account.type, AccountBalance.period_id,
+            func.coalesce(groups.c.line, Account.code), Account.type, AccountBalance.period_id,
             (net - func.coalesce(adjustments.c.net, 0)).label("amount"),
         )
+        .select_from(Account)
         .join(AccountBalance, AccountBalance.account_id == Account.id)
+        .outerjoin(groups, groups.c.id == Account.id)
         .outerjoin(
             adjustments,
             (adjustments.c.account_id == AccountBalance.account_id)
@@ -1081,6 +1102,8 @@ async def income_statement(
         )
     )
     month_ids = {(year, month): pid for pid, year, month in periods}
+    period_ids = set(month_ids.values())
+    await ensure_statement_types(db, period_ids)
     prior_id = month_ids.get((prior_year, prior_month))
     year_ids = {pid for (year, month), pid in month_ids.items() if year == period.year}
 
@@ -1090,7 +1113,7 @@ async def income_statement(
         key: {column: Decimal("0") for column in columns}
         for items in _INCOME_SECTIONS.values() for key in items
     }
-    rows = await db.execute(_income_activity(set(month_ids.values())))
+    rows = await db.execute(_income_activity(period_ids))
     for code, account_type, pid, amount in rows:
         line = amounts[code[:4]] if code[:4] in amounts else amounts[account_type]
         # Credit minus debit is the signed contribution to profit for both

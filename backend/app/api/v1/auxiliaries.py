@@ -1,6 +1,7 @@
 """Auxiliary核算 routes (§3.9).
 
 GET    /auxiliaries/{type}          — archive list (departments/individuals/counterparties/projects)
+GET    /auxiliaries/{type}/options  — enabled choices for voucher entry
 POST   /auxiliaries/{type}          — create archive entry
 PUT    /auxiliaries/{type}/{id}     — update
 DELETE /auxiliaries/{type}/{id}     — delete (check references)
@@ -14,6 +15,7 @@ from decimal import Decimal
 from typing import Type
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -61,6 +63,42 @@ AUX_FK_MAP: dict[str, str] = {
     "counterparties": "counterparty_id",
     "projects": "project_id",
 }
+
+
+class AuxiliaryOption(BaseModel):
+    id: _uuid.UUID
+    code: str | None
+    name: str
+
+
+@router.get("/{aux_type}/options")
+async def voucher_options(
+    aux_type: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(100, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: bool = Depends(require_permission("voucher:create")),
+) -> PaginatedResponse[AuxiliaryOption]:
+    """Expose only enabled references needed by the voucher form."""
+    model = AUX_MODEL_MAP.get(aux_type)
+    if model is None:
+        raise HTTPException(400, f"Invalid aux_type: {aux_type}")
+
+    enabled = model.is_enabled.is_(True)
+    total = await db.scalar(select(func.count(model.id)).where(enabled))
+    rows = await db.execute(
+        select(model.id, model.code, model.name).where(enabled)
+        .order_by(model.code, model.id)
+        .offset((page - 1) * page_size).limit(page_size)
+    )
+    return PaginatedResponse[AuxiliaryOption](
+        items=[AuxiliaryOption(**row) for row in rows.mappings()],
+        total=total,
+        page=page,
+        page_size=page_size,
+        pages=(total + page_size - 1) // page_size,
+    )
 
 
 @router.get("/{aux_type}", response_model=PaginatedResponse[AuxArchiveResponse])

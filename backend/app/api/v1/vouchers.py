@@ -16,13 +16,16 @@ POST   /vouchers/import       — batch import (Excel)
 GET    /vouchers/export       — batch export (Excel)
 """
 
+import hashlib
+import json
 import math
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
-from sqlalchemy import func, select, update
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, UploadFile
+from sqlalchemy import func, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -112,10 +115,56 @@ def _entry_to_response(entry: VoucherEntry) -> VoucherEntryResponse:
     )
 
 
+def _review_timestamp(value: datetime) -> datetime:
+    # SQLite reads UTC timestamps without tzinfo. PostgreSQL returns an offset.
+    return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _review_version(v: Voucher) -> str:
+    """Bind the decision to one review cycle, voucher, set of entries and originals.
+
+    A line-only edit need not update its parent's timestamp. Include the line
+    values and identities as read, with stable ordering across SQL queries.
+    """
+    def amount(value: Decimal | None) -> str | None:
+        # A freshly written 10 and a reloaded 10.00 represent the same amount.
+        return None if value is None else format(Decimal(str(value or 0)).normalize(), "f")
+
+    entries = [
+        (
+            e.row_number, e.id, e.account_id, e.summary, amount(e.debit_amount), amount(e.credit_amount),
+            amount(e.quantity), amount(e.price),
+            sorted(
+                (a.id, a.aux_type, a.department_id, a.individual_id, a.counterparty_id, a.project_id)
+                for a in e.auxiliaries
+            ),
+        )
+        for e in v.entries
+    ]
+    snapshot = (
+        v.id, v.voucher_no, v.period_id, v.date, v.status, _review_timestamp(v.updated_at),
+        v.creator_id, v.auditor_id, v.attachments, v.source, v.reversed_voucher_id,
+        sorted(entries), sorted(doc.id for doc in v.original_documents),
+    )
+    return hashlib.sha256(json.dumps(snapshot, default=str, separators=(",", ":")).encode()).hexdigest()
+
+
+ReviewIfMatch = Annotated[str | None, Header(description='必填，填入预览凭证的 review_version，保留两侧双引号')]
+
+
+def _require_review_version(voucher: Voucher, if_match: str | None) -> None:
+    # Only a single, exact version is a review decision. Never accept "*".
+    if not if_match:
+        raise HTTPException(status_code=428, detail="缺少凭证版本，请重新加载并核对后再操作")
+    if if_match != f'"{_review_version(voucher)}"':
+        raise HTTPException(status_code=412, detail="凭证已变更，请重新加载并核对后再操作")
+
+
 def _voucher_to_response(v: Voucher) -> VoucherResponse:
     """Convert a Voucher ORM object to response schema."""
     return VoucherResponse(
         id=v.id,
+        review_version=_review_version(v),
         voucher_no=v.voucher_no,
         date=v.date,
         period_id=v.period_id,
@@ -172,6 +221,11 @@ async def _reload_voucher_full(db: AsyncSession, voucher_id) -> Voucher:
 
 async def _commit_review_change(db: AsyncSession, voucher: Voucher) -> VoucherResponse:
     """Read back the locked result and let commit failures surface before sending success."""
+    if inspect(voucher).attrs.status.history.has_changes():
+        # Mark a new cycle even on resubmission without any line changes,
+        # including when the wall clock repeats a tick or moves backwards.
+        previous = _review_timestamp(voucher.updated_at)
+        voucher.updated_at = max(datetime.now(timezone.utc), previous + timedelta(microseconds=1))
     await db.flush()
     result = _voucher_to_response(await _reload_voucher_full(db, voucher.id))
     await db.commit()
@@ -198,7 +252,10 @@ async def _lock_voucher_for_transition(
 
     voucher = await db.scalar(
         select(Voucher)
-        .options(selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries))
+        .options(
+            selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries),
+            selectinload(Voucher.original_documents).load_only(OriginalDocument.id),
+        )
         .where(
             Voucher.id == voucher_id,
             Voucher.period_id == period.id,
@@ -480,10 +537,12 @@ async def audit_voucher(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:audit")),
+    if_match: ReviewIfMatch = None,
 ) -> VoucherResponse:
     """Approve a submitted voucher after checking the latest chart and entries."""
     voucher, period = await _lock_voucher_for_transition(db, voucher_id)
     _require_reviewable(voucher, period, current_user)
+    _require_review_version(voucher, if_match)
 
     await _validate_locked_voucher(db, voucher, period)
 
@@ -535,6 +594,7 @@ async def post_voucher(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:post")),
+    if_match: ReviewIfMatch = None,
 ) -> VoucherResponse:
     """Post a voucher to the ledger (status: audited → posted).
 
@@ -569,6 +629,7 @@ async def post_voucher(
         raise HTTPException(status_code=409, detail="会计期间已结账，无法记账")
 
     # Validate before mutating either side of the reversal or any balances.
+    _require_review_version(voucher, if_match)
     await _validate_locked_voucher(db, voucher, period)
     if voucher.reversed_voucher_id is not None:
         original = await _lock_reversal_original(db, period, voucher.reversed_voucher_id, voucher)

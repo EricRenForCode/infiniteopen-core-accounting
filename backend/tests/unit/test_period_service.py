@@ -11,6 +11,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.period import (
     AccountBalance,
@@ -196,7 +197,7 @@ async def test_reopen_preserves_next_month_posting(
         client, auth_headers, async_session, test_cash_account, test_liability_account, 5,
     )
     closed_at, closed_by = may.closed_at, may.closed_by
-    posted = await client.post(f"/api/v1/vouchers/{audited_voucher.id}/post", headers=auth_headers)
+    posted = await voucher_action(client, f"/api/v1/vouchers/{audited_voucher.id}/post", headers=auth_headers)
     assert posted.status_code == 200, posted.text
 
     response = await client.post(f"/api/v1/periods/{may.id}/reopen", headers=auth_headers)

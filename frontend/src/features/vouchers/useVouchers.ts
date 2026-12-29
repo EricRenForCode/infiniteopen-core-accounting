@@ -3,6 +3,7 @@ import type { VoucherRejection, CreateVoucherRequest } from '@/types/voucher'
 import type { AuxiliaryResult } from './auxiliary'
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { isDemo } from '@/demo/mode'
 
 // ─── Types ───────────────────────────────────────────
 
@@ -33,6 +34,7 @@ export interface VoucherEntry {
 
 export interface Voucher {
   id: string
+  review_version?: string // Browser-only demo vouchers have no server version.
   voucher_no: string
   date: string
   period_id: string
@@ -154,44 +156,17 @@ export function useDeleteVoucher() {
   })
 }
 
-export function useBatchApprove() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async (ids: string[]) => {
-      // Approve each voucher individually since there's no batch endpoint yet
-      const results = await Promise.allSettled(
-        ids.map((id) => api.post(`/vouchers/${id}/audit`)),
-      )
-      const failed = results.filter((r) => r.status === 'rejected')
-      if (failed.length > 0) {
-        throw new Error(`${failed.length}/${ids.length} 个凭证审核失败`)
-      }
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
-    },
-  })
+// Always send the version the user saw. Never silently retry with a newer version.
+export async function reviewVoucher(voucher: Voucher, action: 'audit' | 'post') {
+  const url = '/vouchers/' + voucher.id + '/' + action
+  if (isDemo) return (await api.post<Voucher>(url)).data
+  if (!voucher.review_version) throw new Error('请重新加载并核对凭证版本')
+  return (await api.post<Voucher>(url, undefined, {
+    headers: { 'If-Match': '"' + voucher.review_version + '"' },
+  })).data
 }
 
-export function useBatchPost() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async (ids: string[]) => {
-      const results = await Promise.allSettled(
-        ids.map((id) => api.post(`/vouchers/${id}/post`)),
-      )
-      const failed = results.filter((r) => r.status === 'rejected')
-      if (failed.length > 0) {
-        throw new Error(`${failed.length}/${ids.length} 个凭证记账失败`)
-      }
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['vouchers'] })
-    },
-  })
-}
-
-function useTransition(action: 'audit' | 'unaudit' | 'submit') {
+function useTransition(action: 'unaudit' | 'submit') {
   const onSuccess = useVoucherSaved()
   return useMutation({
     mutationFn: async (id: string) => {
@@ -203,7 +178,11 @@ function useTransition(action: 'audit' | 'unaudit' | 'submit') {
 }
 
 export function useAuditVoucher() {
-  return useTransition('audit')
+  const onSuccess = useVoucherSaved()
+  return useMutation({
+    mutationFn: (voucher: Voucher) => reviewVoucher(voucher, 'audit'),
+    onSuccess,
+  })
 }
 
 export function useUnauditVoucher() {

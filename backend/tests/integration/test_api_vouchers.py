@@ -11,6 +11,7 @@ from decimal import Decimal
 import pytest
 from httpx import AsyncClient
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.period import Period
 from app.models.voucher import Voucher
@@ -238,7 +239,8 @@ async def test_audit_voucher_full_flow(
     voucher_id = create_resp.json()["id"]
 
     # 2. Audit by user2 (different user)
-    audit_resp = await client.post(
+    audit_resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{voucher_id}/audit",
         headers=auth_headers_user2,
     )
@@ -246,7 +248,8 @@ async def test_audit_voucher_full_flow(
     assert audit_resp.json()["status"] == "audited"
 
     # 3. Post by user1
-    post_resp = await client.post(
+    post_resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{voucher_id}/post",
         headers=auth_headers,
     )
@@ -262,7 +265,8 @@ async def test_audit_voucher_already_audited(
     audited_voucher: Voucher,
 ):
     """POST /vouchers/{id}/audit — 409 for already audited (VOUCHER_NOT_DRAFT)."""
-    resp = await client.post(
+    resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{audited_voucher.id}/audit",
         headers=auth_headers,
     )
@@ -278,7 +282,8 @@ async def test_post_voucher_409_already_posted(
     posted_voucher: Voucher,
 ):
     """POST /vouchers/{id}/post — 409 for already posted (VOUCHER_ALREADY_POSTED)."""
-    resp = await client.post(
+    resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{posted_voucher.id}/post",
         headers=auth_headers,
     )

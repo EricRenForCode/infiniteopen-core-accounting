@@ -116,6 +116,9 @@ export default function PeriodManage() {
   })
 
   const periods = useMemo(() => periodsData?.periods ?? [], [periodsData])
+  const beforeFirst = periods.length > 0 && periods.every((p) =>
+    createForm.year * 12 + createForm.month < p.year * 12 + p.month,
+  )
 
   // ─── Mutations ─────────────────────────────────────
 
@@ -569,6 +572,16 @@ export default function PeriodManage() {
             </div>
 
             <form onSubmit={handleCreateSubmit} className="space-y-4">
+              {periods.length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  请先确认启账月份。录入非零期初余额或记账后，将无法再创建更早的首期。
+                </p>
+              )}
+              {beforeFirst && !createError && (
+                <p role="status" className="rounded bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  此月份早于账套首期。仅在尚无期初余额、记账和结账记录时可以提前启账。
+                </p>
+              )}
               <div>
                 <label className="block text-sm font-medium mb-1">
                   年份 <span className="text-destructive">*</span>
@@ -576,9 +589,10 @@ export default function PeriodManage() {
                 <input
                   type="number"
                   value={createForm.year}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setCreateError('')
                     setCreateForm({ ...createForm, year: parseInt(e.target.value) || 0 })
-                  }
+                  }}
                   min={2000}
                   max={2100}
                   className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
@@ -592,9 +606,10 @@ export default function PeriodManage() {
                 </label>
                 <select
                   value={createForm.month}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setCreateError('')
                     setCreateForm({ ...createForm, month: parseInt(e.target.value) })
-                  }
+                  }}
                   className="w-full rounded-md border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
                 >
                   {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
@@ -606,7 +621,7 @@ export default function PeriodManage() {
               </div>
 
               {createError && (
-                <div className="text-sm text-destructive bg-red-50 border border-red-200 rounded px-3 py-2">
+                <div role="alert" className="text-sm text-destructive bg-red-50 border border-red-200 rounded px-3 py-2">
                   {createError}
                 </div>
               )}

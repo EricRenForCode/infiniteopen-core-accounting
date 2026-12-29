@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { useUserStore } from '@/stores/userStore'
 import api from '@/lib/api'
-import { AuxTypeApiPath, type AuxTypeValue } from '@/lib/constants'
+import type { AuxTypeValue } from '@/lib/constants'
+import { auxiliaryOptions } from '@/lib/auxiliaryOptions'
 import type { Account } from '@/types/account'
-import type { AuxEntity } from '@/types/auxiliary'
 import { path, type Template, type Capabilities } from './batch'
 
 // Reloading immediately after a 50-file upload can exhaust the reverse proxy's burst.
@@ -68,11 +68,5 @@ export type Catalog = ReturnType<typeof useCatalog>
 
 export function useEntities(type: AuxTypeValue) {
   const actor = useUserStore((s) => s.user?.id)
-  return useQuery({
-    queryKey: ['invoice-entities', actor, type],
-    ...readRetry,
-    queryFn: async () =>
-      (await rows<AuxEntity>('/auxiliaries/' + AuxTypeApiPath[type])).filter((e) => e.is_enabled),
-    staleTime: 60000,
-  })
+  return useQuery({ ...auxiliaryOptions(type, actor), ...readRetry })
 }

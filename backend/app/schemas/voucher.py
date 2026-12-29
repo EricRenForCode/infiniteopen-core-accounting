@@ -131,6 +131,7 @@ class VoucherResponse(BaseModel):
     """Voucher detail response."""
 
     id: UUID
+    review_version: str = Field(description='审核或记账时，将此值加双引号后放入 If-Match 请求头')
     voucher_no: str
     date: Date
     period_id: UUID

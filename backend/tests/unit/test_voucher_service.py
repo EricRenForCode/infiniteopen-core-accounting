@@ -13,6 +13,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.period import AccountBalance, Period
 from app.models.user import Role, User
@@ -201,7 +202,8 @@ async def test_audit_voucher_success(
     """Audit a balanced draft voucher by a different user — should succeed."""
     submitted = await client.post(f"/api/v1/vouchers/{draft_voucher.id}/submit", headers=auth_headers)
     assert submitted.status_code == 200, submitted.text
-    resp = await client.post(
+    resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{draft_voucher.id}/audit",
         headers=auth_headers_user2,
     )
@@ -220,7 +222,8 @@ async def test_audit_voucher_creator_cannot_audit_own(
     """Creator cannot audit their own voucher — should return 403."""
     submitted = await client.post(f"/api/v1/vouchers/{draft_voucher.id}/submit", headers=auth_headers)
     assert submitted.status_code == 200, submitted.text
-    resp = await client.post(
+    resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{draft_voucher.id}/audit",
         headers=auth_headers,
     )
@@ -275,7 +278,8 @@ async def test_audit_voucher_unbalanced(
     async_session.add(entry2)
     await async_session.commit()
 
-    resp = await client.post(
+    resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{voucher.id}/audit",
         headers=auth_headers_user2,
     )
@@ -323,7 +327,8 @@ async def test_post_voucher_success(
     audited_voucher: Voucher,
 ):
     """Post an audited voucher — should return 200 and set status to posted."""
-    resp = await client.post(
+    resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{audited_voucher.id}/post",
         headers=auth_headers,
     )
@@ -373,7 +378,8 @@ async def test_post_voucher_updates_account_balance(
     async_session.add_all([e1, e2])
     await async_session.commit()
 
-    resp = await client.post(
+    resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{v.id}/post",
         headers=auth_headers,
     )
@@ -416,7 +422,7 @@ async def test_post_voucher_closed_period(
     async_session.add_all([e1, e2])
     await async_session.commit()
 
-    resp = await client.post(f"/api/v1/vouchers/{v.id}/post", headers=auth_headers)
+    resp = await voucher_action(client, f"/api/v1/vouchers/{v.id}/post", headers=auth_headers)
     assert resp.status_code == 409
 
 
@@ -427,7 +433,8 @@ async def test_post_voucher_not_audited(
     draft_voucher: Voucher,
 ):
     """Posting a draft voucher should return 409."""
-    resp = await client.post(
+    resp = await voucher_action(
+        client,
         f"/api/v1/vouchers/{draft_voucher.id}/post",
         headers=auth_headers,
     )

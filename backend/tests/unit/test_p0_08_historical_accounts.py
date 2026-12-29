@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from tests.review import voucher_action
 from app.models.account import Account
 
 
@@ -32,7 +33,7 @@ async def test_closed_reports_include_retired_accounts_and_parents(
     assert created.status_code == 201, created.text
     url = f"/api/v1/vouchers/{created.json()['id']}"
     for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
-        response = await client.post(f"{url}/{action}", headers=headers)
+        response = await voucher_action(client, f"{url}/{action}", headers=headers)
         assert response.status_code == 200, response.text
     closed = await client.post(f"/api/v1/periods/{test_period.id}/close", headers=auth_headers)
     assert closed.status_code == 200, closed.text

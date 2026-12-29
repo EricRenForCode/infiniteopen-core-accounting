@@ -10,14 +10,15 @@ DELETE /accounts/{id}  — delete (checks for voucher references)
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
 from app.models.account import Account
+from app.models.period import AccountBalance
 from app.models.user import User
-from app.models.voucher import VoucherEntry
+from app.models.voucher import Voucher, VoucherEntry
 from app.schemas.account import (
     AccountCreate,
     AccountListResponse,
@@ -26,6 +27,7 @@ from app.schemas.account import (
     AccountTreeNode,
     AccountUpdate,
 )
+from app.services.account_structure import has_activity, inconsistent_accounts, type_mismatch
 
 router = APIRouter()
 
@@ -85,7 +87,8 @@ async def list_accounts(
 @router.get("/tree", response_model=AccountTreeResponse)
 async def get_account_tree(
     type: str = Query(None),
-    is_enabled: bool = Query(True),
+    is_enabled: bool | None = Query(True),
+    include_disabled: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("account:read")),
@@ -97,6 +100,8 @@ async def get_account_tree(
     """
     from app.core.cache import ACCOUNT_TREE_TTL, cache_get_json, cache_set_json
 
+    if include_disabled:
+        is_enabled = None
     cache_key = f"account-tree:{type}:{is_enabled}"
     cached = await cache_get_json(cache_key)
     if cached is not None:
@@ -176,17 +181,21 @@ async def create_account(
             detail=f"Account code '{body.code}' already exists",
         )
 
-    # 2. Validate parent_id / level consistency
+    # Serialize the first child with opening balances and voucher validation.
+    # The usage checks must see a fresh snapshot after acquiring the lock.
     if body.parent_id is not None:
-        parent = await db.execute(
-            select(Account).where(Account.id == body.parent_id)
+        parent_account = await db.scalar(
+            select(Account).where(Account.id == body.parent_id).with_for_update()
         )
-        parent_account = parent.scalar_one_or_none()
         if parent_account is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Parent account '{body.parent_id}' not found",
             )
+        if not parent_account.is_enabled:
+            raise HTTPException(409, "上级科目已停用，请选择启用的科目")
+        if parent_account.type != body.type:
+            raise HTTPException(400, "明细科目类型必须与上级科目一致")
         if parent_account.level + 1 != body.level:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -194,6 +203,20 @@ async def create_account(
                     f"Level mismatch: parent level is {parent_account.level}, "
                     f"child level must be {parent_account.level + 1}, got {body.level}"
                 ),
+            )
+        if parent_account.parent_id and await db.scalar(
+            inconsistent_accounts().where(Account.id == body.parent_id)
+        ):
+            raise HTTPException(409, type_mismatch(parent_account.code))
+        balance = exists().where(AccountBalance.account_id == body.parent_id, has_activity())
+        in_use = exists().where(
+            VoucherEntry.account_id == body.parent_id,
+            VoucherEntry.voucher_id == Voucher.id,
+            Voucher.deleted_at.is_(None),
+        )
+        if await db.scalar(select(balance | in_use)):
+            raise HTTPException(
+                409, f"科目 {parent_account.code} 已有余额、发生额或凭证，请先核对并迁移明细，不能直接新增下级",
             )
     else:
         # No parent_id provided

@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import select
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.period import AccountBalance, CarryForward, Period
 from app.models.voucher import Voucher
@@ -31,10 +32,10 @@ async def _voucher(client, maker, checker, period, debit, credit, amount, post=T
     url = f"/api/v1/vouchers/{created.json()['id']}"
     submitted = await client.post(f"{url}/submit", headers=maker)
     assert submitted.status_code == 200, submitted.text
-    audited = await client.post(f"{url}/audit", headers=checker)
+    audited = await voucher_action(client, f"{url}/audit", headers=checker)
     assert audited.status_code == 200, audited.text
     if post:
-        posted = await client.post(f"{url}/post", headers=maker)
+        posted = await voucher_action(client, f"{url}/post", headers=maker)
         assert posted.status_code == 200, posted.text
     return f"{url}/post"
 
@@ -121,7 +122,7 @@ async def test_post_and_prior_close_concurrently(
     post_url = await _voucher(client, auth_headers, auth_headers_user2, february, cash, payable, 30, post=False)
     closed, posted = await asyncio.wait_for(asyncio.gather(
         client.post(f"/api/v1/periods/{january['id']}/close", headers=auth_headers),
-        client.post(post_url, headers=auth_headers),
+        voucher_action(client, post_url, headers=auth_headers),
     ), timeout=15)
     assert closed.status_code == 200, closed.text
     assert posted.status_code == 200, posted.text

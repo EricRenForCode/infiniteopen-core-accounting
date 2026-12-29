@@ -28,7 +28,7 @@ const actions = {
   4: ['/ledgers/trial-balance', '查看科目余额'],
   5: ['/ledgers/trial-balance', '查看科目余额'],
   6: ['/cashier/reconcile', '银行对账'],
-  7: ['/period/carry-forward', '查看结转模板'],
+  7: ['/period/carry-forward', '查看结转方式'],
   8: ['/vouchers', '核对计提凭证'],
   9: ['/vouchers', '核对暂估凭证'],
   10: ['/admin/periods', '管理期间'],
@@ -83,7 +83,7 @@ function CheckRow({ check, source, periodId }: { check: PeriodCheck; source?: So
       {source && action && (restricted ? (
         check.status !== 'pass' && <span className="text-muted-foreground">请有权限的同事核对</span>
       ) : check.id === 7 && source === 'carry' ? (
-        <a href="#templates" className="text-primary hover:underline">选择模板</a>
+        <a href="#templates" className="text-primary hover:underline">查看结转方式</a>
       ) : (
         <Link to={action[0]}
           state={{ periodReview: { source, periodId, destination: action[0] } }}

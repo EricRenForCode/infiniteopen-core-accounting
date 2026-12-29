@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
+from tests.review import voucher_action
 from app.core.security import create_access_token
 from app.models.original_document import OriginalDocument
 from app.models.voucher import Voucher, VoucherRejection
@@ -33,7 +34,7 @@ async def test_return_edit_resubmit_preserves_history(
         assert counts[expected] == counts["total"] == 1
 
     await check_queue("draft")
-    assert (await client.post(f"{url}/audit", headers=reviewer)).status_code == 409
+    assert (await voucher_action(client, f"{url}/audit", headers=reviewer)).status_code == 409
     assert (await client.post(f"{url}/submit", headers=reviewer)).status_code == 403
     assert (await client.post(f"{url}/submit", headers=maker)).status_code == 200
     await check_queue("submitted")
@@ -58,7 +59,7 @@ async def test_return_edit_resubmit_preserves_history(
     assert note["reviewer_id"] == str(test_user2.id)
     assert note["reviewer_name"] == test_user2.display_name
     assert datetime.fromisoformat(note["rejected_at"])
-    assert (await client.post(f"{url}/audit", headers=reviewer)).status_code == 409
+    assert (await voucher_action(client, f"{url}/audit", headers=reviewer)).status_code == 409
     assert (await client.put(url, headers=reviewer, json={"attachments": 2})).status_code == 403
     assert (await client.delete(url, headers=reviewer)).status_code == 403
 
@@ -74,7 +75,7 @@ async def test_return_edit_resubmit_preserves_history(
     assert (await client.post(f"{url}/reject", headers=reviewer, json={"reason": "补充摘要"})).status_code == 200
     assert (await client.put(url, headers=maker, json={"attachments": 2})).json()["status"] == "draft"
     assert (await client.post(f"{url}/submit", headers=maker)).status_code == 200
-    assert (await client.post(f"{url}/audit", headers=reviewer)).status_code == 200
+    assert (await voucher_action(client, f"{url}/audit", headers=reviewer)).status_code == 200
     await check_queue("audited")
     assert (await client.post(f"{url}/reject", headers=reviewer, json=feedback)).status_code == 409
     assert [n["reason"] for n in (await read(maker))["rejections"]] == ["补充摘要", "请补齐单据"]
@@ -87,7 +88,7 @@ async def test_no_bypass_for_unreviewed_or_closed_vouchers(
     draft_voucher.status = status
     await async_session.commit()
     url = f"{BASE}/{draft_voucher.id}"
-    assert (await client.post(f"{url}/post", headers=auth_headers)).status_code == 409
+    assert (await voucher_action(client, f"{url}/post", headers=auth_headers)).status_code == 409
     check = await client.get("/api/v1/carry-forward/check", headers=auth_headers,
                              params={"period_id": str(test_period.id)})
     assert not check.json()["can_close"]
@@ -99,7 +100,7 @@ async def test_no_bypass_for_unreviewed_or_closed_vouchers(
     await async_session.commit()
     assert (await client.put(url, headers=auth_headers, json={"submit_for_review": True})).status_code == 409
     assert (await client.post(f"{url}/submit", headers=auth_headers)).status_code == 409
-    assert (await client.post(f"{url}/audit", headers=auth_headers_user2)).status_code == 409
+    assert (await voucher_action(client, f"{url}/audit", headers=auth_headers_user2)).status_code == 409
     rejected = await client.post(f"{url}/reject", headers=auth_headers_user2, json={"reason": "重填"})
     assert rejected.status_code == 409
     assert not await async_session.scalar(select(VoucherRejection))
@@ -119,7 +120,7 @@ async def test_review_requires_audit_permission(
     restricted = {"Authorization": f"Bearer {token}"}
     result = await client.post(f"{url}/reject", headers=restricted, json={"reason": "补充单据"})
     assert result.status_code == 403
-    assert (await client.post(f"{url}/audit", headers=restricted)).status_code == 403
+    assert (await voucher_action(client, f"{url}/audit", headers=restricted)).status_code == 403
 
 
 async def test_failed_document_link_rolls_back_submission(

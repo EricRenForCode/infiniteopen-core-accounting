@@ -4,6 +4,7 @@ from decimal import Decimal as D
 
 import pytest
 
+from tests.review import voucher_action
 from app.models.account import Account
 
 API = "/api/v1"
@@ -41,7 +42,7 @@ async def post_receipt(client, maker, reviewer, scope, other, amount):
     assert result.status_code == 201, result.text
     vid = result.json()["id"]
     for action, headers in [("submit", maker), ("audit", reviewer), ("post", maker)]:
-        result = await client.post(f"{API}/vouchers/{vid}/{action}", headers=headers)
+        result = await voucher_action(client, f"{API}/vouchers/{vid}/{action}", headers=headers)
         assert result.status_code == 200, result.text
     return {"date": DAY, "debit": amount, "voucher_id": vid, "summary": "收款"}
 

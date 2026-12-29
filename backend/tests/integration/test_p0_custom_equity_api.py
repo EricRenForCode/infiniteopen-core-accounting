@@ -5,6 +5,7 @@ from io import BytesIO
 
 from openpyxl import load_workbook
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.period import AccountBalance
 
@@ -48,7 +49,7 @@ async def test_custom_equity_survives_close_and_export(
     assert created.status_code == 201, created.text
     voucher = f"/api/v1/vouchers/{created.json()['id']}"
     for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
-        result = await client.post(f"{voucher}/{action}", headers=headers)
+        result = await voucher_action(client, f"{voucher}/{action}", headers=headers)
         assert result.status_code == 200, result.text
 
     async def report(target):

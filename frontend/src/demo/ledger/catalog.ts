@@ -88,6 +88,11 @@ export function auxiliaries(state: DemoState, { method, path, params, body }: De
   const kind = (Object.keys(AuxTypeApiPath) as AuxTypeValue[]).find(k => AuxTypeApiPath[k] === category)
   if (!kind) return
   const list = state.auxiliaries[kind]
+  if (method === 'GET' && id === 'options') {
+    requirePermission(state, 'voucher:create')
+    return page(list.filter(a => a.is_enabled).sort((a, b) => a.code.localeCompare(b.code))
+      .map(({ id, code, name }) => ({ id, code, name })), params)
+  }
   if (method === 'GET' && !id) {
     return page(list.filter(a => matches(params.search, a.name, a.code) &&
       (!params.is_enabled || params.is_enabled === String(a.is_enabled))), params)

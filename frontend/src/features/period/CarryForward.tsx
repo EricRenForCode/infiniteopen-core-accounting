@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import type { AxiosError } from 'axios'
 import api from '@/lib/api'
 import type { ApiError } from '@/types/api'
@@ -25,6 +26,31 @@ interface CarryForwardResult {
   template_id: string
   template_name: string
   voucher_no: string
+}
+
+function ManualCarryGuide({ period }: { period: Period }) {
+  const canCreate = useUserStore((s) => s.can('voucher:create'))
+  const canRead = useUserStore((s) => s.can('report:read'))
+  const december = period.month === 12
+  return (
+    <section className="space-y-2 text-sm">
+      <h3 className="font-semibold">{december ? '手工办理年末结转' : '手工办理损益结转'}</h3>
+      <p>请财务主管核对 {period.year}年{period.month}月 的期末余额。以下按默认科目说明，已结转的金额无需重复制单。</p>
+      <ol className="list-decimal space-y-1 pl-5">
+        <li>按末级科目的实际余额反向结平。收入和费用分别制单，对方科目均用 4103 本年利润。收支相等时也要分开制单。</li>
+        {december && (
+          <li>上述凭证记账后，再核对 4103。贷方有余额时借记 4103、贷记 4104 利润分配，借方有余额时方向相反。各明细均为零时跳过此步。</li>
+        )}
+        <li>每张凭证选本期日期，提交后由另一人审核，再由有权限的人员记账。全部记账后返回本页重新检查。</li>
+      </ol>
+      <div className="flex flex-wrap gap-4">
+        {canRead && <Link to="/ledgers/trial-balance" className="text-primary underline">核对科目余额表</Link>}
+        {canCreate
+          ? <Link to="/vouchers/new" className="text-primary underline">手工录入结转凭证</Link>
+          : <span>请有制单权限的同事录入凭证。</span>}
+      </div>
+    </section>
+  )
 }
 
 export default function CarryForwardPage() {
@@ -143,14 +169,15 @@ function CarryForward({ currentPeriod }: { currentPeriod: Period }) {
       )}
 
       {/* Template selection */}
-      <div id="templates" className="rounded-lg border p-4">
-        <h3 className="font-semibold text-sm mb-3">选择结转模板</h3>
+      <div id="templates" className="space-y-4 rounded-lg border p-4">
+        {currentPeriod.status === 'open' && (currentPeriod.month === 12 || !templates?.length) && (
+          <ManualCarryGuide period={currentPeriod} />
+        )}
         {!templates || templates.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            暂无可用结转模板。请在系统管理中配置结转模板。
-          </p>
+          <p className="text-sm text-muted-foreground">暂无可用结转模板。</p>
         ) : (
           <div className="space-y-2">
+            <h3 className="font-semibold text-sm mb-3">选择结转模板</h3>
             {templates.map((tmpl) => (
               <label
                 key={tmpl.id}
@@ -184,7 +211,7 @@ function CarryForward({ currentPeriod }: { currentPeriod: Period }) {
         )}
 
         {/* Execute button */}
-        <div className="mt-4">
+        {!!templates?.length && <div className="mt-4">
           <button
             onClick={() => setConfirming(true)}
             disabled={!ready}
@@ -202,7 +229,7 @@ function CarryForward({ currentPeriod }: { currentPeriod: Period }) {
               </>
             )}
           </button>
-        </div>
+        </div>}
       </div>
 
       {/* Error */}

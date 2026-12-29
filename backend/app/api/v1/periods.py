@@ -43,6 +43,7 @@ from app.schemas.period import (
     PeriodListResponse,
     PeriodSchema,
 )
+from app.services.account_structure import has_activity, inconsistent_accounts, statement_type_issue, type_mismatch
 from app.services.carry_forward import build_carry_entries
 from app.services.carry_review import CarryReview, carry_accounts, review_carry
 from app.services.working_period import default_period
@@ -138,6 +139,23 @@ async def create_period(
     )))
     if later_closed:
         raise HTTPException(status_code=409, detail="后续期间已结账，无法补建更早的期间")
+
+    first = (await db.execute(
+        select(Period.year, Period.month).order_by(Period.year, Period.month).limit(1)
+    )).first()
+    if first and (body.year, body.month) < (first.year, first.month):
+        # Only prepending changes which period owns the opening balances. The
+        # calendar lock serializes opening edits, but postings lock just their
+        # own period, including any pre-opened month following the first.
+        await db.execute(select(Period.id).order_by(Period.year, Period.month).with_for_update())
+        initialized = await db.scalar(select(
+            exists().where(has_activity()) | exists().where(Voucher.in_ledger())
+        ))
+        if initialized:
+            raise HTTPException(
+                status_code=409,
+                detail=f"账套已有期初余额或记账记录，不能在首期 {first.year} 年 {first.month} 月之前创建期间。",
+            )
 
     # Lock the prior month before reading its provisional closing balances.
     prev_year = body.year
@@ -272,6 +290,8 @@ async def _trial_balance(db: AsyncSession, period_id: UUID) -> dict:
                 break
     if not issue and not await _movements_match_ledger(db, period_id, balances):
         issue = "本期发生额与记账分录不一致"
+    if not issue:
+        issue = await statement_type_issue(db, {period_id})
 
     # Preserve the original summary fields for existing clients. Show the
     # failing pair when the opening or closing totals are out of balance.
@@ -576,10 +596,14 @@ async def _opening_view(
 
     # Lock after the affected periods. Account creation and enable/disable
     # must not change which accounts are valid halfway through a replacement.
-    query = select(Account).order_by(Account.code)
     if lock_accounts:
-        query = query.with_for_update()
-    accounts = list(await db.scalars(query))
+        # A concurrent child insert locks its parent. If we waited for it, the
+        # locking statement's snapshot predates the child. Read the tree again
+        # under the acquired locks before deciding which accounts are leaves.
+        await db.execute(select(Account.id).order_by(Account.id).with_for_update())
+    accounts = list(await db.scalars(
+        select(Account).order_by(Account.code).execution_options(populate_existing=True)
+    ))
     parents = {a.parent_id for a in accounts if a.parent_id is not None}
     balances = {
         b.account_id: b for b in await db.scalars(
@@ -674,6 +698,14 @@ async def set_opening_balances(
     zero = Decimal("0")
     if sum((dr - cr for dr, cr in entries.values()), zero):
         raise HTTPException(status_code=400, detail="期初余额借贷不平衡")
+
+    nonzero = [account_id for account_id, amounts in entries.items() if any(amounts)]
+    if nonzero:
+        from app.models.account import Account
+
+        bad = await db.scalar(inconsistent_accounts().where(Account.id.in_(nonzero)).limit(1))
+        if bad is not None:
+            raise HTTPException(409, type_mismatch(bad))
 
     balances = {b.account_id: b for b in period.account_balances}
     for account_id, amounts in entries.items():

@@ -1,4 +1,5 @@
 import { auxiliaryEntity } from './auxiliary'
+import { isDemo } from '@/demo/mode'
 import type { Voucher } from './useVouchers'
 
 // API amounts are decimal strings. Compare cents without floating-point rounding.
@@ -6,6 +7,15 @@ function cents(value: string) {
   if (!/^\d{1,16}(?:\.\d{1,2})?$/.test(value)) return null
   const [whole, fraction = ''] = String(value).split('.')
   return BigInt(whole + fraction.padEnd(2, '0'))
+}
+
+/** Only real server decisions require the version of the displayed voucher. */
+export function reviewActionIssues(voucher: Voucher): string[] {
+  const issues = reviewIssues(voucher)
+  if (!isDemo && (voucher.status === 'submitted' || voucher.status === 'audited') && !voucher.review_version) {
+    issues.push('凭证版本缺失，请重新加载后核对')
+  }
+  return issues
 }
 
 /** Missing review evidence, independently of permissions and workflow status. */

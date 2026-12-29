@@ -12,7 +12,7 @@ import type { Voucher as VoucherItem, PaginatedVouchers as VoucherListResponse }
 import { BatchReviewDialog, type Batch } from './BatchReviewDialog'
 import { useUserStore } from '@/stores/userStore'
 import { fen, yuan } from '@/lib/money'
-import { reviewIssues } from './reviewReadiness'
+import { reviewActionIssues } from './reviewReadiness'
 import { VoucherStatusLabels } from '@/lib/constants'
 
 function formatDate(iso: string) {
@@ -95,7 +95,7 @@ function VoucherResults({ period }: { period: Period }) {
   // A selection is valid only for rows still present on this page.
   const selected = (data?.items ?? []).filter(item => selectedIds.includes(item.id) && actionFor(item))
   const issues = selected.flatMap(item =>
-    reviewIssues(item).map(issue => `${item.voucher_no} ${issue}`),
+    reviewActionIssues(item).map(issue => `${item.voucher_no} ${issue}`),
   )
   const action = selected.length && selected.every(item => actionFor(item) === actionFor(selected[0]))
     ? actionFor(selected[0]) : null

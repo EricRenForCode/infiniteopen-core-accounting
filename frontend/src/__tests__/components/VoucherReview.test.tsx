@@ -19,6 +19,7 @@ vi.mock('@tanstack/react-router', () => ({
 function record(): Voucher {
   return {
     id: 'v1', voucher_no: 'JZ-001', date: '2026-06-15', period_id: 'june',
+    review_version: 'a'.repeat(64),
     attachments: 1, source: 'manual', status: 'submitted', rejections: [], creator_id: 'staff', creator_name: '陈会计',
     created_at: '2026-06-15', updated_at: '2026-06-15',
     entries: [
@@ -57,6 +58,46 @@ afterEach(() => {
 
 const document = { id: 'doc', file_name: '发票.pdf', status: 'voucher_created', document_type: 'invoice', voucher_id: 'v1' }
 const approval = () => screen.getByRole('button', { name: '审核通过' })
+
+it('requires an explicit reload and a new decision after stale approval', async () => {
+  let voucher = record()
+  vi.spyOn(api, 'get').mockImplementation(async url => ({
+    data: url === '/original-documents' ? { items: [], total: 0 } : voucher,
+  }))
+  vi.mocked(api.post).mockRejectedValueOnce({
+    response: { status: 412, data: { error: { message: '凭证已变更，请重新加载并核对后再操作' } } },
+  })
+  mount(<VoucherDetail />)
+  await waitFor(() => expect(approval()).toBeEnabled())
+  fireEvent.click(approval())
+  expect(await screen.findByRole('alert')).toHaveTextContent('凭证已变更')
+  expect(api.post).toHaveBeenCalledExactlyOnceWith('/vouchers/v1/audit', undefined, {
+    headers: { 'If-Match': '"' + voucher.review_version + '"' },
+  })
+  expect(approval()).toBeDisabled()
+  voucher = { ...record(), review_version: 'b'.repeat(64) }
+  voucher.entries[0].summary = '更正后报销'
+  fireEvent.click(screen.getByText('重新加载'))
+  expect(await screen.findByText('更正后报销')).toBeVisible()
+  await waitFor(() => expect(approval()).toBeEnabled())
+  expect(api.post).toHaveBeenCalledTimes(1)
+  vi.mocked(api.post).mockResolvedValueOnce({ data: { ...voucher, status: 'audited' } })
+  fireEvent.click(approval())
+  await screen.findByText('已审核')
+  expect(api.post).toHaveBeenLastCalledWith('/vouchers/v1/audit', undefined, {
+    headers: { 'If-Match': '"' + voucher.review_version + '"' },
+  })
+})
+
+it('cannot approve a formal voucher with no review version', async () => {
+  vi.spyOn(api, 'get').mockImplementation(async url => ({
+    data: url === '/original-documents' ? { items: [], total: 0 } : { ...record(), review_version: undefined },
+  }))
+  mount(<VoucherDetail />)
+  expect(await screen.findByRole('alert')).toHaveTextContent('凭证版本缺失')
+  expect(approval()).toBeDisabled()
+  expect(api.post).not.toHaveBeenCalled()
+})
 
 it('renders the nested accounts, people, auxiliaries and electronic original', async () => {
   const voucher = { ...record(), status: 'audited', auditor_id: 'mgr', auditor_name: '张经理' }

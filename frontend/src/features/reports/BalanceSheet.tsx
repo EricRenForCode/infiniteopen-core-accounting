@@ -1,4 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
+import type { AxiosError } from 'axios'
+import type { ApiError } from '@/types/api'
 import { Link, useSearch } from '@tanstack/react-router'
 import api from '@/lib/api'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
@@ -113,7 +115,7 @@ export default function BalanceSheetPage() {
       <div className="p-6">
         <ErrorCard
           title="加载资产负债表失败"
-          message={(error as Error)?.message || '请检查会计期间设置'}
+          message={(error as AxiosError<ApiError>).response?.data?.error?.message || error.message || '请检查会计期间设置'}
         />
       </div>
     )

@@ -7,6 +7,7 @@ import pytest
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import select
 
+from tests.review import voucher_action
 from app.models.account import Account
 from app.models.period import AccountBalance, CarryForward, Period
 from app.models.voucher import Voucher
@@ -39,9 +40,9 @@ async def _audit_and_post(client, maker, reviewer, voucher_id):
     url = f"/api/v1/vouchers/{voucher_id}"
     submitted = await client.post(f"{url}/submit", headers=maker)
     assert submitted.status_code == 200, submitted.text
-    audited = await client.post(f"{url}/audit", headers=reviewer)
+    audited = await voucher_action(client, f"{url}/audit", headers=reviewer)
     assert audited.status_code == 200, audited.text
-    posted = await client.post(f"{url}/post", headers=maker)
+    posted = await voucher_action(client, f"{url}/post", headers=maker)
     assert posted.status_code == 200, posted.text
 
 
@@ -104,11 +105,15 @@ async def test_profit_survives_carry_and_next_month_comparison(
 async def test_january_resets_year_to_date_but_compares_december(
     client, auth_headers, auth_headers_user2, async_session, accounts,
 ):
-    cash, _, revenue, _ = accounts
+    cash, _, revenue, profit = accounts
+    retained = Account(code="4104", name="利润分配", type="equity", level=1, dc_type="C")
+    async_session.add(retained)
     december = Period(year=2026, month=12, status="open")
     async_session.add(december)
     await async_session.commit()
     await _post(client, auth_headers, auth_headers_user2, december, [(cash, 100), (revenue, -100)])
+    await _carry(client, auth_headers, december, [revenue], profit)
+    await _post(client, auth_headers, auth_headers_user2, december, [(profit, 100), (retained, -100)])
     january = await _close(client, auth_headers, async_session, december)
     await async_session.commit()
     await _post(client, auth_headers, auth_headers_user2, january, [(cash, 50), (revenue, -50)])
