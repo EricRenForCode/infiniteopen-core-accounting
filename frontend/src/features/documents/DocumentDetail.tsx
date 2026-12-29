@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiError'
+import { useUserStore } from '@/stores/userStore'
 import DraftPeriodDialog from './DraftPeriodDialog'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Skeleton } from '@/components/Skeleton'
@@ -28,12 +30,6 @@ import {
   type OriginalDocument,
   type SuggestedEntry,
 } from '@/features/documents/useOriginalDocuments'
-
-function extractError(err: unknown, fallback: string): string {
-  return (
-    (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || fallback
-  )
-}
 
 // ── File preview (JWT-authenticated blob fetch) ──────
 
@@ -135,12 +131,13 @@ function LinkVoucherDialog({
   const [keyword, setKeyword] = useState('')
   const [error, setError] = useState('')
   const linkMutation = useLinkVoucher()
+  const maker = useUserStore(s => s.user?.id)
 
   const { data } = useQuery({
-    queryKey: ['voucher-search', keyword],
+    queryKey: ['vouchers', 'attachable', maker, keyword],
     queryFn: async () => {
       const { data } = await api.get<{ items: VoucherOption[] }>('/vouchers', {
-        params: { page_size: 10, keyword: keyword || undefined },
+        params: { page_size: 10, keyword: keyword || undefined, attachable_only: true },
       })
       return data.items
     },
@@ -155,7 +152,7 @@ function LinkVoucherDialog({
       { id: documentId, voucherId },
       {
         onSuccess: onClose,
-        onError: (err) => setError(extractError(err, '关联失败')),
+        onError: (err) => setError(apiErrorMessage(err, '关联失败')),
       },
     )
   }
@@ -165,6 +162,7 @@ function LinkVoucherDialog({
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
       <div className="relative bg-white rounded-lg shadow-xl max-w-lg w-full mx-4 p-6">
         <h3 className="text-lg font-semibold mb-3">关联已有凭证</h3>
+        <p className="mb-3 text-sm text-muted-foreground">只能关联本人在开放期间的草稿或已退回凭证。</p>
         {error && (
           <div className="mb-3 rounded-md bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-600">
             {error}
@@ -278,7 +276,7 @@ function DocumentEditor({ documentId }: { documentId: string }) {
   }
 
   const statusCfg = DOC_STATUS_MAP[doc.status] || { label: doc.status, colorKey: 'draft' }
-  const locked = doc.status === 'voucher_created' || doc.status === 'archived'
+  const locked = !!doc.voucher_id || doc.status === 'voucher_created' || doc.status === 'archived'
   const warnings = doc.recognized_fields?.warnings || []
 
   function updateEntry(idx: number, field: keyof SuggestedEntry, value: string) {
@@ -290,7 +288,7 @@ function DocumentEditor({ documentId }: { documentId: string }) {
     setMessage('')
     recognizeMutation.mutate(documentId, {
       onSuccess: () => acceptSavedDocument('识别完成，请核对识别字段'),
-      onError: (err) => setError(extractError(err, '识别失败')),
+      onError: (err) => setError(apiErrorMessage(err, '识别失败')),
     })
   }
 
@@ -316,7 +314,7 @@ function DocumentEditor({ documentId }: { documentId: string }) {
       },
       {
         onSuccess: () => acceptSavedDocument('校对已保存'),
-        onError: (err) => setError(extractError(err, '保存失败')),
+        onError: (err) => setError(apiErrorMessage(err, '保存失败')),
       },
     )
   }
@@ -332,7 +330,7 @@ function DocumentEditor({ documentId }: { documentId: string }) {
     if (!doc || !window.confirm(`确定删除「${doc.file_name}」？此操作不可恢复。`)) return
     deleteMutation.mutate(documentId, {
       onSuccess: () => navigate({ to: '/original-documents' }),
-      onError: (err) => setError(extractError(err, '删除失败')),
+      onError: (err) => setError(apiErrorMessage(err, '删除失败')),
     })
   }
 

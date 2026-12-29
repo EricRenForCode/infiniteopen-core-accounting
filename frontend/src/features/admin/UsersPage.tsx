@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiError'
 import type { User, CreateUserRequest, UpdateUserRequest, RoleInfo } from '@/types/user'
 import { DataTable, type ColumnDef } from '@/components/DataTable/DataTable'
 import { DataTablePagination } from '@/components/DataTable/DataTablePagination'
@@ -71,8 +72,8 @@ export default function UsersPage() {
       queryClient.invalidateQueries({ queryKey: ['users'] })
       handleCloseForm()
     },
-    onError: (error: any) => {
-      setFormError(error.response?.data?.detail || '创建用户失败')
+    onError: (error) => {
+      setFormError(apiErrorMessage(error, '创建用户失败'))
     },
   })
 
@@ -86,8 +87,8 @@ export default function UsersPage() {
       queryClient.invalidateQueries({ queryKey: ['users'] })
       handleCloseForm()
     },
-    onError: (error: any) => {
-      setFormError(error.response?.data?.detail || '更新用户失败')
+    onError: (error) => {
+      setFormError(apiErrorMessage(error, '更新用户失败'))
     },
   })
 
@@ -96,13 +97,12 @@ export default function UsersPage() {
     mutationFn: async (id: string) => {
       await api.delete(`/admin/users/${id}`)
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['users'] })
-      setDeleteUser(null)
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['users'] }),
+    onSettled: () => setDeleteUser(null),
   })
 
   const handleOpenForm = (user?: User) => {
+    deleteMutation.reset()
     if (user) {
       setEditingUser(user)
       setForm({
@@ -161,9 +161,11 @@ export default function UsersPage() {
     }
   }
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (deleteUser) {
-      deleteMutation.mutate(deleteUser.id)
+      await deleteMutation.mutateAsync(deleteUser.id).catch(() => {
+        // The mutation keeps the server's explanation for the alert below.
+      })
     }
   }
 
@@ -262,7 +264,7 @@ export default function UsersPage() {
         <select
           value={statusFilter}
           onChange={(e) => {
-            setStatusFilter(e.target.value as any)
+            setStatusFilter(e.target.value as typeof statusFilter)
             setPage(1)
           }}
           className="rounded-md border bg-card px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent"
@@ -272,6 +274,12 @@ export default function UsersPage() {
           <option value="disabled">已禁用</option>
         </select>
       </div>
+
+      {deleteMutation.error && (
+        <p role="alert" className="mb-4 rounded-md bg-red-50 p-3 text-sm text-red-700">
+          {apiErrorMessage(deleteMutation.error, '停用用户失败')}
+        </p>
+      )}
 
       {/* Table */}
       <DataTable
@@ -295,7 +303,10 @@ export default function UsersPage() {
               <Pencil size={16} />
             </button>
             <button
-              onClick={() => setDeleteUser(user)}
+              onClick={() => {
+                deleteMutation.reset()
+                setDeleteUser(user)
+              }}
               className="p-1.5 rounded hover:bg-red-50 text-muted-foreground hover:text-red-600 transition-colors"
               title="删除"
             >
@@ -403,7 +414,7 @@ export default function UsersPage() {
               </div>
 
               {formError && (
-                <div className="text-sm text-destructive bg-red-50 border border-red-200 rounded px-3 py-2">
+                <div role="alert" className="text-sm text-destructive bg-red-50 border border-red-200 rounded px-3 py-2">
                   {formError}
                 </div>
               )}

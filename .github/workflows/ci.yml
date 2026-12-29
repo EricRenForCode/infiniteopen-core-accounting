@@ -47,10 +47,12 @@ jobs:
         # No DEEPSEEK_API_KEY in CI — AI tests tolerate 502 by design.
         run: uv run --no-sync pytest -q
 
-      - name: Finance regression tests on PostgreSQL
+      # Run the full suite here too. Locking and migration tests skip SQLite
+      # and must not depend on a filename or priority tag to run in CI.
+      - name: Full backend regression on PostgreSQL
         env:
           CA_TEST_POSTGRES_URL: postgresql+asyncpg://postgres:ci-test-only@localhost:5432/ca_test_finance
-        run: uv run --no-sync pytest -q -k 'test_p0_ or test_balance_posting or test_invoice_ or test_document_draft or test_p1_12_'
+        run: uv run --no-sync pytest -q
 
   frontend:
     name: Frontend (tsc + vitest + build)

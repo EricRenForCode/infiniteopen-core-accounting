@@ -152,6 +152,21 @@ def journal_opening(model: type[Journal], account_id, start: date, *, backdating
     return func.coalesce(previous, first, initial, Decimal("0"))
 
 
+def _check_prior_statement(movement: Journal, proposed: Decimal) -> None:
+    """A running balance may move only if no bank statement fixed its value."""
+    if not isinstance(movement, BankJournal) or movement.statement_balance is None:
+        return
+    if movement.statement_balance != proposed:
+        raise AppException(
+            409, "BANK_STATEMENT_HISTORY_CONFLICT",
+            f"补录会将 {movement.date} 已有流水的余额从银行对账单的 "
+            f"{movement.statement_balance:.2f} 元改为 {proposed:.2f} 元。"
+            "请核对期初和前后流水，整批未导入。",
+            {"date": movement.date.isoformat(), "statement_balance": str(movement.statement_balance),
+             "proposed_balance": str(proposed)},
+        )
+
+
 async def write_journal(
     db: AsyncSession, model: type[Journal], period_id: UUID, account_id: UUID,
     rows: Sequence[JournalEntryInput], *, opening_balance: Decimal | None = None,
@@ -231,32 +246,42 @@ async def write_journal(
         )
         for i, row in enumerate(rows)
     ]
+    # Check every intermediate running balance, even if the batch nets to zero.
+    # Stage changes so reading later months cannot autoflush a partial rewrite.
+    proposed = {}
     for movement in sorted([*existing, *pending], key=lambda entry: entry.date):
         balance += movement.debit - movement.credit
         if abs(balance) >= Decimal("1e16"):
             raise HTTPException(400, "日记账余额超出金额范围")
-        movement.balance = balance
+        _check_prior_statement(movement, balance)
+        proposed[movement] = balance
     # Compare against the server's ledger order under the account lock. This
     # also detects a stale preview, an omitted month, or a reversed debit side.
     for index, (row, movement) in enumerate(zip(rows, pending), 1):
-        if (isinstance(row, BankJournalImportRow) and row.statement_balance is not None
-                and movement.balance != row.statement_balance):
+        if not isinstance(row, BankJournalImportRow) or row.statement_balance is None:
+            continue
+        if proposed[movement] != row.statement_balance:
             raise AppException(
                 409, "BANK_STATEMENT_BALANCE_MISMATCH",
                 f"第{index}行交易后余额与银行对账单不一致，请核对期初、收付方向及前序流水。整批未导入。",
                 {"row": index},
             )
+        movement.statement_balance = row.statement_balance
     if later:
         states = {p.id: p.status for p in later}
         following = await db.scalars(
             select(model).where(model.account_id == account_id, model.period_id.in_(states.keys()))
+            .order_by(model.date, model.created_at, model.id)
         )
         for movement in following:
             if states[movement.period_id] != "open":
                 raise HTTPException(409, "补录会改写已结账期间的日记账余额")
             if abs(movement.balance + delta) >= Decimal("1e16"):
                 raise HTTPException(400, "后续日记账余额超出金额范围")
-            movement.balance += delta
+            _check_prior_statement(movement, movement.balance + delta)
+            proposed[movement] = movement.balance + delta
+    for movement, balance in proposed.items():
+        movement.balance = balance
     db.add_all(pending)
     await db.flush()
     return [

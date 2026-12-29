@@ -145,6 +145,22 @@ it('preserves the original issue date in an open work month and handles leap day
 })
 
 
+it('only requests attachable drafts and reports a concurrent submission', async () => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async path => ({
+    data: path === '/vouchers'
+      ? { items: [{ id: 'v1', voucher_no: '记-001', date: '2026-06-15', status: 'draft' }] }
+      : { id: 'doc', file_name: '发票', status: 'recognized', issue_date: '2026-06-15',
+          content_type: 'text/plain', document_type: 'invoice', recognized_fields: { suggested_entries: [] } },
+  }))
+  const message = '仅草稿和已退回的凭证可以追加原始凭证'
+  vi.spyOn(api, 'post').mockRejectedValue({ response: { data: { error: { message } } } })
+  show(<DocumentDetail />)
+  fireEvent.click(await screen.findByText('关联已有凭证'))
+  fireEvent.click(await screen.findByText('记-001'))
+  expect(get).toHaveBeenCalledWith('/vouchers', { params: expect.objectContaining({ attachable_only: true }) })
+  expect(await screen.findByText(message)).toBeVisible()
+})
+
 it('requires unsaved document corrections to be saved before reviewing the posting date', async () => {
   const doc = {
     id: 'doc', file_name: '差旅报销', status: 'recognized', issue_date: '2026-08-16',

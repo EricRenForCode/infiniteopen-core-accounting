@@ -51,6 +51,7 @@ from app.schemas.voucher import (
     VoucherPrintResponse,
     VoucherResponse,
 )
+from app.services.document_drafts import require_draft_maker
 from app.services.document_duplicates import check_document_link
 from app.services.voucher_export import XLSX, export_entries
 from app.services.voucher_numbering import (
@@ -134,14 +135,21 @@ def _review_version(v: Voucher) -> str:
         # A freshly written 10 and a reloaded 10.00 represent the same amount.
         return None if value is None else format(Decimal(str(value or 0)).normalize(), "f")
 
+    def auxiliary_identity(aux: EntryAuxiliary) -> tuple:
+        # A single archive ID can be corrected between preview and approval.
+        refs = []
+        for attr, _ in AUXILIARIES.values():
+            archive_id = getattr(aux, attr + "_id")
+            if archive_id is not None:
+                archive = getattr(aux, attr)
+                refs.append((attr, archive_id, archive.code if archive else None, archive.name if archive else None))
+        return aux.id, aux.aux_type, refs
+
     entries = [
         (
             e.row_number, e.id, e.account_id, e.summary, amount(e.debit_amount), amount(e.credit_amount),
             amount(e.quantity), amount(e.price),
-            sorted(
-                (a.id, a.aux_type, a.department_id, a.individual_id, a.counterparty_id, a.project_id)
-                for a in e.auxiliaries
-            ),
+            sorted(auxiliary_identity(a) for a in e.auxiliaries),
         )
         for e in v.entries
     ]
@@ -191,20 +199,26 @@ def _voucher_to_response(v: Voucher) -> VoucherResponse:
     )
 
 
-def _voucher_load_options():
-    """List, detail and mutation responses must carry the same review data."""
-    entries = selectinload(Voucher.entries)
-    auxiliaries = entries.selectinload(VoucherEntry.auxiliaries)
+def _review_load_options():
+    """Load the same identity fields for locked transitions and previews."""
+    auxiliaries = selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries)
     return (
         selectinload(Voucher.original_documents).load_only(OriginalDocument.id),
-        selectinload(Voucher.rejections),
-        selectinload(Voucher.creator).load_only(User.display_name),
-        selectinload(Voucher.auditor).load_only(User.display_name),
-        entries.selectinload(VoucherEntry.account),
         auxiliaries.selectinload(EntryAuxiliary.department),
         auxiliaries.selectinload(EntryAuxiliary.individual),
         auxiliaries.selectinload(EntryAuxiliary.counterparty),
         auxiliaries.selectinload(EntryAuxiliary.project),
+    )
+
+
+def _voucher_load_options():
+    """List, detail and mutation responses must carry the same review data."""
+    return (
+        *_review_load_options(),
+        selectinload(Voucher.rejections),
+        selectinload(Voucher.creator).load_only(User.display_name),
+        selectinload(Voucher.auditor).load_only(User.display_name),
+        selectinload(Voucher.entries).selectinload(VoucherEntry.account),
     )
 
 
@@ -256,10 +270,7 @@ async def _lock_voucher_for_transition(
 
     voucher = await db.scalar(
         select(Voucher)
-        .options(
-            selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries),
-            selectinload(Voucher.original_documents).load_only(OriginalDocument.id),
-        )
+        .options(*_review_load_options())
         .where(
             Voucher.id == voucher_id,
             Voucher.period_id == period.id,
@@ -325,9 +336,17 @@ async def list_vouchers(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     reversed_voucher_id: UUID | None = None,
+    attachable_only: bool = False,
 ) -> PaginatedResponse[VoucherResponse]:
     """List vouchers with filtering, sorting, and pagination."""
     query = _filtered_query(select(Voucher), params, reversed_voucher_id)
+    if attachable_only:
+        query = query.where(
+            Voucher.creator_id == current_user.id,
+            Voucher.status.in_(("draft", "rejected")),
+            Voucher.posted_at.is_(None),
+            Voucher.period.has(Period.status == "open"),
+        )
     total = await db.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
     offset = (params.page - 1) * params.page_size
     query = (
@@ -364,6 +383,8 @@ async def create_voucher(
     if period.status != "open":
         raise HTTPException(status_code=409, detail="会计期间已结账，无法创建凭证")
 
+    # Serialize with offboarding even if the request authenticated earlier.
+    await require_draft_maker(db, current_user.id)
     await _validate_draft(db, period, body.date, body.entries)
     voucher = Voucher(
         date=body.date,
@@ -599,9 +620,9 @@ async def audit_voucher(
     """Approve a submitted voucher after checking the latest chart and entries."""
     voucher, period = await _lock_voucher_for_transition(db, voucher_id)
     _require_reviewable(voucher, period, current_user)
-    _require_review_version(voucher, if_match)
-
+    # Validation refreshes auxiliary identities under their shared row locks.
     await _validate_locked_voucher(db, voucher, period)
+    _require_review_version(voucher, if_match)
 
     creator_name = await db.scalar(select(User.display_name).where(User.id == voucher.creator_id))
     if not (creator_name or "").strip() or not current_user.display_name.strip():
@@ -686,8 +707,8 @@ async def post_voucher(
         raise HTTPException(status_code=409, detail="会计期间已结账，无法记账")
 
     # Validate before mutating either side of the reversal or any balances.
-    _require_review_version(voucher, if_match)
     await _validate_locked_voucher(db, voucher, period)
+    _require_review_version(voucher, if_match)
     if voucher.reversed_voucher_id is not None:
         original = await _lock_reversal_original(db, period, voucher.reversed_voucher_id, voucher)
         original.status = "reversed"
@@ -783,10 +804,7 @@ async def _lock_reversal_original(
             Voucher.period_id == period.id,
             Voucher.deleted_at.is_(None),
         )
-        .options(
-            selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries),
-            selectinload(Voucher.original_documents).load_only(OriginalDocument.id),
-        )
+        .options(*_review_load_options())
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -848,6 +866,7 @@ async def reverse_voucher(
     if period.status != "open":
         raise HTTPException(status_code=409, detail="会计期间已结账，无法冲销凭证")
 
+    await require_draft_maker(db, current_user.id)
     original = await _lock_reversal_original(db, period, voucher_id)
     if if_match is not None:
         _require_review_version(original, if_match)
@@ -1045,6 +1064,7 @@ async def import_vouchers(
                        for no, rows in groups.items()],
         }
 
+    await require_draft_maker(db, current_user.id)
     # Resolve codes once per workbook. Hold shared locks through draft creation.
     def codes(column: str) -> set[str]:
         return {row[column] for rows in groups.values() for _, row in rows if row.get(column)}

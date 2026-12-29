@@ -35,6 +35,7 @@ from app.models.original_document import (
     DOCUMENT_TYPES,
     OriginalDocument,
 )
+from app.models.period import Period
 from app.models.user import User
 from app.models.voucher import Voucher
 from app.schemas.common import PaginatedResponse
@@ -310,7 +311,7 @@ async def recognize(
     Result NEVER posts directly — it prefills fields the user must confirm.
     """
     doc = await _load_document(db, document_id)
-    if doc.status in ("voucher_created", "archived"):
+    if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
         raise HTTPException(status_code=409, detail="已生成凭证或已归档，不可再识别")
 
     original_version = doc.updated_at
@@ -362,7 +363,7 @@ async def update_document(
 ) -> OriginalDocumentResponse:
     """人工校对：update recognized fields before generating a voucher."""
     doc = await _load_document(db, document_id, lock=True)
-    if doc.status in ("voucher_created", "archived"):
+    if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):
         raise HTTPException(status_code=409, detail="已生成凭证或已归档，不可再修改")
 
     if body.document_type is not None:
@@ -424,15 +425,31 @@ async def link_voucher(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:create")),
 ) -> OriginalDocumentResponse:
-    """Link this document to an existing voucher."""
-    # Match voucher deletion's lock order: voucher before document.
-    voucher_result = await db.execute(
-        select(Voucher)
+    """Adding an original is an edit to the maker's draft, before submission."""
+    # Serialize with submission, review, deletion and closing in their lock
+    # order. Re-read the voucher after waiting for the period lock.
+    period = await db.scalar(
+        select(Period)
+        .join(Voucher, Voucher.period_id == Period.id)
         .where(Voucher.id == body.voucher_id, Voucher.deleted_at.is_(None))
-        .with_for_update(read=True)
+        .with_for_update(of=Period).execution_options(populate_existing=True)
     )
-    if not voucher_result.scalar_one_or_none():
+    if period is None:
         raise HTTPException(status_code=404, detail="凭证不存在")
+    if period.status != "open":
+        raise HTTPException(status_code=409, detail="会计期间已结账，不能追加原始凭证")
+    voucher = await db.scalar(
+        select(Voucher).where(
+            Voucher.id == body.voucher_id, Voucher.period_id == period.id, Voucher.deleted_at.is_(None),
+        )
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if voucher is None:
+        raise HTTPException(status_code=404, detail="凭证不存在")
+    if voucher.status not in ("draft", "rejected") or voucher.posted_at is not None:
+        raise HTTPException(status_code=409, detail="仅草稿和已退回的凭证可以追加原始凭证")
+    if voucher.creator_id != current_user.id:
+        raise HTTPException(status_code=403, detail="只能为自己创建的凭证追加原始凭证")
 
     doc = await _load_document(db, document_id, lock=True)
     if doc.voucher_id is not None or doc.status in ("voucher_created", "archived"):

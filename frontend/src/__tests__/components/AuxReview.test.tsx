@@ -6,9 +6,9 @@ import type { Permission } from '@/lib/constants'
 import { useAppStore } from '@/stores/appStore'
 import { useUserStore } from '@/stores/userStore'
 
-const { mode, get } = vi.hoisted(() => ({ mode: { isDemo: false }, get: vi.fn() }))
+const { mode, get, put } = vi.hoisted(() => ({ mode: { isDemo: false }, get: vi.fn(), put: vi.fn() }))
 vi.mock('@/demo/mode', () => mode)
-vi.mock('@/lib/api', () => ({ default: { get } }))
+vi.mock('@/lib/api', () => ({ default: { get, put } }))
 
 const periods = [
   { id: 'march', year: 2028, month: 3, status: 'open' },
@@ -51,8 +51,22 @@ function mockData(ledger = {}, aging = {}) {
 afterEach(() => {
   mode.isDemo = false
   get.mockReset()
+  put.mockReset()
   useAppStore.setState({ periodSelection: null })
   useUserStore.setState(useUserStore.getInitialState())
+})
+
+it('explains the historical reference when an archive rename is refused', async () => {
+  mockData()
+  const message = '该档案已被记账凭证引用，不能修改编码或名称，请另建档案'
+  put.mockRejectedValue({ response: { data: { error: { message } } } })
+  show()
+  fireEvent.click(screen.getByRole('button', { name: '往来单位' }))
+  fireEvent.click(await screen.findByTitle('编辑'))
+  fireEvent.change(screen.getByDisplayValue('历史客户'), { target: { value: '其他客户' } })
+  fireEvent.click(screen.getByText('保存'))
+  expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  expect(put).toHaveBeenCalledWith(path, expect.objectContaining({ name: '其他客户' }))
 })
 
 it('opens a disabled counterparty from page two, keeps precise account balances and filters FIFO as of period end', async () => {

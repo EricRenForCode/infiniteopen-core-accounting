@@ -196,13 +196,15 @@ async def test_populated_009_keeps_legacy_links_and_guards_downgrade(
     await async_session.commit()
     async with engine.begin() as connection:
         await connection.run_sync(_migrate, command.downgrade, "009")
-    async_session.add(BankJournal(
+    # Only insert columns that existed in 009. Load the current ORM after
+    # upgrading through the matching and original statement migrations.
+    await async_session.execute(BankJournal.__table__.insert().values(
         date=date(2026, 6, 1), period_id=UUID(params["period_id"]), account_id=UUID(params["account_id"]),
         debit=500, credit=0, balance=500, voucher_id=UUID(voucher["id"]), summary="历史收款",
     ))
     await async_session.commit()
     async with engine.begin() as connection:
-        await connection.run_sync(_migrate, command.upgrade, "010")
+        await connection.run_sync(_migrate, command.upgrade, "head")
     result = await run(client, auth_headers, params)
     assert result["matched"][0]["source"] == "import"
     assert result["history"][0]["operator"] == "历史导入"

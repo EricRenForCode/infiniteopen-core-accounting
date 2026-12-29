@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
+import { apiErrorMessage } from '@/lib/apiError'
 import { Plus, Pencil, Trash2, Search } from 'lucide-react'
 import { isDemo } from '@/demo/mode'
 import { usePermission } from '@/hooks/usePermission'
@@ -72,10 +73,7 @@ export default function AuxList() {
       resetForm()
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data
-          ?.detail || '创建失败'
-      setFormError(msg)
+      setFormError(apiErrorMessage(err, '创建失败'))
     },
   })
 
@@ -93,10 +91,7 @@ export default function AuxList() {
       resetForm()
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data
-          ?.detail || '更新失败'
-      setFormError(msg)
+      setFormError(apiErrorMessage(err, '更新失败'))
     },
   })
 
@@ -108,10 +103,7 @@ export default function AuxList() {
       queryClient.invalidateQueries({ queryKey: ['auxiliaries', auxType] })
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data
-          ?.detail || '删除失败'
-      alert(msg)
+      alert(apiErrorMessage(err, '删除失败'))
     },
   })
 
@@ -248,7 +240,7 @@ export default function AuxList() {
             </h3>
             <form onSubmit={handleSubmit} className="space-y-4">
               {formError && (
-                <div className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-600">
+                <div role="alert" className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-600">
                   {formError}
                 </div>
               )}
