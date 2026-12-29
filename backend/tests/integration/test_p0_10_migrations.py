@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from tests.review import voucher_action
@@ -44,8 +44,9 @@ async def test_populated_004_to_006_preserves_links_and_blocks_lossy_downgrades(
         purchase_amount=1200, useful_life_months=12, accumulated_depreciation=200, net_value=1000,
     )
     async_session.add(asset)
+    # Insert only columns present in 004/006, before statement_balance (015).
     for journal in (CashJournal, BankJournal):
-        async_session.add(journal(**attrs, voucher_id=posted_voucher.id))
+        await async_session.execute(insert(journal.__table__).values(**attrs, voucher_id=posted_voucher.id))
     await async_session.commit()
 
     await migrate(command.upgrade, "006")
@@ -56,9 +57,8 @@ async def test_populated_004_to_006_preserves_links_and_blocks_lossy_downgrades(
         assert await async_session.scalar(select(journal.voucher_id)) == posted_voucher.id
         with pytest.raises(IntegrityError):
             async with async_session.begin_nested():
-                async_session.add(journal(**attrs, voucher_id=uuid4()))
-                await async_session.flush()
-        async_session.add(journal(**attrs, voucher_id=None))
+                await async_session.execute(insert(journal.__table__).values(**attrs, voucher_id=uuid4()))
+        await async_session.execute(insert(journal.__table__).values(**attrs, voucher_id=None))
     await async_session.commit()
     with pytest.raises(DBAPIError, match="Cannot downgrade 005"):
         await migrate(command.downgrade, "004")

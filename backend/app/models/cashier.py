@@ -79,6 +79,8 @@ class BankJournal(Base, UUIDPrimaryKeyMixin):
     debit: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=0, nullable=False)
     credit: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=0, nullable=False)
     balance: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=0, nullable=False)
+    # NULL for historical rows and imports without bank-supplied balances.
+    statement_balance: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
     serial_no: Mapped[Optional[str]] = mapped_column(
         String(50), nullable=True, comment="支票号/凭证号"
     )
@@ -91,6 +93,10 @@ class BankJournal(Base, UUIDPrimaryKeyMixin):
 
     __table_args__ = (
         Index("idx_bank_journals_account_date", "account_id", "date"),
+        CheckConstraint(
+            "statement_balance IS NULL OR balance = statement_balance",
+            name="ck_bank_journal_statement_balance",
+        ),
     )
 
     def __repr__(self) -> str:

@@ -78,7 +78,7 @@ cd infiniteopen-core-accounting
 
 制单人可从首页的「草稿凭证」或「已退回」打开原单，修改后提交审核。另一名有审核权限的用户从「待审核」进入，核对后通过或填写驳回意见。原单保留每次退回的原因、审核人和时间。草稿、待审核、已退回及已审核但尚未记账的凭证都会阻止结账。
 
-生产 Docker 由 API 容器自动迁移。本机开发在 `backend/` 执行 `uv run alembic upgrade head`。迁移 `010` 新增银行对账匹配和解除历史，有记录后禁止直接降回 `009`。迁移 `011`–`013` 新增发票批次、企业规则、票据查重索引和确认回执。迁移 `014` 保存按辅助档案、原始业务日期和数量分拆的期初明细。已有明细时禁止直接降级。升级前请阅读[升级说明](document/upgrade-guide.md)。
+生产 Docker 由 API 容器自动迁移。本机开发在 `backend/` 执行 `uv run alembic upgrade head`。迁移 `010` 新增银行对账匹配和解除历史，有记录后禁止直接降回 `009`。迁移 `011`–`013` 新增发票批次、企业规则、票据查重索引和确认回执。迁移 `014` 保存按辅助档案、原始业务日期和数量分拆的期初明细。已有明细时禁止直接降级。迁移 `015` 保存新导入流水随附的银行对账单余额，补导与其冲突时整批拒绝。历史流水仍需核对银行原件。升级前请阅读[升级说明](document/upgrade-guide.md)。
 
 使用 API 的客户端在创建或修改凭证时可传 `submit_for_review: true` 一并送审，省略时保存为草稿。已有草稿或退回稿由制单人调用 `POST /api/v1/vouchers/{id}/submit` 进入 `submitted`。审核人仅可对待审核凭证调用 `/audit` 或 `/reject`，驳回需提交 `{"reason":"请补齐票据"}`。通过 `original_document_id` 关联原票时同时传入核对过的 `issue_date`，无票据日期请传 `null`。改期需在用户确认后传 `confirm_date_change: true`。存在待审、退回或历史退回记录时，迁移会阻止降级到 `007`，以保留审核数据。
 
@@ -210,7 +210,7 @@ CA_TEST_POSTGRES_URL=postgresql+asyncpg://accounting:accounting@127.0.0.1:5433/c
   uv run pytest -q
 ```
 
-测试库名必须以 `ca_test_` 开头，测试用户需有建 schema 权限。不要连接实际账套。前端在 `frontend/` 执行 `pnpm test` 和 `pnpm build`。
+CI 分别使用 SQLite 与 PostgreSQL 跑全套后端测试，行锁等专项在 PostgreSQL 上执行。测试库名必须以 `ca_test_` 开头，测试用户需有建 schema 权限。不要连接实际账套。前端在 `frontend/` 执行 `pnpm test` 和 `pnpm build`。
 
 ## 仓库结构
 

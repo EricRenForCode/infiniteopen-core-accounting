@@ -16,7 +16,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -26,6 +26,7 @@ from app.models.audit import AuditLog
 from app.services.web_backups import archive_path, create_archive, list_archives
 from app.models.system_param import SystemParam
 from app.models.user import Role, User
+from app.models.voucher import Voucher
 from app.schemas.common import PaginatedResponse
 from app.schemas.period import (
     AuditLogFilter,
@@ -162,6 +163,58 @@ async def create_user(
     return _user_to_response(user)
 
 
+async def _change_user_access(
+    db: AsyncSession, actor_id: UUID, user_id: UUID, *,
+    enabled: bool | None = None, role_id: UUID | None = None,
+) -> User:
+    # Serialize changes to different administrators as well as concurrent
+    # deactivation and draft creation. Always acquire user locks in ID order.
+    locked = (await db.scalars(
+        select(User).options(selectinload(User.role))
+        .where(or_(User.id.in_([actor_id, user_id]), User.role.has(Role.name == "admin")))
+        .order_by(User.id).with_for_update().execution_options(populate_existing=True)
+    )).all()
+    users = {u.id: u for u in locked}
+    actor = users.get(actor_id)
+    if not actor or not actor.is_enabled or "admin:users" not in get_user_permissions(actor):
+        raise HTTPException(403, "用户管理权限已变更，请重新登录")
+    user = users.get(user_id)
+    if not user:
+        raise HTTPException(404, "用户不存在")
+
+    was_admin = user.is_enabled and user.role.name == "admin"
+    disabling = user.is_enabled and enabled is False
+    was_maker = user.is_enabled and "voucher:create" in get_user_permissions(user)
+    if role_id is not None and role_id != user.role_id:
+        role = await db.get(Role, role_id)
+        if not role:
+            raise HTTPException(404, "角色不存在")
+        user.role = role
+    if enabled is not None:
+        user.is_enabled = enabled
+
+    if was_admin and not any(
+        u.is_enabled and u.role.name == "admin" and "admin:users" in get_user_permissions(u)
+        for u in locked
+    ):
+        raise HTTPException(409, "必须保留至少一名启用的管理员，请先设置其他管理员")
+
+    # A submitted or audited voucher can still be returned to its maker.
+    if disabling or (was_maker and "voucher:create" not in get_user_permissions(user)):
+        with db.no_autoflush:
+            pending = await db.scalar(
+                select(Voucher.voucher_no).where(
+                    Voucher.creator_id == user_id, Voucher.deleted_at.is_(None),
+                    Voucher.status.in_(("draft", "rejected", "submitted", "audited")),
+                ).order_by(Voucher.date, Voucher.voucher_no).limit(1)
+            )
+        if pending is not None:
+            raise HTTPException(
+                409, f"该用户还有未记账凭证（{pending}），请先完成记账或由制单人清理草稿、退回单，再停用或变更权限",
+            )
+    return user
+
+
 @router.put("/users/{user_id}", response_model=UserResponse)
 async def update_user(
     user_id: UUID,
@@ -171,28 +224,12 @@ async def update_user(
     _: bool = Depends(require_permission("admin:users")),
 ) -> UserResponse:
     """Update user details (admin only)."""
-    result = await db.execute(
-        select(User).options(selectinload(User.role)).where(User.id == user_id)
+    user = await _change_user_access(
+        db, current_user.id, user_id, enabled=body.is_enabled, role_id=body.role_id,
     )
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="用户不存在",
-        )
 
     if body.display_name is not None:
         user.display_name = body.display_name
-    if body.role_id is not None:
-        role_result = await db.execute(select(Role).where(Role.id == body.role_id))
-        if not role_result.scalar_one_or_none():
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="角色不存在",
-            )
-        user.role_id = body.role_id
-    if body.is_enabled is not None:
-        user.is_enabled = body.is_enabled
     if body.password is not None:
         user.password_hash = hash_password(body.password)
 
@@ -224,16 +261,7 @@ async def delete_user(
             detail="不能删除自己的账号",
         )
 
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="用户不存在",
-        )
-
-    # Soft-delete: disable the user instead of removing from DB
-    user.is_enabled = False
+    await _change_user_access(db, current_user.id, user_id, enabled=False)
     await db.flush()
 
     return {"message": "用户已删除"}

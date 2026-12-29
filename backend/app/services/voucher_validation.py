@@ -168,10 +168,14 @@ async def validate_voucher(
 
     for kind, ids in refs.items():
         _, model = AUXILIARIES[kind]
-        enabled = dict((await db.execute(
-            select(model.id, model.name).where(model.id.in_(ids), model.is_enabled.is_(True))
+        # An archive can change after voucher entries are loaded but before this
+        # lock is granted. Refresh the related objects used by the review hash.
+        archives = await db.scalars(
+            select(model).where(model.id.in_(ids), model.is_enabled.is_(True))
             .order_by(model.id).with_for_update(read=True)
-        )).tuples().all())
+            .execution_options(populate_existing=True)
+        )
+        enabled = {archive.id: archive.name for archive in archives}
         for archive_id, row_number in ids.items():
             if archive_id not in enabled:
                 raise VoucherValidationError(f"{kind}辅助核算档案不存在或已禁用", row_number)

@@ -1,11 +1,13 @@
 """Independent cross-check of statement totals against the locked journal."""
 
 import asyncio
+from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from tests.review import voucher_action
 from app.models.account import Account
@@ -23,6 +25,119 @@ async def scope(async_session, test_period):
     async_session.add(account)
     await async_session.commit()
     return {"period_id": str(test_period.id), "account_id": str(account.id)}
+
+
+@pytest.mark.parametrize("offset_after", [False, True])
+async def test_backfill_cannot_change_a_previous_statement_even_when_monthly_net_is_zero(
+    client, auth_headers, scope, offset_after,
+):
+    original = await client.post(f"{BANK}/import", headers=auth_headers, json={
+        **scope, "opening_balance": 100,
+        "rows": [{"date": "2026-06-10", "debit": 20, "summary": "来款", "statement_balance": 120}],
+    })
+    assert original.status_code == 200, original.text
+    before = (await client.get(BANK, params=scope, headers=auth_headers)).json()
+    rows = [{"date": "2026-06-05", "debit": 10, "summary": "补录", "statement_balance": 110}]
+    if offset_after:
+        rows.append({"date": "2026-06-15", "credit": 10, "summary": "付款", "statement_balance": 120})
+    conflict = await client.post(f"{BANK}/import", headers=auth_headers, json={**scope, "rows": rows})
+    assert conflict.status_code == 409, conflict.text
+    error = conflict.json()["error"]
+    assert error["code"] == "BANK_STATEMENT_HISTORY_CONFLICT"
+    assert "2026-06-10" in error["message"] and "120.00" in error["message"] and "130.00" in error["message"]
+    assert (await client.get(BANK, params=scope, headers=auth_headers)).json() == before
+
+
+async def test_backfill_respects_zero_statement_in_later_month_and_rolls_back_unverified_rows(
+    client, auth_headers, scope, async_session,
+):
+    july = Period(year=2026, month=7, status="open")
+    async_session.add(july)
+    await async_session.commit()
+    following = {**scope, "period_id": str(july.id)}
+    for params, rows in [
+        (scope, [{"date": "2026-06-10", "debit": 20, "summary": "未附余额"}]),
+        (following, [
+            {"date": "2026-07-01", "debit": 5, "summary": "收款"},
+            {"date": "2026-07-02", "credit": 25, "summary": "转出", "statement_balance": 0},
+        ]),
+    ]:
+        response = await client.post(f"{BANK}/import", headers=auth_headers, json={**params, "rows": rows})
+        assert response.status_code == 200, response.text
+
+    async def journals():
+        return [(await client.get(BANK, params=params, headers=auth_headers)).json() for params in (scope, following)]
+
+    before = await journals()
+    conflict = await client.post(f"{BANK}/import", headers=auth_headers, json={
+        **scope, "rows": [{"date": "2026-06-05", "debit": 10, "summary": "补录", "serial_no": "S1"}],
+    })
+    assert conflict.status_code == 409, conflict.text
+    assert "2026-07-02" in conflict.text and "0.00" in conflict.text
+    assert await journals() == before
+
+    # A corrected import can reuse the serial. The zero net before July leaves
+    # its statement intact, while June's unverified balance is recalculated.
+    corrected = await client.post(f"{BANK}/import", headers=auth_headers, json={
+        **scope, "rows": [
+            {"date": "2026-06-05", "debit": 10, "summary": "补录", "serial_no": "S1"},
+            {"date": "2026-06-12", "credit": 10, "summary": "手续费"},
+        ],
+    })
+    assert corrected.status_code == 200, corrected.text
+    june, after = await journals()
+    assert [Decimal(row["balance"]) for row in june["rows"]] == [10, 30, 20]
+    assert after == before[1]
+
+
+async def test_bank_supplied_balance_survives_later_appends_and_database_rejects_drift(
+    client, auth_headers, scope, async_session,
+):
+    for row in [
+        {"date": "2026-06-10", "summary": "客户来款", "debit": 120, "statement_balance": 120},
+        {"date": "2026-06-11", "summary": "未附余额", "credit": 10},
+    ]:
+        result = await client.post(f"{BANK}/import", headers=auth_headers, json={**scope, "rows": [row]})
+        assert result.status_code == 200, result.text
+    balances = select(BankJournal.balance, BankJournal.statement_balance).order_by(BankJournal.date)
+    assert (await async_session.execute(balances)).all() == [(120, 120), (110, None)]
+    with pytest.raises(IntegrityError):
+        async with async_session.begin_nested():
+            await async_session.execute(update(BankJournal).values(balance=130))
+    assert (await async_session.execute(balances)).all() == [(120, 120), (110, None)]
+
+
+async def test_015_preserves_unverified_history_and_guards_original_statement_balances(
+    engine, client, auth_headers, scope, async_session,
+):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Requires PostgreSQL migrations")
+    from alembic import command
+    from sqlalchemy.exc import DBAPIError
+    from tests.integration.test_p0_10_migrations import _migrate
+
+    async def migrate(operation, revision):
+        async with engine.begin() as connection:
+            await connection.run_sync(_migrate, operation, revision)
+
+    await async_session.commit()
+    await migrate(command.downgrade, "014")
+    # Insert the columns available before 015. This running balance must not
+    # be treated as a bank-supplied number during the upgrade.
+    await async_session.execute(BankJournal.__table__.insert().values(
+        account_id=UUID(scope["account_id"]), period_id=UUID(scope["period_id"]),
+        date=date(2026, 6, 10), debit=20, credit=0, balance=120, summary="旧流水",
+    ))
+    await async_session.commit()
+    await migrate(command.upgrade, "head")
+    result = await client.post(f"{BANK}/import", headers=auth_headers, json={
+        **scope, "rows": [{"date": "2026-06-05", "debit": 10, "summary": "补录", "statement_balance": 110}],
+    })
+    assert result.status_code == 200, result.text
+    with pytest.raises(DBAPIError, match="Cannot downgrade 015"):
+        await migrate(command.downgrade, "014")
+    balances = select(BankJournal.balance, BankJournal.statement_balance).order_by(BankJournal.date)
+    assert (await async_session.execute(balances)).all() == [(110, 110), (130, None)]
 
 
 async def test_statement_checks_every_balance_and_rolls_back_whole_batch(

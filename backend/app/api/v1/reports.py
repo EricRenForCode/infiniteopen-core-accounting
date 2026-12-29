@@ -982,7 +982,7 @@ _INCOME_SECTIONS = {
 }
 
 
-def _income_closings(period_ids: set[UUID]):
+def _income_closings(period_ids: set[UUID], december_ids: set[UUID]):
     """Identify pure P&L transfers to 本年利润 and their posted reversals."""
     from app.models.account import Account
     from app.models.period import CarryForward
@@ -1012,6 +1012,36 @@ def _income_closings(period_ids: set[UUID]):
         )
         .exists()
     )
+    exclusive = ~has_line(~(pnl | profit))
+    if december_ids:
+        from sqlalchemy import case, func
+
+        # A December voucher may include both P&L -> 4103 and 4103 -> 4104.
+        # Match the entire distribution against the opposite side of 4103,
+        # including any opening profit/loss. A direct P&L -> 4104 posting
+        # or a payment bundled with the closing is not enough evidence.
+        retained = is_profit_account(include_distribution=True)
+
+        def covered(profit_side, distribution_side):
+            # Both trees are in retained. The first CASE arm isolates 4103.
+            difference = case((profit, profit_side), (retained, -distribution_side), else_=0)
+            return func.round(func.sum(difference), 2) >= 0
+
+        debit, credit = VoucherEntry.debit_amount, VoucherEntry.credit_amount
+        paired = (
+            select(VoucherEntry.voucher_id)
+            .join(Account, Account.id == VoucherEntry.account_id)
+            .where(VoucherEntry.voucher_id == Voucher.id)
+            .group_by(VoucherEntry.voucher_id)
+            .having(
+                func.max(case((pnl | retained, 0), else_=1)) == 0,
+                covered(debit, credit),
+                covered(credit, debit),
+            )
+            .exists()
+        )
+        exclusive |= Voucher.period_id.in_(december_ids) & paired
+
     # Apply the same test to manual, imported and generated vouchers. A
     # transfer from inventory to cost, or a mixed voucher, stays in activity.
     closing = (
@@ -1021,7 +1051,7 @@ def _income_closings(period_ids: set[UUID]):
             Voucher.reversed_voucher_id.is_(None),
             has_line(profit) | zero_to_profit,
             has_line(pnl),
-            ~has_line(~(pnl | profit)),
+            exclusive,
         )
         .cte("income_closing", recursive=True)
     )
@@ -1032,13 +1062,13 @@ def _income_closings(period_ids: set[UUID]):
     )
 
 
-def _income_activity(period_ids: set[UUID]):
+def _income_activity(period_ids: set[UUID], december_ids: set[UUID]):
     """Signed monthly activity, excluding only profit-closing adjustments."""
     from sqlalchemy import case, func
     from app.models.account import Account
     from app.models.period import AccountBalance
 
-    closing = _income_closings(period_ids)
+    closing = _income_closings(period_ids, december_ids)
     adjustments = (
         select(
             Voucher.period_id, VoucherEntry.account_id,
@@ -1124,7 +1154,9 @@ async def income_statement(
         key: {column: Decimal("0") for column in columns}
         for items in _INCOME_SECTIONS.values() for key in items
     }
-    rows = await db.execute(_income_activity(period_ids))
+    # January's prior-period comparison must use December's closing rules too.
+    december_ids = {pid for (_, month), pid in month_ids.items() if month == 12}
+    rows = await db.execute(_income_activity(period_ids, december_ids))
     for code, account_type, pid, amount in rows:
         line = amounts[code[:4]] if code[:4] in amounts else amounts[account_type]
         # Credit minus debit is the signed contribution to profit for both

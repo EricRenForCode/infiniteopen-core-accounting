@@ -218,12 +218,31 @@ async def update_auxiliary(
 
     model = AUX_MODEL_MAP[aux_type]
 
-    entity_result = await db.execute(
-        select(model).where(model.id == aux_id)
+    # Approval and posting hold a shared lock on every referenced archive
+    # through commit. Wait for them before deciding whether identity can change.
+    entity = await db.scalar(
+        select(model).where(model.id == aux_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
-    entity = entity_result.scalar_one_or_none()
     if not entity:
         raise HTTPException(404, f"{aux_type} {aux_id} 不存在")
+
+    update_data = body.model_dump(exclude_unset=True)
+    if any(key in update_data and update_data[key] != getattr(entity, key) for key in ("code", "name")):
+        fk_column = AUX_FK_MAP[aux_type]
+        used_in_voucher = (
+            select(EntryAuxiliary.id)
+            .join(VoucherEntry, VoucherEntry.id == EntryAuxiliary.entry_id)
+            .join(Voucher, Voucher.id == VoucherEntry.voucher_id)
+            .where(
+                getattr(EntryAuxiliary, fk_column) == aux_id,
+                Voucher.deleted_at.is_(None),
+                Voucher.status.in_(("audited", "posted", "reversed")) | Voucher.posted_at.is_not(None),
+            )
+        )
+        used_in_opening = exists().where(getattr(OpeningDetail, fk_column) == aux_id)
+        if await db.scalar(select(used_in_voucher.exists() | used_in_opening)):
+            raise HTTPException(409, "该档案已被审核或记账凭证、期初明细引用，不能修改编码或名称，请另建档案")
 
     # Check code uniqueness if code changed
     if body.code and body.code != entity.code:
@@ -234,7 +253,6 @@ async def update_auxiliary(
             raise HTTPException(409, f"编码 {body.code} 已存在")
 
     # Patch fields
-    update_data = body.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         setattr(entity, key, value)
 
