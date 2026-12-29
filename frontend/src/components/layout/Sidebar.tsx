@@ -24,7 +24,6 @@ interface MenuItem {
   label: string
   to: string
   icon: React.ReactNode
-  permission?: string
   children?: MenuItem[]
 }
 
@@ -99,7 +98,6 @@ const menuItems: MenuItem[] = [
     label: '系统管理',
     to: '/admin',
     icon: <Settings size={20} />,
-    permission: 'admin:users',
     children: [
       { label: '用户管理', to: '/admin/users', icon: <span /> },
       { label: '角色管理', to: '/admin/roles', icon: <span /> },
@@ -114,7 +112,7 @@ const menuItems: MenuItem[] = [
 
 export function Sidebar() {
   const { sidebarOpen, toggleSidebar } = useAppStore()
-  const { isAdmin } = usePermission()
+  const { isAdmin, can } = usePermission()
   const location = useLocation()
   const [searchTerm, setSearchTerm] = useState('')
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set(['凭证管理', '账表查询', '财务报表', '期末处理', '出纳管理', '固定资产', '系统管理']))
@@ -144,9 +142,6 @@ export function Sidebar() {
   }
 
   const renderMenuItem = (item: MenuItem, depth = 0) => {
-    // Check permission
-    if (item.permission === 'admin:users' && !isAdmin && !isDemo) return null
-
     if (item.children && item.children.length > 0) {
       const isExpanded = expandedGroups.has(item.label) || !!searchTerm
       const hasActiveChild = item.children.some((c) => isActive(c.to))
@@ -205,11 +200,17 @@ export function Sidebar() {
     )
   }
 
-  const filteredItems = filterMenu(isDemo ? menuItems.map(item =>
-    item.to === '/admin'
-      ? { ...item, children: item.children?.filter(child => demoAdminAllowed(child.to)) }
-      : item
-  ) : menuItems)
+  const filteredItems = filterMenu(menuItems.flatMap(item => {
+    if (item.to !== '/admin') return [item]
+    const children = item.children?.filter(child => {
+      if (isDemo) return demoAdminAllowed(child.to)
+      if (child.to === '/admin/backup') return can('admin:backup')
+      if (child.to === '/admin/accounts') return can('account:manage')
+      if (child.to === '/admin/periods') return can('period:close')
+      return isAdmin
+    })
+    return children?.length ? [{ ...item, children }] : []
+  }))
 
   return (
     <aside

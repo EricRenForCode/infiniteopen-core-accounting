@@ -113,6 +113,7 @@ class Settings(BaseSettings):
     INVOICE_BATCH_LLM_ENABLED: bool = False
 
     # ── File Uploads ──────────────────────────────────────────
+    WEB_BACKUP_DIR: str = "private-backups"
     UPLOAD_DIR: str = Field(
         default="uploads",
         description="Base directory for uploaded files (original documents, etc.)",

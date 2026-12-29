@@ -1,5 +1,7 @@
 import { isDemo } from '@/demo/mode'
 import { DemoVoucherActions } from './DemoVoucherActions'
+import { FormalVoucherActions } from './FormalVoucherActions'
+import { VoucherPrintButton } from './VoucherPrintButton'
 import { fen, yuan } from '@/lib/money'
 import { auxiliaryName } from './auxiliary'
 import { hasReviewDocuments, reviewActionIssues } from './reviewReadiness'
@@ -252,12 +254,13 @@ export default function VoucherDetail() {
         返回凭证列表
       </button>
 
-      <div className="flex items-center justify-between mb-6">
-        <div className={isDemo ? 'flex flex-wrap items-center gap-3' : 'flex items-center gap-3'}>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-2xl font-bold font-mono">{voucher.voucher_no}</h2>
           <StatusBadge status={voucher.status} label={VoucherStatusLabels[voucher.status] || voucher.status} />
         </div>
         <div className="flex items-center gap-2">
+          <VoucherPrintButton key={voucher.id + voucher.review_version} voucher={voucher} />
           {canAudit && voucher.status === 'submitted' && auditMutation.isPending && (
             <span className="text-xs text-muted-foreground">审核中...</span>
           )}
@@ -416,10 +419,11 @@ export default function VoucherDetail() {
       )}
 
       {/* Audit Actions */}
-      <div className={isDemo ? 'flex flex-wrap items-center justify-between gap-3' : 'flex items-center justify-between'}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
         {isDemo
           ? <DemoVoucherActions key={voucher.id + voucher.status} voucher={voucher} ready={canApprove} />
-          : <div />}
+          : <FormalVoucherActions key={voucher.id + voucher.review_version} voucher={voucher}
+              amount={totalDebit} ready={canApprove} busy={refreshing || submitMutation.isPending || unauditMutation.isPending} />}
 
         <div className="flex gap-3">
           {canEdit && (

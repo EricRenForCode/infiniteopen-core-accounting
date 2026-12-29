@@ -1,7 +1,7 @@
 # ── Multi-stage Dockerfile for Core Accounting Backend ──
 
 # Stage 1: Build dependencies
-FROM python:3.11-slim AS builder
+FROM python:3.11-slim-bookworm AS builder
 
 WORKDIR /app
 
@@ -21,13 +21,13 @@ RUN uv venv /opt/venv && \
     uv sync --frozen --no-dev --no-install-project
 
 # ── Stage 2: Production runtime ───────────────────────────
-FROM python:3.11-slim
+FROM python:3.11-slim-bookworm
 
 WORKDIR /app
 
 # Install runtime system deps only
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq5 \
+    libpq5 postgresql-client-15 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy virtual environment from builder
@@ -41,6 +41,7 @@ COPY . .
 # mounted there inherits the app user on first use.
 RUN useradd --create-home --shell /bin/bash app \
     && mkdir -p /app/uploads \
+    && mkdir -m 700 /app/private-backups \
     && chown -R app:app /app
 USER app
 

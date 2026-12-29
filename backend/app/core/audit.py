@@ -26,6 +26,7 @@ TRACKED_MODELS: set[str] = {
     "voucher_entries",
     "accounts",
     "account_balances",
+    "opening_details",
     "periods",
     "users",
     "roles",
@@ -123,6 +124,16 @@ def _write_audit_log(
 
     new_values = _serialize_instance(instance)
     resource_id = new_values.get("id")
+    old_values = _capture_old_values(instance) if action == "UPDATE" else None
+    if table_name == "opening_details":
+        # A replacement deletes old lots. Keep their original values and
+        # preserve all decimal digits, including quantities, in both snapshots.
+        for field in ("amount", "quantity"):
+            value = getattr(instance, field)
+            if value is not None:
+                new_values[field] = str(value)
+        if action == "DELETE":
+            old_values = new_values
 
     audit_entry = AuditLog(
         user_id=session.info.get("audit_user_id"),
@@ -130,7 +141,7 @@ def _write_audit_log(
         resource_type=table_name,
         resource_id=resource_id,
         new_values=new_values if action in ("INSERT", "UPDATE") else None,
-        old_values=_capture_old_values(instance) if action == "UPDATE" else None,
+        old_values=old_values,
         ip_address=session.info.get("audit_client_ip"),
     )
     session.add(audit_entry)

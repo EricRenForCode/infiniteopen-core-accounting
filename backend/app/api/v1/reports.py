@@ -679,7 +679,7 @@ async def quantity_ledger(
 ) -> QuantityLedgerResponse:
     """数量金额账 — quantity and amount ledger for inventory-type accounts."""
     from app.models.account import Account as AccountModel
-    from app.models.period import AccountBalance, Period
+    from app.models.period import AccountBalance, OpeningDetail, Period
     from app.schemas.report import QuantityLedgerRow
 
     # 1. Get account, verify is_quantity
@@ -701,7 +701,7 @@ async def quantity_ledger(
         raise HTTPException(status_code=404, detail="会计期间不存在")
 
     # Amount openings already include the initial trial balance. Rebuild the
-    # missing quantity side only from earlier posted periods, including reversals.
+    # quantity side from cutover lots plus earlier posted periods, including reversals.
     from sqlalchemy import case, func
 
     opening_amt = await db.scalar(
@@ -723,8 +723,19 @@ async def quantity_ledger(
             Period.year * 12 + Period.month < period.year * 12 + period.month,
         )
     )).one()
-    opening_qty = prior_qty or Decimal("0")
-    incomplete = bool(missing) or (prior_amt or Decimal("0")) != opening_amt
+    initial_qty, initial_amt = (await db.execute(
+        select(
+            func.sum(case((OpeningDetail.amount > 0, OpeningDetail.quantity), else_=-OpeningDetail.quantity)),
+            func.sum(OpeningDetail.amount),
+        )
+        .join(Period, OpeningDetail.period_id == Period.id)
+        .where(
+            OpeningDetail.account_id == account_id,
+            Period.year * 12 + Period.month <= period.year * 12 + period.month,
+        )
+    )).one()
+    opening_qty = (initial_qty or Decimal("0")) + (prior_qty or Decimal("0"))
+    incomplete = bool(missing) or (initial_amt or Decimal("0")) + (prior_amt or Decimal("0")) != opening_amt
 
     # Only show this month’s movements in the detail rows.
     result = await db.execute(
@@ -794,7 +805,7 @@ async def quantity_ledger(
         opening_quantity=opening_qty,
         opening_amount=opening_amt,
         quantity_warning=(
-            "数量只汇总已记录的分录。期初金额与历史发生额不符或分录缺少数量，请核对期初和历史凭证。"
+            "数量只汇总已记录的期初明细和分录。期初数量未分配或分录不完整，请核对期初和历史凭证。"
             if incomplete else None
         ),
         total_quantity_in=sum((r.quantity_in for r in rows), Decimal("0")),
@@ -1179,7 +1190,7 @@ async def cash_flow(
     template = {"name": "一般企业", "id": "default"}
 
     from sqlalchemy import case
-    from app.services.cash_flow import CashFlowError, Line, Posting, SECTIONS, cash_items
+    from app.services.cash_flow import CashFlowError, Line, Posting, SECTIONS, account_groups, cash_items
 
     # Closing freezes each account's cash flag, including non-cash accounts.
     cash_flag = case(
@@ -1238,12 +1249,13 @@ async def cash_flow(
         .order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
     )
     postings: dict[UUID, Posting] = {}
+    groups = await account_groups(db)
     for vid, number, pid, reversal_of, code, kind, is_cash, amount in entries:
         if is_cash is None:
             raise HTTPException(status_code=409, detail=f"已结账科目 {code} 缺少现金分类快照，请核对")
         if vid not in postings:
             postings[vid] = Posting(number, pid, reversal_of)
-        postings[vid].lines.append(Line(code, kind, is_cash, amount))
+        postings[vid].lines.append(Line(code, kind, is_cash, amount, groups.get(code)))
     try:
         items = cash_items(postings, period_id, net_cash_flow)
     except CashFlowError as exc:

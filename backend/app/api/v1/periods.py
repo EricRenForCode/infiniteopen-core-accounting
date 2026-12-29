@@ -12,6 +12,8 @@ POST /carry-forward/execute   — execute carry forward
 GET  /carry-forward/check     — AI pre-check
 """
 
+import hashlib
+import json
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -27,7 +29,7 @@ from sqlalchemy.orm import selectinload
 from app.core.cache import cache_delete_pattern
 from app.core.database import get_db
 from app.core.security import auth_scheme, get_current_user, require_permission, verify_token
-from app.models.period import AccountBalance, CarryForward, CarryTemplate, Period
+from app.models.period import AccountBalance, CarryForward, CarryTemplate, OpeningDetail, Period
 from app.models.user import User
 from app.models.voucher import Voucher, VoucherEntry
 from app.schemas.common import SuccessMessage
@@ -46,6 +48,7 @@ from app.schemas.period import (
 from app.services.account_structure import has_activity, inconsistent_accounts, statement_type_issue, type_mismatch
 from app.services.carry_forward import build_carry_entries
 from app.services.carry_review import CarryReview, carry_accounts, review_carry
+from app.services.opening_details import detail_rows, replace_details, unallocated_accounts
 from app.services.working_period import default_period
 from app.services.voucher_numbering import lock_period_for_write, save_numbered_voucher
 from app.services.voucher_validation import VoucherValidationError
@@ -150,6 +153,7 @@ async def create_period(
         await db.execute(select(Period.id).order_by(Period.year, Period.month).with_for_update())
         initialized = await db.scalar(select(
             exists().where(has_activity()) | exists().where(Voucher.in_ledger())
+            | exists().where(OpeningDetail.id.is_not(None))
         ))
         if initialized:
             raise HTTPException(
@@ -621,25 +625,36 @@ async def _opening_view(
     elif await _period_has_activity(db, period.id):
         reason = "本期已有记账记录，期初余额不可再修改"
 
+    details, labels = await detail_rows(db, period.id)
+    unallocated = {a.id for a in await unallocated_accounts(db, date(period.year, period.month, 1))}
     rows = []
     for account in accounts:
         balance = balances.get(account.id)
         debit = balance.opening_debit if balance else Decimal("0")
         credit = balance.opening_credit if balance else Decimal("0")
         is_leaf = account.id not in parents
-        if not account.is_enabled and not (debit or credit):
+        lots = details.get(account.id, [])
+        if not account.is_enabled and not (debit or credit or lots):
             continue
-        if not reason and (debit or credit) and (not is_leaf or not account.is_enabled):
+        if not reason and (debit or credit or lots) and (not is_leaf or not account.is_enabled):
             reason = f"科目 {account.code} 已停用或为非末级科目，请先核对其已有期初余额"
         rows.append(OpeningBalanceRow(
             account_id=account.id, code=account.code, name=account.name, dc_type=account.dc_type,
             is_leaf=is_leaf, opening_debit=debit, opening_credit=credit,
+            details=lots, aux_types=account.aux_types or [], is_quantity=bool(account.is_quantity),
+            auxiliary_labels=labels.get(account.id, {}),
+            quantity_unit=account.quantity_unit,
+            opening_warning="启账期初余额未分配，请核对并补齐明细" if account.id in unallocated else None,
         ))
 
     # Count persisted direct balances, even for accounts no longer editable.
     total_debit = sum((b.opening_debit for b in balances.values()), Decimal("0"))
     total_credit = sum((b.opening_credit for b in balances.values()), Decimal("0"))
+    # A balanced total does not detect a reassignment to a different customer.
+    snapshot = json.dumps([str(period.id), [r.model_dump(mode="json") for r in rows]],
+                          sort_keys=True, separators=(",", ":"))
     return OpeningBalancesResponse(
+        opening_version=hashlib.sha256(snapshot.encode()).hexdigest(),
         period=PeriodSchema.model_validate(period),
         editable=reason is None,
         readonly_reason=reason,
@@ -683,6 +698,12 @@ async def set_opening_balances(
     view = await _opening_view(db, period, lock_accounts=True)
     if not view.editable:
         raise HTTPException(status_code=409, detail=view.readonly_reason)
+    # Compare inside the calendar and account locks. Preserve legacy clients
+    # for unallocated books only. They cannot replace detailed openings.
+    if body.opening_version is not None and body.opening_version != view.opening_version:
+        raise HTTPException(412, "期初余额或档案已变更，本次未保存。请记录所改内容，刷新并核对后再录入。")
+    if body.opening_version is None and any(row.details for row in view.rows):
+        raise HTTPException(428, "已有期初明细，请重新读取期初余额并携带版本保存")
 
     leaf_ids = {row.account_id for row in view.rows if row.is_leaf}
     entries = {}
@@ -699,7 +720,8 @@ async def set_opening_balances(
     if sum((dr - cr for dr, cr in entries.values()), zero):
         raise HTTPException(status_code=400, detail="期初余额借贷不平衡")
 
-    nonzero = [account_id for account_id, amounts in entries.items() if any(amounts)]
+    expected_details = {e.account_id: e.details for e in body.entries if e.details}
+    nonzero = {k for k, amounts in entries.items() if any(amounts)} | expected_details.keys()
     if nonzero:
         from app.models.account import Account
 
@@ -707,9 +729,10 @@ async def set_opening_balances(
         if bad is not None:
             raise HTTPException(409, type_mismatch(bad))
 
+    await replace_details(db, period, view, body)
     balances = {b.account_id: b for b in period.account_balances}
-    for account_id, amounts in entries.items():
-        if account_id not in balances and any(amounts):
+    for account_id in nonzero:
+        if account_id not in balances:
             balance = AccountBalance(account_id=account_id)
             period.account_balances.append(balance)
             balances[account_id] = balance
@@ -729,7 +752,8 @@ async def set_opening_balances(
     }
     expected = {account_id: amounts for account_id, amounts in entries.items() if any(amounts)}
     trial = await _trial_balance(db, period_id)
-    if actual != expected or not saved.is_balanced or not trial["is_balanced"]:
+    actual_details = {row.account_id: row.details for row in saved.rows if row.details}
+    if actual != expected or actual_details != expected_details or not saved.is_balanced or not trial["is_balanced"]:
         raise HTTPException(status_code=409, detail="期初余额保存后核对失败，已取消本次保存")
 
     _roll_forward(db, chain)

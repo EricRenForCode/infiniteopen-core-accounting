@@ -1,6 +1,6 @@
 """Period, auxiliary, AI, and admin schemas."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,6 +39,18 @@ class PeriodListResponse(BaseModel):
     total: int
 
 
+class OpeningDetailRow(BaseModel):
+    """An initial lot can carry multiple dimensions, but only one amount."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    original_date: date | None = None
+    opening_debit: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
+    opening_credit: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
+    quantity: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
+    auxiliaries: dict[str, UUID] = Field(default_factory=dict)
+
+
 class OpeningBalanceRow(BaseModel):
     """A single account's opening balance for entry (§2.9)."""
 
@@ -47,6 +59,12 @@ class OpeningBalanceRow(BaseModel):
     name: str
     dc_type: str  # D/C — expected balance direction
     is_leaf: bool  # only leaf accounts are directly editable
+    aux_types: list[str] = Field(default_factory=list)
+    is_quantity: bool = False
+    quantity_unit: str | None = None
+    details: list[OpeningDetailRow] = Field(default_factory=list)
+    auxiliary_labels: dict[UUID, str] = Field(default_factory=dict)
+    opening_warning: str | None = None
     opening_debit: Decimal = Field(default=Decimal("0"), ge=0)
     opening_credit: Decimal = Field(default=Decimal("0"), ge=0)
 
@@ -54,6 +72,7 @@ class OpeningBalanceRow(BaseModel):
 class OpeningBalancesResponse(BaseModel):
     """GET /periods/{id}/opening-balances response."""
 
+    opening_version: str
     period: PeriodSchema
     editable: bool
     readonly_reason: Optional[str] = None
@@ -69,16 +88,19 @@ class OpeningBalanceEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     account_id: UUID
+    details: list[OpeningDetailRow] = Field(default_factory=list)
     opening_debit: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
     opening_credit: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
 
 
 class OpeningBalancesUpdate(BaseModel):
-    """Full replacement. Omitted accounts are zero. Send an explicit [] to clear."""
+    """Full replacement. Clearing existing detail allocations needs explicit consent."""
 
     model_config = ConfigDict(extra="forbid")
 
     entries: List[OpeningBalanceEntry]
+    opening_version: str | None = Field(default=None, max_length=64)
+    confirm_clear_details: bool = Field(default=False, strict=True)
 
 
 class CarryForwardRequest(BaseModel):
@@ -186,6 +208,7 @@ class AuxLedgerResponse(BaseModel):
     entity: dict
     period_id: UUID
     opening_balance: Decimal
+    opening_warning: str | None = None
     accounts: List[AuxAccountBalance]
     rows: List[AuxLedgerRow]
     total_debit: Decimal
@@ -210,6 +233,7 @@ class AgingResponse(BaseModel):
     aux_type: str
     entity: dict
     as_of_date: datetime
+    opening_warning: str | None = None
     basis: str = "按档案和科目分别先进先出估算未清余额，非逐笔核销。金额借正贷负，笔数按发生分录统计。"
     buckets: List[AgingBucket]
     total_count: int

@@ -1,7 +1,7 @@
 """Auxiliary核算 routes (§3.9).
 
 GET    /auxiliaries/{type}          — archive list (departments/individuals/counterparties/projects)
-GET    /auxiliaries/{type}/options  — enabled choices for voucher entry
+GET    /auxiliaries/{type}/options  — enabled choices for vouchers and opening balances
 POST   /auxiliaries/{type}          — create archive entry
 PUT    /auxiliaries/{type}/{id}     — update
 DELETE /auxiliaries/{type}/{id}     — delete (check references)
@@ -12,15 +12,17 @@ GET    /auxiliaries/{type}/{id}/aging   — 账龄分析
 import uuid as _uuid
 from datetime import date, datetime
 from decimal import Decimal
+from itertools import chain
 from typing import Type
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
-from sqlalchemy import select, func
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import get_current_user, require_permission
+from app.core.security import auth_scheme, get_current_user, require_permission, verify_token
 from app.models.account import Account
 from app.models.auxiliary import (
     Counterparty,
@@ -29,7 +31,7 @@ from app.models.auxiliary import (
     Individual,
     Project,
 )
-from app.models.period import Period
+from app.models.period import OpeningDetail, Period
 from app.models.user import User
 from app.models.voucher import Voucher, VoucherEntry
 from app.schemas.common import PaginatedResponse
@@ -43,6 +45,8 @@ from app.schemas.period import (
     AuxLedgerRow,
 )
 from app.services.aux_aging import AgingLine, age_balances
+from app.services.opening_details import unallocated_accounts
+from app.services.voucher_validation import AUXILIARIES
 
 router = APIRouter()
 
@@ -71,6 +75,17 @@ class AuxiliaryOption(BaseModel):
     name: str
 
 
+async def _can_select_auxiliaries(
+    credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
+) -> bool:
+    payload = verify_token(credentials.credentials)
+    if payload is None:
+        raise HTTPException(401, "Invalid token")
+    if not {"voucher:create", "account:manage"}.intersection(payload.get("permissions", [])):
+        raise HTTPException(403, "选择辅助档案需要制单或科目管理权限")
+    return True
+
+
 @router.get("/{aux_type}/options")
 async def voucher_options(
     aux_type: str,
@@ -78,9 +93,9 @@ async def voucher_options(
     page_size: int = Query(100, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    _: bool = Depends(require_permission("voucher:create")),
+    _: bool = Depends(_can_select_auxiliaries),
 ) -> PaginatedResponse[AuxiliaryOption]:
-    """Expose only enabled references needed by the voucher form."""
+    """Expose only enabled references needed for vouchers and opening balances."""
     model = AUX_MODEL_MAP.get(aux_type)
     if model is None:
         raise HTTPException(400, f"Invalid aux_type: {aux_type}")
@@ -237,7 +252,7 @@ async def delete_auxiliary(
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("aux:manage")),
 ) -> dict:
-    """Delete an auxiliary archive entry (only if no voucher entries reference it)."""
+    """Delete an archive only if neither vouchers nor opening lots use it."""
     if aux_type not in VALID_AUX_TYPES:
         raise HTTPException(400, f"Invalid aux_type: {aux_type}")
 
@@ -245,11 +260,14 @@ async def delete_auxiliary(
     fk_column = AUX_FK_MAP[aux_type]
 
     entity_result = await db.execute(
-        select(model).where(model.id == aux_id)
+        select(model).where(model.id == aux_id).with_for_update()
     )
     entity = entity_result.scalar_one_or_none()
     if not entity:
         raise HTTPException(404, f"{aux_type} {aux_id} 不存在")
+
+    if await db.scalar(select(exists().where(getattr(OpeningDetail, fk_column) == aux_id))):
+        raise HTTPException(409, "该档案已被期初明细引用，无法删除")
 
     # Check if referenced in entry_auxiliaries
     ref_check = await db.execute(
@@ -268,6 +286,29 @@ async def delete_auxiliary(
     await db.commit()
 
     return {"message": "ok"}
+
+
+def _opening_query(fk_column: str, aux_id: _uuid.UUID, account_id: _uuid.UUID | None, as_of: date):
+    query = select(OpeningDetail).join(Period, Period.id == OpeningDetail.period_id).where(
+        getattr(OpeningDetail, fk_column) == aux_id,
+        Period.year * 12 + Period.month <= as_of.year * 12 + as_of.month,
+    )
+    if account_id is not None:
+        query = query.where(OpeningDetail.account_id == account_id)
+    return query
+
+
+async def _opening_warning(
+    db: AsyncSession, fk_column: str, account_id: _uuid.UUID | None, as_of: date,
+) -> str | None:
+    kind = next(k for k, (attr, _) in AUXILIARIES.items() if attr + "_id" == fk_column)
+    missing = [
+        a.code for a in await unallocated_accounts(db, as_of, account_id)
+        if kind in (a.aux_types or [])
+    ]
+    if missing:
+        return f"科目 {'、'.join(missing)} 的启账期初未分配到{kind}，仅显示已分配的数据，请先核对期初明细。"
+    return None
 
 
 @router.get("/{aux_type}/{aux_id}/ledger", response_model=AuxLedgerResponse)
@@ -322,6 +363,21 @@ async def aux_ledger(
             opening_balance=opening, closing_balance=opening,
         ) for aid, code, name, opening in prior
     }
+    start = date(period.year, period.month, 1)
+    lots = _opening_query(fk_column, aux_id, account_id, start).subquery()
+    initial = await db.execute(
+        select(Account.id, Account.code, Account.name, func.sum(lots.c.amount))
+        .join(lots, lots.c.account_id == Account.id)
+        .group_by(Account.id, Account.code, Account.name)
+    )
+    for aid, code, name, amount in initial:
+        if aid not in accounts:
+            accounts[aid] = AuxAccountBalance(
+                account_id=aid, account_code=code, account_name=name,
+                opening_balance=0, closing_balance=0,
+            )
+        accounts[aid].opening_balance += amount
+        accounts[aid].closing_balance += amount
     opening_balance = sum((a.opening_balance for a in accounts.values()), Decimal(0))
     result = await db.execute(
         select(VoucherEntry, Voucher, Account)
@@ -365,6 +421,7 @@ async def aux_ledger(
         entity={"id": str(entity.id), "code": entity.code, "name": entity.name},
         period_id=period_id,
         opening_balance=opening_balance,
+        opening_warning=await _opening_warning(db, fk_column, account_id, start),
         accounts=sorted(accounts.values(), key=lambda a: a.account_code),
         rows=rows,
         total_debit=total_debit,
@@ -421,7 +478,12 @@ async def aux_aging(
     if account_id is not None:
         query = query.where(VoucherEntry.account_id == account_id)
     result = await db.execute(query)
-    bucket_list = age_balances((AgingLine(*row) for row in result), ref_date)
+    lots = await db.scalars(_opening_query(fk_column, aux_id, account_id, ref_date))
+    bucket_list = age_balances(chain(
+        (AgingLine(*row) for row in result),
+        (AgingLine(lot.account_id, lot.id, None, lot.original_date, lot.amount, is_opening=True)
+         for lot in lots),
+    ), ref_date)
     total_count = sum(b.count for b in bucket_list)
     total_amount = sum(b.amount for b in bucket_list)
 
@@ -429,6 +491,7 @@ async def aux_aging(
         aux_type=aux_type,
         entity={"id": str(entity.id), "code": entity.code, "name": entity.name},
         as_of_date=ref_date,
+        opening_warning=await _opening_warning(db, fk_column, account_id, ref_date),
         buckets=bucket_list,
         total_count=total_count,
         total_amount=total_amount,

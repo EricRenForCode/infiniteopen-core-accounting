@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, UploadFile
 from sqlalchemy import func, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -35,6 +35,7 @@ from app.models.user import User
 from app.models.voucher import Voucher, VoucherEntry, VoucherRejection
 from app.models.period import Period
 from app.models.account import Account
+from app.models.system_param import SystemParam
 from app.models.auxiliary import EntryAuxiliary
 from app.models.original_document import OriginalDocument
 from app.schemas.common import PaginatedResponse
@@ -45,10 +46,13 @@ from app.schemas.voucher import (
     UpdateVoucherRequest,
     VoucherEntryResponse,
     VoucherEntrySchema,
+    VoucherFilters,
     VoucherListParams,
+    VoucherPrintResponse,
     VoucherResponse,
 )
 from app.services.document_duplicates import check_document_link
+from app.services.voucher_export import XLSX, export_entries
 from app.services.voucher_numbering import (
     MAX_VOUCHER_NO_LENGTH,
     lock_period_for_write,
@@ -290,42 +294,41 @@ async def _validate_locked_voucher(db: AsyncSession, voucher: Voucher, period: P
         raise HTTPException(status_code=409, detail=f"凭证 {voucher.voucher_no} {row}{exc}") from exc
 
 
+def _filtered_query(query, params: VoucherFilters, reversed_voucher_id: UUID | None):
+    """Filter at voucher level, so a matching summary returns the entire voucher."""
+    query = query.where(Voucher.deleted_at.is_(None))
+    if params.date_from:
+        query = query.where(Voucher.date >= params.date_from)
+    if params.date_to:
+        query = query.where(Voucher.date <= params.date_to)
+    if params.status:
+        query = query.where(Voucher.status == params.status)
+    if params.period_id:
+        query = query.where(Voucher.period_id == params.period_id)
+    if reversed_voucher_id is not None:
+        query = query.where(Voucher.reversed_voucher_id == reversed_voucher_id)
+    if params.keyword:
+        query = query.where(
+            Voucher.voucher_no.icontains(params.keyword, autoescape=True)
+            | Voucher.entries.any(VoucherEntry.summary.icontains(params.keyword, autoescape=True))
+        )
+    sort_col = {
+        "date": Voucher.date, "voucher_no": Voucher.voucher_no, "status": Voucher.status,
+        "created_at": Voucher.created_at, "updated_at": Voucher.updated_at,
+    }.get(params.sort, Voucher.date)
+    return query.order_by(sort_col.desc() if params.order == "desc" else sort_col, Voucher.id)
+
+
 @router.get("", response_model=PaginatedResponse[VoucherResponse])
 async def list_vouchers(
     params: VoucherListParams = Depends(),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    reversed_voucher_id: UUID | None = None,
 ) -> PaginatedResponse[VoucherResponse]:
     """List vouchers with filtering, sorting, and pagination."""
-    query = select(Voucher).where(Voucher.deleted_at.is_(None))
-    count_q = select(func.count(Voucher.id)).where(Voucher.deleted_at.is_(None))
-
-    if params.date_from:
-        query = query.where(Voucher.date >= params.date_from)
-        count_q = count_q.where(Voucher.date >= params.date_from)
-    if params.date_to:
-        query = query.where(Voucher.date <= params.date_to)
-        count_q = count_q.where(Voucher.date <= params.date_to)
-    if params.status:
-        query = query.where(Voucher.status == params.status)
-        count_q = count_q.where(Voucher.status == params.status)
-    if params.period_id:
-        query = query.where(Voucher.period_id == params.period_id)
-        count_q = count_q.where(Voucher.period_id == params.period_id)
-    if params.keyword:
-        keyword_filter = Voucher.voucher_no.ilike(f"%{params.keyword}%")
-        query = query.where(keyword_filter)
-        count_q = count_q.where(keyword_filter)
-
-    total_result = await db.execute(count_q)
-    total: int = total_result.scalar_one()
-
-    # Sorting
-    sort_col = getattr(Voucher, params.sort, Voucher.date)
-    if params.order == "desc":
-        sort_col = sort_col.desc()
-    query = query.order_by(sort_col)
-
+    query = _filtered_query(select(Voucher), params, reversed_voucher_id)
+    total = await db.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
     offset = (params.page - 1) * params.page_size
     query = (
         query
@@ -395,7 +398,46 @@ async def create_voucher(
     return await _commit_review_change(db, voucher)
 
 
-@router.get("/{voucher_id}", response_model=VoucherResponse)
+# Register the static URL before the single-segment voucher ID route.
+@router.get("/export", response_class=Response, responses={200: {"content": {XLSX: {}}}})
+async def export_vouchers(
+    params: ExportVoucherRequest = Depends(),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: bool = Depends(require_permission("report:export")),
+    reversed_voucher_id: UUID | None = None,
+) -> Response:
+    """Download all matching entries, independent of the visible page or selection."""
+    query = _filtered_query(select(VoucherEntry).join(VoucherEntry.voucher), params, reversed_voucher_id)
+    contents = await export_entries(db, query)
+    filename = f"vouchers-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.xlsx"
+    return Response(contents, media_type=XLSX, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "private, no-store",
+    })
+
+
+class VoucherDetailResponse(VoucherResponse):
+    """An old reversed label may refer only to a discarded, unposted draft."""
+
+    retry_deleted_reversal: bool = False
+
+
+async def _reversal_links(db: AsyncSession, original_id: UUID):
+    return (await db.execute(
+        select(Voucher.id, Voucher.deleted_at, Voucher.status)
+        .where(Voucher.reversed_voucher_id == original_id)
+    )).all()
+
+
+def _can_retry_deleted_reversal(linked) -> bool:
+    # Do not infer retry eligibility from absence in the visible voucher list.
+    return bool(linked) and all(
+        v.deleted_at is not None and v.status in ("draft", "rejected") for v in linked
+    )
+
+
+@router.get("/{voucher_id}", response_model=VoucherDetailResponse, response_model_exclude_unset=True)
 async def get_voucher(
     voucher_id: UUID,
     db: AsyncSession = Depends(get_db),
@@ -411,7 +453,10 @@ async def get_voucher(
     if not voucher:
         raise HTTPException(status_code=404, detail="凭证不存在")
 
-    return _voucher_to_response(voucher)
+    detail = _voucher_to_response(voucher)
+    if voucher.status == "reversed" and _can_retry_deleted_reversal(await _reversal_links(db, voucher.id)):
+        return VoucherDetailResponse(**detail.model_dump(), retry_deleted_reversal=True)
+    return detail
 
 
 def _require_editable(voucher: Voucher, period: Period, user: User) -> None:
@@ -435,10 +480,19 @@ async def update_voucher(
     voucher, period = await _lock_voucher_for_transition(db, voucher_id)
     _require_editable(voucher, period, current_user)
 
-    if voucher.reversed_voucher_id is not None and body.entries is not None:
-        raise HTTPException(status_code=409, detail="全额冲销分录不可修改，请删除草稿后重新冲销")
-
     voucher_date = body.date or voucher.date
+    if voucher.reversed_voucher_id is not None:
+        if body.entries is not None:
+            raise HTTPException(status_code=409, detail="全额冲销分录不可修改，请删除草稿后重新冲销")
+        # The period is locked and the posted original's date is immutable.
+        original_date = await db.scalar(select(Voucher.date).where(
+            Voucher.id == voucher.reversed_voucher_id, Voucher.period_id == period.id,
+            Voucher.deleted_at.is_(None),
+        ))
+        if original_date is None:
+            raise HTTPException(status_code=409, detail="本期原凭证不存在，请核对冲销关联")
+        _check_reversal_date(period, original_date, voucher_date)
+
     entries = body.entries if body.entries is not None else voucher.entries
     await _validate_draft(db, period, voucher_date, entries, reversal=voucher.reversed_voucher_id is not None)
     voucher.date = voucher_date
@@ -459,6 +513,7 @@ async def delete_voucher(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:delete:draft")),
+    if_match: Annotated[str | None, Header()] = None,
 ) -> dict:
     """Soft-delete a draft or rejected voucher and release its source documents for review.
 
@@ -473,6 +528,8 @@ async def delete_voucher(
 
     if voucher.creator_id != current_user.id:
         raise HTTPException(status_code=403, detail="只能删除自己创建的凭证")
+    if if_match is not None:
+        _require_review_version(voucher, if_match)
 
     voucher.deleted_at = datetime.now(timezone.utc)
     await db.execute(
@@ -708,6 +765,13 @@ def _reversal_lines(entries, *, swap: bool = False):
     )
 
 
+def _check_reversal_date(period: Period, original_date: date, reversal_date: date, *, status_code: int = 400) -> None:
+    if (reversal_date.year, reversal_date.month) != (period.year, period.month):
+        raise HTTPException(status_code=status_code, detail="冲销日期必须在原凭证期间内")
+    if reversal_date < original_date:
+        raise HTTPException(status_code=status_code, detail="冲销日期不能早于原凭证日期")
+
+
 async def _lock_reversal_original(
     db: AsyncSession, period: Period, original_id: UUID, reversal: Voucher | None = None
 ) -> Voucher:
@@ -719,7 +783,10 @@ async def _lock_reversal_original(
             Voucher.period_id == period.id,
             Voucher.deleted_at.is_(None),
         )
-        .options(selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries))
+        .options(
+            selectinload(Voucher.entries).selectinload(VoucherEntry.auxiliaries),
+            selectinload(Voucher.original_documents).load_only(OriginalDocument.id),
+        )
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -730,22 +797,18 @@ async def _lock_reversal_original(
 
     # Old versions marked originals reversed at draft creation. A deleted
     # draft must not prevent another attempt, but a live sibling always does.
-    linked = (await db.execute(
-        select(Voucher.id, Voucher.deleted_at, Voucher.status)
-        .where(Voucher.reversed_voucher_id == original.id)
-    )).all()
+    linked = await _reversal_links(db, original.id)
     active = [v for v in linked if v.deleted_at is None]
     if reversal is None:
         if active:
             raise HTTPException(status_code=409, detail="该凭证已有冲销凭证")
-        if original.status == "reversed" and not any(v.status in ("draft", "rejected") for v in linked):
+        if original.status == "reversed" and not _can_retry_deleted_reversal(linked):
             raise HTTPException(status_code=409, detail="该凭证已被冲销")
         return original
 
     if len(active) != 1 or active[0].id != reversal.id or active[0].status != "audited":
         raise HTTPException(status_code=409, detail="冲销凭证重复或状态已变更，请核对后重试")
-    if (reversal.date.year, reversal.date.month) != (period.year, period.month):
-        raise HTTPException(status_code=409, detail="冲销日期必须在原凭证期间内")
+    _check_reversal_date(period, original.date, reversal.date, status_code=409)
 
     # Older drafts were editable. Revalidate the actual lines before
     # posting, including auxiliary allocations that affect subledgers.
@@ -766,6 +829,10 @@ async def reverse_voucher(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:reverse")),
+    # Only the maker can submit the newly created draft for review.
+    _can_submit: bool = Depends(require_permission("voucher:create")),
+    reversal_date: date | None = None,
+    if_match: Annotated[str | None, Header()] = None,
 ) -> VoucherResponse:
     """Create a same-period reversal draft. The original stays posted until the reversal posts."""
     # Lock the period before the original, in the same order as posting and closing.
@@ -782,8 +849,12 @@ async def reverse_voucher(
         raise HTTPException(status_code=409, detail="会计期间已结账，无法冲销凭证")
 
     original = await _lock_reversal_original(db, period, voucher_id)
+    if if_match is not None:
+        _require_review_version(original, if_match)
+    reversal_date = reversal_date or original.date
+    _check_reversal_date(period, original.date, reversal_date)
     reversal = Voucher(
-        date=original.date,
+        date=reversal_date,
         period_id=original.period_id,
         attachments=original.attachments,
         status="draft",
@@ -823,21 +894,36 @@ async def reverse_voucher(
             db.add(aux)
 
     await db.flush()
-    return _voucher_to_response(await _reload_voucher_full(db, reversal.id))
+    return await _commit_review_change(db, reversal)
 
 
-@router.get("/{voucher_id}/print")
+@router.get("/{voucher_id}/print", response_model=VoucherPrintResponse)
 async def print_voucher(
     voucher_id: UUID,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> dict:
-    """Get print-formatted voucher data (for PDF/print rendering)."""
-    raise NotImplementedError(
-        "print_voucher:\n"
-        "1. Get voucher with entries, accounts, auxiliaries\n"
-        "2. Format for print: company header, voucher no, date, entries table, signatures\n"
-        "3. Return print-ready data structure"
+    _: bool = Depends(require_permission("report:export")),
+) -> VoucherPrintResponse:
+    """Return a current, non-deleted voucher ready for the single-voucher print layout."""
+    voucher = await get_voucher(voucher_id, db, current_user)
+    settings = dict((await db.execute(
+        select(SystemParam.key, SystemParam.value)
+        .where(SystemParam.key.in_(("company_name", "base_currency")))
+    )).all())
+    original_no = None
+    if voucher.reversed_voucher_id:
+        original_no = await db.scalar(select(Voucher.voucher_no).where(
+            Voucher.id == voucher.reversed_voucher_id, Voucher.deleted_at.is_(None),
+        ))
+    response.headers["Cache-Control"] = "private, no-store"
+    return VoucherPrintResponse(
+        **voucher.model_dump(),
+        company_name=settings.get("company_name") or None,
+        currency=settings.get("base_currency") or "CNY",
+        total_debit=sum((entry.debit_amount for entry in voucher.entries), Decimal("0")),
+        total_credit=sum((entry.credit_amount for entry in voucher.entries), Decimal("0")),
+        reversed_voucher_no=original_no,
     )
 
 
@@ -1021,114 +1107,3 @@ async def import_vouchers(
             errors.append({"voucher_no": voucher_no, "row": rows[0][0], "error": message})
 
     return {"imported": imported, "skipped": len(groups) - imported, "errors": errors}
-
-
-@router.get("/export")
-async def export_vouchers(
-    params: ExportVoucherRequest = Depends(),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    _: bool = Depends(require_permission("report:export")),
-):
-    """Export vouchers to Excel (same filter params as list).
-
-    Returns an Excel file with one row per voucher entry line.
-    """
-    import io
-    from datetime import datetime as dt
-    from fastapi.responses import StreamingResponse
-    from openpyxl import Workbook
-    from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
-    # 1. Query vouchers with entries (no pagination)
-    query = select(Voucher).where(Voucher.deleted_at.is_(None))
-
-    if params.date_from:
-        query = query.where(Voucher.date >= params.date_from)
-    if params.date_to:
-        query = query.where(Voucher.date <= params.date_to)
-    if params.status:
-        query = query.where(Voucher.status == params.status)
-    if params.period_id:
-        query = query.where(Voucher.period_id == params.period_id)
-    if params.keyword:
-        keyword_filter = Voucher.voucher_no.ilike(f"%{params.keyword}%")
-        query = query.where(keyword_filter)
-
-    query = (
-        query
-        .options(
-            selectinload(Voucher.entries)
-            .selectinload(VoucherEntry.account),
-        )
-        .order_by(Voucher.date.desc(), Voucher.voucher_no)
-    )
-
-    result = await db.execute(query)
-    vouchers = result.unique().scalars().all()
-
-    # 2. Build Excel workbook
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "凭证导出"
-
-    # Header style
-    header_font = Font(bold=True, size=11)
-    header_fill = PatternFill(start_color="F0F0F0", end_color="F0F0F0", fill_type="solid")
-    thin_border = Border(
-        left=Side(style='thin'),
-        right=Side(style='thin'),
-        top=Side(style='thin'),
-        bottom=Side(style='thin'),
-    )
-
-    # Headers
-    headers = ['凭证号', '日期', '状态', '科目编码', '科目名称', '摘要', '借方金额', '贷方金额']
-    for col, h in enumerate(headers, start=1):
-        cell = ws.cell(row=1, column=col, value=h)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.border = thin_border
-        cell.alignment = Alignment(horizontal='center')
-
-    # Data rows
-    row_num = 2
-    status_labels = {
-        'draft': '草稿', 'submitted': '待审核', 'rejected': '已退回',
-        'audited': '已审核', 'posted': '已记账', 'reversed': '已冲销',
-    }
-
-    for voucher in vouchers:
-        status_label = status_labels.get(voucher.status, voucher.status)
-        for entry in (voucher.entries or []):
-            account = entry.account
-            ws.cell(row=row_num, column=1, value=voucher.voucher_no).border = thin_border
-            ws.cell(row=row_num, column=2, value=voucher.date.isoformat()).border = thin_border
-            ws.cell(row=row_num, column=3, value=status_label).border = thin_border
-            ws.cell(row=row_num, column=4, value=account.code if account else '').border = thin_border
-            ws.cell(row=row_num, column=5, value=account.name if account else '').border = thin_border
-            ws.cell(row=row_num, column=6, value=entry.summary).border = thin_border
-            ws.cell(row=row_num, column=7, value=float(entry.debit_amount)).border = thin_border
-            ws.cell(row=row_num, column=8, value=float(entry.credit_amount)).border = thin_border
-
-            # Number format for amounts
-            ws.cell(row=row_num, column=7).number_format = '#,##0.00'
-            ws.cell(row=row_num, column=8).number_format = '#,##0.00'
-            row_num += 1
-
-    # Column widths
-    col_widths = [22, 14, 10, 16, 22, 30, 16, 16]
-    for col, w in enumerate(col_widths, start=1):
-        ws.column_dimensions[ws.cell(row=1, column=col).column_letter].width = w
-
-    # 3. Write to bytes
-    output = io.BytesIO()
-    wb.save(output)
-    output.seek(0)
-
-    filename = f"vouchers-export-{dt.now().strftime('%Y%m%d-%H%M%S')}.xlsx"
-
-    return StreamingResponse(
-        output,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )

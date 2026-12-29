@@ -11,8 +11,9 @@ from sqlalchemy.orm import selectinload
 
 from app.models.account import Account
 from app.models.auxiliary import EntryAuxiliary
-from app.models.period import AccountBalance, Period
+from app.models.period import AccountBalance, OpeningDetail, Period
 from app.models.voucher import Voucher, VoucherEntry
+from app.services.opening_details import references
 from app.services.voucher_validation import (
     AUXILIARIES,
     VoucherValidationError,
@@ -36,10 +37,29 @@ async def _source_balances(
         if source in balances:
             totals[source][()] = balances[source].net_debit
 
-    # Period openings only store the account total. Recover each allocation from
-    # prior and current postings, including offsets, never drafts or future months.
+    # Split the single balance into its cutover lots and subsequent postings.
     quantity_ids = list(quantities or {})
     recorded = defaultdict(Decimal)
+
+    def allocate(source: UUID, key: Allocation, amount: Decimal, qty: Decimal | None):
+        if source not in balances:
+            raise VoucherValidationError("来源科目缺少本期余额，请先核对辅助账与总账")
+        if key:
+            totals[source][key] += amount
+            totals[source][()] -= amount
+        if quantities is not None and source in quantities:
+            if not qty or qty < 0:
+                raise VoucherValidationError("历史分录缺少有效数量，请核对库存后手工结转")
+            recorded[source] += amount
+            quantities[source][key] += qty if amount > 0 else -qty
+
+    lots = select(OpeningDetail).join(Period, Period.id == OpeningDetail.period_id).where(
+        Period.year * 12 + Period.month <= period.year * 12 + period.month,
+        OpeningDetail.account_id.in_(source_ids),
+    )
+    for lot in await db.scalars(lots):
+        allocate(lot.account_id, tuple(sorted(references(lot).items())), lot.amount, lot.quantity)
+
     statement = (
         select(VoucherEntry)
         .join(Voucher, Voucher.id == VoucherEntry.voucher_id)
@@ -54,8 +74,6 @@ async def _source_balances(
         .execution_options(yield_per=500)
     )
     async for entry in await db.stream_scalars(statement):
-        if entry.account_id not in balances:
-            raise VoucherValidationError("来源科目缺少本期余额，请先核对辅助账与总账")
         refs = {}
         for aux in entry.auxiliaries:
             if aux.aux_type not in AUXILIARIES or aux.aux_type in refs:
@@ -66,18 +84,9 @@ async def _source_balances(
                 raise VoucherValidationError("来源分录辅助核算类型与档案不符")
             refs[aux.aux_type] = archive_id
         amount = entry.debit_amount - entry.credit_amount
-        key = tuple(sorted(refs.items()))
-        if key:
-            groups = totals[entry.account_id]
-            groups[key] += amount
-            groups[()] -= amount
-        if quantities is not None and entry.account_id in quantities:
-            if not entry.quantity or entry.quantity < 0:
-                raise VoucherValidationError("历史分录缺少有效数量，请核对库存后手工结转")
-            recorded[entry.account_id] += amount
-            quantities[entry.account_id][key] += entry.quantity if amount > 0 else -entry.quantity
+        allocate(entry.account_id, tuple(sorted(refs.items())), amount, entry.quantity)
 
-    # A seeded opening amount has no quantity in the balance snapshots. Do
+    # An old opening amount may have no documented quantity. Do
     # not allocate that unknown inventory across the documented movements.
     for source in quantity_ids:
         if source in balances and recorded[source] != balances[source].net_debit:

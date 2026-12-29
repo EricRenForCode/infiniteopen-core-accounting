@@ -72,9 +72,13 @@ cd infiniteopen-core-accounting
 
 制单人可调用 `GET /api/v1/auxiliaries/{aux_type}/options` 分页读取启用档案的 ID、编码和名称，每页最多 100 条。读取完整档案仍需相应管理权限。
 
+期初保存会替换整张表。将 `GET /api/v1/periods/{id}/opening-balances` 返回的 `opening_version` 原样放入 PUT 请求体。已有期初明细时缺少版本返回 428，版本不符返回 412。请保留本地修改记录，重新读取并人工核对，切勿自动重试。清空已有科目的全部明细还需显式传入 `confirm_clear_details: true`。从未分拆的旧账仍兼容原有请求。
+
+原制单人可在详情删除未记账的草稿和退回稿。新建全额冲销草稿需要同时具备 `voucher:reverse` 和 `voucher:create`。冲销限原开放期间，日期不得早于原单。正式页面对删除和冲销也发送用户核对过的 `If-Match`。
+
 制单人可从首页的「草稿凭证」或「已退回」打开原单，修改后提交审核。另一名有审核权限的用户从「待审核」进入，核对后通过或填写驳回意见。原单保留每次退回的原因、审核人和时间。草稿、待审核、已退回及已审核但尚未记账的凭证都会阻止结账。
 
-生产 Docker 由 API 容器自动迁移。本机开发在 `backend/` 执行 `uv run alembic upgrade head`。迁移 `010` 新增银行对账匹配和解除历史，有记录后禁止直接降回 `009`。迁移 `011`–`013` 新增发票批次、企业规则、票据查重索引和确认回执。升级前请阅读[升级说明](document/upgrade-guide.md)。
+生产 Docker 由 API 容器自动迁移。本机开发在 `backend/` 执行 `uv run alembic upgrade head`。迁移 `010` 新增银行对账匹配和解除历史，有记录后禁止直接降回 `009`。迁移 `011`–`013` 新增发票批次、企业规则、票据查重索引和确认回执。迁移 `014` 保存按辅助档案、原始业务日期和数量分拆的期初明细。已有明细时禁止直接降级。升级前请阅读[升级说明](document/upgrade-guide.md)。
 
 使用 API 的客户端在创建或修改凭证时可传 `submit_for_review: true` 一并送审，省略时保存为草稿。已有草稿或退回稿由制单人调用 `POST /api/v1/vouchers/{id}/submit` 进入 `submitted`。审核人仅可对待审核凭证调用 `/audit` 或 `/reject`，驳回需提交 `{"reason":"请补齐票据"}`。通过 `original_document_id` 关联原票时同时传入核对过的 `issue_date`，无票据日期请传 `null`。改期需在用户确认后传 `confirm_date_change: true`。存在待审、退回或历史退回记录时，迁移会阻止降级到 `007`，以保留审核数据。
 

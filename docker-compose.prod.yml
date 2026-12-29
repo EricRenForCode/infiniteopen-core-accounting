@@ -71,6 +71,7 @@ services:
       - .env
     environment:
       - RUN_DB_INIT=1
+      - WEB_BACKUP_DIR=/app/private-backups
       - DATABASE_URL=postgresql+asyncpg://${DB_USER:-accounting}:${DB_PASSWORD:?required}@db:5432/${DB_NAME:-core_accounting}
       - AI_READONLY_DATABASE_URL=postgresql+asyncpg://${DB_RO_USER:-accounting_ro}:${DB_RO_PASSWORD:?required}@db:5432/${DB_NAME:-core_accounting}
       - REDIS_URL=redis://redis:6379/0
@@ -81,6 +82,7 @@ services:
       - ENVIRONMENT=production
     volumes:
       - uploads:/app/uploads
+      - webbackups:/app/private-backups
     depends_on:
       db:
         condition: service_healthy
@@ -165,3 +167,4 @@ volumes:
   pgdata:
   redisdata:
   uploads:
+  webbackups:
