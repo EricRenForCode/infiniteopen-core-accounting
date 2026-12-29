@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { useUserStore } from '@/stores/userStore'
 import { isDemo, routerBase } from '@/demo/mode'
 
 const initialTab = isDemo ? window.name : ''
@@ -32,85 +33,63 @@ api.interceptors.request.use(
   (error) => Promise.reject(error),
 )
 
-// Response interceptor: auto-refresh on 401
-let isRefreshing = false
-let failedQueue: Array<{
-  resolve: (value?: unknown) => void
-  reject: (reason?: unknown) => void
-}> = []
+// An access change ends the whole session. Ordinary expiry can still rotate it.
+const accessChanged = (error: unknown) =>
+  axios.isAxiosError(error) && error.response?.data?.error?.code === 'SESSION_REVOKED'
 
-const processQueue = (error: unknown, token: string | null = null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error)
-    } else {
-      prom.resolve(token)
-    }
-  })
-  failedQueue = []
+function signInAgain(changed: boolean) {
+  if (changed) sessionStorage.setItem('session_revoked', '1')
+  useUserStore.getState().logout()
+  if (window.location.pathname !== loginPath) window.location.replace(loginPath)
 }
 
+async function rotate(refresh: string) {
+  try {
+    const { data } = await axios.post('/api/v1/auth/refresh', { refresh_token: refresh }, { timeout: 15000 })
+    // Never restore a logged-out session, or replace another tab's new sign-in.
+    if (localStorage.getItem('refresh_token') !== refresh) throw new axios.CanceledError('登录状态已变化')
+    localStorage.setItem('access_token', data.access_token)
+    localStorage.setItem('refresh_token', data.refresh_token)
+    return data.access_token as string
+  } catch (error) {
+    if (localStorage.getItem('refresh_token') === refresh) signInAgain(accessChanged(error))
+    throw error
+  }
+}
+
+let pending: { refresh: string; result: Promise<string> } | undefined
+
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (!isDemo && response.headers['x-session-revoked'] === 'true' &&
+        response.config.headers.Authorization === 'Bearer ' + localStorage.getItem('access_token')) {
+      signInAgain(true)
+    }
+    return response
+  },
   async (error) => {
-    if (isDemo) throw error
-    const originalRequest = error.config
+    const request = error.config
+    if (isDemo || error.response?.status !== 401 || !request || request.url === '/auth/login') throw error
 
-    // If 401 and not already retrying
-    if (error.response?.status === 401 && originalRequest.url !== '/auth/login' && !originalRequest._retry) {
-      if (isRefreshing) {
-        // Queue the request while refresh is in progress
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject })
-        }).then((token) => {
-          originalRequest.headers.Authorization = `Bearer ${token}`
-          return api(originalRequest)
-        })
-      }
-
-      originalRequest._retry = true
-      isRefreshing = true
-
-      const refreshToken = localStorage.getItem('refresh_token')
-      if (!refreshToken) {
-        isRefreshing = false
-        localStorage.removeItem('access_token')
-        localStorage.removeItem('refresh_token')
-        // Avoid an infinite reload loop when already on the login page.
-        if (window.location.pathname !== loginPath) {
-          window.location.href = loginPath
-        }
-        return Promise.reject(error)
-      }
-
-      try {
-        const { data } = await axios.post('/api/v1/auth/refresh', {
-          refresh_token: refreshToken,
-        })
-        localStorage.setItem('access_token', data.access_token)
-        // Backend rotates refresh tokens: /auth/refresh revokes the old one and
-        // returns a new pair. Persist the new refresh_token, otherwise the next
-        // refresh sends a revoked token and the user is logged out early.
-        if (data.refresh_token) {
-          localStorage.setItem('refresh_token', data.refresh_token)
-        }
-        processQueue(null, data.access_token)
-        originalRequest.headers.Authorization = `Bearer ${data.access_token}`
-        return api(originalRequest)
-      } catch (refreshError) {
-        processQueue(refreshError, null)
-        localStorage.removeItem('access_token')
-        localStorage.removeItem('refresh_token')
-        if (window.location.pathname !== loginPath) {
-          window.location.href = loginPath
-        }
-        return Promise.reject(refreshError)
-      } finally {
-        isRefreshing = false
-      }
+    const access = localStorage.getItem('access_token')
+    // A late response for a previous login must not retry as another user.
+    if (!access || request.headers.Authorization !== 'Bearer ' + access) throw error
+    const refresh = localStorage.getItem('refresh_token')
+    if (accessChanged(error) || !refresh || request._retry) {
+      signInAgain(accessChanged(error))
+      throw error
     }
 
-    return Promise.reject(error)
+    if (pending?.refresh !== refresh) {
+      const result = rotate(refresh).finally(() => {
+        if (pending?.refresh === refresh) pending = undefined
+      })
+      pending = { refresh, result }
+    }
+    const token = await pending.result
+    if (token !== localStorage.getItem('access_token')) throw new axios.CanceledError('登录状态已变化')
+    request._retry = true
+    return api(request)
   },
 )
 

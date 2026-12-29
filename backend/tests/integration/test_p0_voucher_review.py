@@ -7,7 +7,6 @@ import pytest
 from sqlalchemy import func, select
 
 from tests.review import voucher_action
-from app.core.security import create_access_token
 from app.models.original_document import OriginalDocument
 from app.models.voucher import Voucher, VoucherRejection
 
@@ -109,15 +108,11 @@ async def test_no_bypass_for_unreviewed_or_closed_vouchers(
 
 
 async def test_review_requires_audit_permission(
-    client, auth_headers, draft_voucher, test_user2,
+    client, auth_headers, draft_voucher, limited_headers,
 ):
     url = f"{BASE}/{draft_voucher.id}"
     assert (await client.post(f"{url}/submit", headers=auth_headers)).status_code == 200
-    token = create_access_token(
-        user_id=str(test_user2.id), username=test_user2.username, role="finance_staff",
-        permissions=["voucher:create"],
-    )
-    restricted = {"Authorization": f"Bearer {token}"}
+    restricted = await limited_headers("voucher:create")
     result = await client.post(f"{url}/reject", headers=restricted, json={"reason": "补充单据"})
     assert result.status_code == 403
     assert (await voucher_action(client, f"{url}/audit", headers=restricted)).status_code == 403

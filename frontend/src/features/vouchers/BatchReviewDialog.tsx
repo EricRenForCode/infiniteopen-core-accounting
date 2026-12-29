@@ -1,3 +1,4 @@
+import { EntryQuantity } from './EntryQuantity'
 import { useEffect, useRef } from 'react'
 import { voucherDocumentOptions } from '@/features/documents/useOriginalDocuments'
 import { useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -88,6 +89,7 @@ export function BatchReviewDialog({ batch: { rows, action }, valid, onClose }: P
                   {row.entries.map(e => (
                     <tr key={e.id} className="border-b">
                       <td className="p-2">{e.account?.code} {e.account?.name}
+                        <EntryQuantity entry={e} />
                         {e.auxiliaries.map(a => <div key={a.id} className="text-xs text-muted-foreground">{a.aux_type} · {auxiliaryName(a)}</div>)}
                       </td>
                       <td className="break-all">{e.summary}</td>

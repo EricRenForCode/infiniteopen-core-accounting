@@ -37,13 +37,14 @@ async function restoreSession() {
       })
       return
     } catch {
-      // Token expired or invalid — clear the local session
-      localStorage.removeItem('access_token')
-      localStorage.removeItem('refresh_token')
+      if (existingToken === localStorage.getItem('access_token')) {
+        localStorage.removeItem('access_token')
+        localStorage.removeItem('refresh_token')
+      }
     }
   }
 
-  if (!import.meta.env.DEV || demoEnabled) return
+  if (!import.meta.env.DEV || demoEnabled || sessionStorage.getItem('session_revoked')) return
 
   // No valid token — auto-login with dev credentials
   try {

@@ -7,15 +7,16 @@ interface Props {
   onAccount: (id: string) => void
   periodId: string
   onPeriod: (period?: Period) => void
-  required?: boolean
+  reconciliation?: boolean
 }
 
-export default function JournalFilters({ accountId, onAccount, periodId, onPeriod, required }: Props) {
+export default function JournalFilters({ accountId, onAccount, periodId, onPeriod, reconciliation }: Props) {
   const { periods } = useCurrentPeriod()
   return (
     <>
       <div className="w-56">
         <AccountPicker
+          includeDisabled={reconciliation}
           value={accountId}
           onChange={(account) => onAccount(account.id)}
           filter={(account) => account.is_cash && !account.children?.length}
@@ -28,7 +29,7 @@ export default function JournalFilters({ accountId, onAccount, periodId, onPerio
         onChange={(e) => onPeriod(periods.find((p) => p.id === e.target.value))}
         className="rounded-md border px-3 py-1.5 text-sm"
       >
-        <option value="" disabled={required}>{required ? '选择期间' : '全部期间'}</option>
+        <option value="" disabled={reconciliation}>{reconciliation ? '选择期间' : '全部期间'}</option>
         {periods.map((p) => (
           <option key={p.id} value={p.id}>
             {p.year}年{p.month}月{p.status === 'closed' ? '（已结账）' : ''}

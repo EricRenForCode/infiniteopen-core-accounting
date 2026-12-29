@@ -21,7 +21,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
-from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -29,7 +28,7 @@ from sqlalchemy.orm import selectinload
 from app.ai.document_recognizer import recognize_document
 from app.config import Settings
 from app.core.database import get_db
-from app.core.security import auth_scheme, get_current_user, require_permission, verify_token
+from app.core.security import get_current_user, get_user_permissions, require_permission
 from app.models.original_document import (
     DOCUMENT_STATUSES,
     DOCUMENT_TYPES,
@@ -63,13 +62,8 @@ _SAFE_NAME_RE = re.compile(r"[^\w一-鿿.\- ()（）]")
 def require_any_permission(*permissions: str) -> Callable:
     """Dependency factory: require at least one of the given permissions."""
 
-    async def _check(
-        credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
-    ) -> bool:
-        payload = verify_token(credentials.credentials)
-        if payload is None:
-            raise HTTPException(status_code=401, detail="Invalid token")
-        perms = payload.get("permissions", [])
+    async def _check(user: User = Depends(get_current_user)) -> bool:
+        perms = get_user_permissions(user)
         if not any(p in perms for p in permissions):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

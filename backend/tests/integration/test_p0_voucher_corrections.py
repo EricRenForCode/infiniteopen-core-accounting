@@ -7,7 +7,6 @@ import pytest
 from sqlalchemy import select
 
 from app.core.audit import install_audit_listeners
-from app.core.security import create_access_token
 from app.models.audit import AuditLog
 from app.models.original_document import OriginalDocument
 from app.models.period import AccountBalance
@@ -18,16 +17,9 @@ from tests.review import review_headers, voucher_action
 BASE = "/api/v1/vouchers"
 
 
-def no_correction_rights(user):
-    token = create_access_token(
-        user_id=str(user.id), username=user.username, role="finance_staff", permissions=["voucher:create"],
-    )
-    return {"Authorization": f"Bearer {token}"}
-
-
 @pytest.mark.parametrize("rejected", [False, True])
 async def test_maker_removes_only_confirmed_version_and_releases_original(
-    client, async_session, draft_voucher, auth_headers, auth_headers_user2, test_user, rejected,
+    client, async_session, draft_voucher, auth_headers, auth_headers_user2, test_user, test_role, rejected,
 ):
     install_audit_listeners()
     url = f"{BASE}/{draft_voucher.id}"
@@ -44,7 +36,12 @@ async def test_maker_removes_only_confirmed_version_and_releases_original(
     async_session.add(doc)
     await async_session.commit()
     assert (await client.delete(url, headers=auth_headers_user2)).status_code == 403
-    assert (await client.delete(url, headers=no_correction_rights(test_user))).status_code == 403
+    original = test_role.permissions
+    test_role.permissions = {"voucher:create": True}
+    await async_session.commit()
+    assert (await client.delete(url, headers=auth_headers)).status_code == 403
+    test_role.permissions = original
+    await async_session.commit()
     assert (await client.delete(url, headers=old)).status_code == 412
     await async_session.refresh(doc)
     assert doc.voucher_id == draft_voucher.id
@@ -67,14 +64,15 @@ async def test_maker_removes_only_confirmed_version_and_releases_original(
 
 
 async def test_reversal_date_creator_link_and_posting(
-    client, async_session, auth_headers, auth_headers_user2, test_user, test_user2, audited_voucher,
+    client, async_session, auth_headers, auth_headers_user2, test_user, test_user2, audited_voucher, limited_headers,
 ):
     install_audit_listeners()
     url = f"{BASE}/{audited_voucher.id}"
     posted = await voucher_action(client, f"{url}/post", headers=auth_headers)
     assert posted.status_code == 200
     assert (await client.delete(url, headers=auth_headers)).status_code == 409
-    assert (await client.post(f"{url}/reverse", headers=no_correction_rights(test_user))).status_code == 403
+    restricted = await limited_headers("voucher:create")
+    assert (await client.post(f"{url}/reverse", headers=restricted)).status_code == 403
     assert (await client.post(f"{url}/reverse", headers={**auth_headers, "If-Match": '"stale"'})).status_code == 412
     maker = await review_headers(client, url, auth_headers_user2)
     for value in ("2026-06-14", "2026-07-01"):
@@ -130,16 +128,13 @@ async def test_reversal_with_legacy_backdate_cannot_post(
 
 
 async def test_reverse_only_custom_role_cannot_create_a_draft_the_maker_cannot_submit(
-    client, auth_headers, test_user, audited_voucher,
+    client, auth_headers, limited_headers, audited_voucher,
 ):
     url = f"{BASE}/{audited_voucher.id}"
     posted = await voucher_action(client, f"{url}/post", headers=auth_headers)
     assert posted.status_code == 200, posted.text
-    token = create_access_token(
-        user_id=str(test_user.id), username=test_user.username, role="custom",
-        permissions=["report:read", "voucher:reverse"],
-    )
-    headers = await review_headers(client, url, {"Authorization": f"Bearer {token}"})
+    restricted = await limited_headers("report:read", "voucher:reverse")
+    headers = await review_headers(client, url, restricted)
     blocked = await client.post(f"{url}/reverse", headers=headers)
     assert blocked.status_code == 403 and "voucher:create" in blocked.text
     linked = await client.get(BASE, headers=auth_headers, params={"reversed_voucher_id": str(audited_voucher.id)})

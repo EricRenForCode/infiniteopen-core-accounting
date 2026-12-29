@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
+import api from '@/lib/api'
+import { routerBase } from '@/demo/mode'
 import { useNavigate } from '@tanstack/react-router'
 import { useUserStore } from '@/stores/userStore'
 
@@ -12,7 +14,7 @@ export function IdleLogout() {
   const logout = useUserStore((s) => s.logout)
   const user = useUserStore((s) => s.user)
 
-  const lastActivityRef = useRef<number>(Date.now())
+  const lastActivityRef = useRef(0)
   const warningOpenRef = useRef<boolean>(false)
   const loggedOutRef = useRef<boolean>(false)
   const [warningOpen, setWarningOpen] = useState(false)
@@ -66,6 +68,46 @@ export function IdleLogout() {
       window.clearInterval(interval)
     }
   }, [user, doLogout])
+
+  // Only the server decides whether access is valid. Check an open page
+  // periodically and on return without extending the ten-minute idle timer.
+  useEffect(() => {
+    if (!user) return
+    let active = true
+    const check = () => {
+      if (document.visibilityState !== 'visible' || !localStorage.getItem('access_token')) return
+      void api.get<{ id: string; role: string; permissions: string[] }>('/auth/me')
+        .then(({ data, config }) => {
+          if (!active || config.headers.Authorization !== 'Bearer ' + localStorage.getItem('access_token')) return
+          // Rebuild the route tree and discard cached financial data on identity changes.
+          if (data.id !== user.id || data.role !== user.role_name ||
+              data.permissions.length !== user.permissions.length ||
+              user.permissions.some(p => !data.permissions.includes(p))) {
+            window.location.reload()
+          }
+        })
+        .catch(() => { /* API interceptors handle revoked sessions */ })
+    }
+    const otherTab = (event: StorageEvent) => {
+      if (event.key !== 'access_token' && event.key !== null) return
+      if (localStorage.getItem('access_token')) {
+        check()
+      } else {
+        window.location.replace(routerBase === '/' ? '/login' : routerBase + '/login')
+      }
+    }
+    const timer = window.setInterval(check, 60000)
+    document.addEventListener('visibilitychange', check)
+    window.addEventListener('pageshow', check)
+    window.addEventListener('storage', otherTab)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('pageshow', check)
+      window.removeEventListener('storage', otherTab)
+    }
+  }, [user])
 
   if (!user || !warningOpen) return null
 

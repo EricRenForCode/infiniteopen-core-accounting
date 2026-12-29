@@ -154,7 +154,7 @@ async def test_009_preserves_undated_legacy_cards_and_prevents_history_loss(
     async with engine.begin() as conn:
         await conn.run_sync(migrate, command.downgrade, "008")
         await conn.execute(text("UPDATE fixed_assets SET status = 'disposed' WHERE code = 'A'"))
-        await conn.run_sync(migrate, command.upgrade, "009")
+        await conn.run_sync(migrate, command.upgrade, "head")
     report = await _report(client, auth_headers, test_period.id)
     assert report["undated_disposal_count"] == 1
     assert report["by_status"][0]["status"] == "disposed"

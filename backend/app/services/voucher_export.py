@@ -22,9 +22,9 @@ _STATUS = {
 }
 _HEADERS = (
     "凭证号", "日期", "状态", "科目编码", "科目名称", "摘要", "借方金额", "贷方金额",
-    "行号", "辅助核算", "数量", "单价", "附单据数", "制单人", "审核人", "冲销原凭证号",
+    "行号", "辅助核算", "数量", "单价", "附单据数", "制单人", "审核人", "冲销原凭证号", "计量单位",
 )
-_WIDTHS = (24, 15, 12, 22, 25, 38, 24, 24, 8, 35, 23, 23, 13, 18, 18, 24)
+_WIDTHS = (24, 15, 12, 22, 25, 38, 24, 24, 8, 35, 23, 23, 13, 18, 18, 24, 12)
 
 
 def _cell(sheet, value, column):
@@ -71,10 +71,11 @@ def _row(entry: VoucherEntry):
             auxiliary.append(f"{ref.aux_type}　{item.code or ''} {item.name}")
     return (
         voucher.voucher_no, voucher.date, _STATUS.get(voucher.status, voucher.status),
-        entry.account.code, entry.account.name, entry.summary, entry.debit_amount, entry.credit_amount,
+        entry.account.code, entry.account_name, entry.summary, entry.debit_amount, entry.credit_amount,
         entry.row_number, "\n".join(auxiliary), entry.quantity, entry.price, voucher.attachments,
-        voucher.creator.display_name, voucher.auditor.display_name if voucher.auditor else None,
+        voucher.creator_name, voucher.auditor_name,
         voucher.reversed_voucher.voucher_no if voucher.reversed_voucher else None,
+        entry.quantity_unit,
     )
 
 

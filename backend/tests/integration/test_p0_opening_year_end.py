@@ -6,7 +6,6 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import insert, select, text
 
-from app.core.security import create_access_token
 from app.models.account import Account
 from app.models.period import AccountBalance, Period
 from tests.integration.test_p0_06_income_api import _carry, _post
@@ -149,7 +148,7 @@ async def test_december_manual_profit_loss_or_break_even_without_templates(
 
 
 async def test_december_checks_offsetting_profit_children_and_hides_restricted_amounts(
-    client, auth_headers, test_user, async_session,
+    client, auth_headers, limited_headers, async_session,
 ):
     december = Period(year=2026, month=12, status="open")
     profit = Account(code="4103", name="本年利润", type="equity", level=1, dc_type="C")
@@ -168,11 +167,9 @@ async def test_december_checks_offsetting_profit_children_and_hides_restricted_a
     items = await _review(client, auth_headers, december, "fail")
     assert [item.split()[0] for item in items] == ["410301", "CUSTOM"]
     assert all("725.00" in item for item in items)
-    token = create_access_token(
-        user_id=str(test_user.id), username=test_user.username, role="viewer", permissions=["ai:use"],
-    )
+    limited = await limited_headers("ai:use")
     response = await client.get(
-        "/api/v1/carry-forward/check", headers={"Authorization": f"Bearer {token}"},
+        "/api/v1/carry-forward/check", headers=limited,
         params={"period_id": str(december.id)},
     )
     assert response.status_code == 200

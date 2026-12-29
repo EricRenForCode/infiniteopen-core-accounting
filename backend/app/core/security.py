@@ -13,19 +13,21 @@ Implements:
 import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.config import Settings
 from app.core.audit import bind_audit_actor
 from app.core.database import get_db
-from app.models.user import RefreshToken, Role, User
+from app.core.errors import AppException
+from app.models.user import RefreshToken, User
 
 __all__ = [
     "create_access_token",
@@ -35,6 +37,12 @@ __all__ = [
     "hash_password",
     "verify_password",
     "get_current_user",
+    "access_identity",
+    "SessionIdentity",
+    "session_identity",
+    "session_user",
+    "require_active_session",
+    "get_user_permissions",
     "require_role",
     "require_permission",
     "store_refresh_token",
@@ -70,15 +78,18 @@ def create_access_token(
     role: str,
     permissions: list[str],
     expires_delta: Optional[timedelta] = None,
+    *,
+    auth_version: int = 1,
 ) -> str:
     """Create a short-lived access JWT.
 
-    Payload: { sub, username, role, permissions, type: "access", exp, iat, jti }
+    Role and permissions are legacy display claims only. Never authorize from them.
     """
     now = datetime.now(timezone.utc)
     expire = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
     payload = {
         "sub": user_id,
+        "auth_version": auth_version,
         "username": username,
         "role": role,
         "permissions": permissions,
@@ -94,15 +105,18 @@ def create_refresh_token(
     user_id: str,
     username: str,
     expires_delta: Optional[timedelta] = None,
+    *,
+    auth_version: int = 1,
 ) -> str:
     """Create a long-lived refresh JWT.
 
-    Payload: { sub, username, type: "refresh", exp, iat, jti }
+    A refresh token belongs to one user and one authorization version.
     """
     now = datetime.now(timezone.utc)
     expire = now + (expires_delta or timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS))
     payload = {
         "sub": user_id,
+        "auth_version": auth_version,
         "username": username,
         "type": "refresh",
         "exp": expire,
@@ -151,42 +165,62 @@ class OAuth2PasswordBearerCookie(HTTPBearer):
 auth_scheme = OAuth2PasswordBearerCookie()
 
 
+class SessionIdentity(NamedTuple):
+    user_id: uuid.UUID
+    auth_version: int
+
+
+def _revoked() -> AppException:
+    return AppException(401, "SESSION_REVOKED", "您的账户权限已变更，请重新登录")
+
+
+def session_identity(payload: dict[str, Any]) -> SessionIdentity:
+    version = payload.get("auth_version")
+    if type(version) is not int or version < 1:
+        raise _revoked()
+    try:
+        return SessionIdentity(uuid.UUID(payload["sub"]), version)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(401, "Invalid token payload") from None
+
+
+async def access_identity(
+    credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
+) -> SessionIdentity:
+    """Identify a signed access token. Authorization still requires a current user row."""
+    payload = verify_token(credentials.credentials)
+    if not payload:
+        raise HTTPException(401, "Invalid or expired access token")
+    return session_identity(payload)
+
+
+def require_active_session(user: User | None, identity: SessionIdentity) -> User:
+    if (not user or not user.is_enabled or user.id != identity.user_id
+            or user.auth_version != identity.auth_version):
+        raise _revoked()
+    return user
+
+
+async def session_user(db: AsyncSession, identity: SessionIdentity, *, lock: bool) -> User:
+    query = (
+        select(User).where(User.id == identity.user_id).options(selectinload(User.role))
+        .execution_options(populate_existing=True)
+    )
+    if lock:
+        # Hold a shared lock through the business transaction. A concurrent
+        # reassignment either commits first and invalidates this session, or
+        # waits for this operation to finish. Concurrent operations may coexist.
+        query = query.with_for_update(read=True)
+    return require_active_session(await db.scalar(query), identity)
+
+
 async def get_current_user(
     request: Request,
-    credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
+    identity: SessionIdentity = Depends(access_identity),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Extract and validate current user from Bearer token.
-
-    Raises 401 if token is invalid, expired, or user is disabled/deleted.
-    """
-    token = credentials.credentials
-    payload = verify_token(token)
-    if payload is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired access token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    user_id = payload.get("sub")
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
-        )
-
-    result = await db.execute(
-        select(User).where(User.id == uuid.UUID(user_id))
-    )
-    user = result.scalar_one_or_none()
-
-    if user is None or not user.is_enabled:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found or disabled",
-        )
-
+    """Resolve current role and account state once per request, shared by all guards."""
+    user = await session_user(db, identity, lock=request.method not in {"GET", "HEAD", "OPTIONS"})
     bind_audit_actor(db, user.id, request)
     return user
 
@@ -256,15 +290,11 @@ ROLE_PERMISSIONS: dict[str, list[str]] = {
 
 def get_user_permissions(user: User) -> list[str]:
     """Resolve effective permissions for a user from their role."""
-    if user.role and user.role.permissions:
-        # If role has explicit permission map, use it
-        return [
-            perm
-            for perm, granted in user.role.permissions.items()
-            if granted
-        ]
-    # Fallback to role-name-based lookup
-    return ROLE_PERMISSIONS.get(user.role.name if user.role else "", [])
+    # 016 materialized legacy defaults. Empty or malformed maps grant nothing,
+    # including on built-in roles.
+    if user.role is None or not isinstance(user.role.permissions, dict):
+        return []
+    return [perm for perm, granted in user.role.permissions.items() if granted is True]
 
 
 def require_role(required_role: str) -> Callable:
@@ -274,15 +304,8 @@ def require_role(required_role: str) -> Callable:
         router.post("/vouchers/{id}/audit", dependencies=[Depends(require_role("finance_manager"))])
     """
 
-    async def _check_role(
-        credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
-        db: AsyncSession = Depends(get_db),
-    ) -> bool:
-        token = credentials.credentials
-        payload = verify_token(token)
-        if payload is None:
-            raise HTTPException(status_code=401, detail="Invalid token")
-        user_role = payload.get("role", "")
+    async def _check_role(user: User = Depends(get_current_user)) -> bool:
+        user_role = user.role.name if user.role else ""
         if user_role != required_role and user_role != "admin":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -301,15 +324,8 @@ def require_permission(permission: str) -> Callable:
                      dependencies=[Depends(require_permission("voucher:audit"))])
     """
 
-    async def _check_permission(
-        credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
-    ) -> bool:
-        token = credentials.credentials
-        payload = verify_token(token)
-        if payload is None:
-            raise HTTPException(status_code=401, detail="Invalid token")
-        perms = payload.get("permissions", [])
-        if permission not in perms:
+    async def _check_permission(user: User = Depends(get_current_user)) -> bool:
+        if permission not in get_user_permissions(user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Insufficient permissions: '{permission}' required",
@@ -351,19 +367,13 @@ async def revoke_refresh_token(
 
     Returns True if token was found and revoked, False otherwise.
     """
-    token_hash = _hash_token(raw_token)
-    result = await db.execute(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == token_hash,
-            RefreshToken.revoked_at.is_(None),
-        )
+    result = await db.scalar(
+        update(RefreshToken)
+        .where(RefreshToken.token_hash == _hash_token(raw_token), RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc))
+        .returning(RefreshToken.id)
     )
-    token_record = result.scalar_one_or_none()
-    if token_record:
-        token_record.revoked_at = datetime.now(timezone.utc)
-        await db.flush()
-        return True
-    return False
+    return result is not None
 
 
 async def rotate_refresh_token(
@@ -375,8 +385,19 @@ async def rotate_refresh_token(
 
     Returns (access_token, refresh_token) tuple.
     """
-    # Revoke old refresh token
-    await revoke_refresh_token(db, old_raw_token)
+    # Consume once in the same transaction as issuance. A concurrent request
+    # must win the conditional UPDATE before it may mint the replacement.
+    now = datetime.now(timezone.utc)
+    consumed = await db.scalar(
+        update(RefreshToken).where(
+            RefreshToken.user_id == user.id,
+            RefreshToken.token_hash == _hash_token(old_raw_token),
+            RefreshToken.revoked_at.is_(None),
+            RefreshToken.expires_at > now,
+        ).values(revoked_at=now).returning(RefreshToken.id)
+    )
+    if consumed is None:
+        raise HTTPException(401, "Refresh token revoked or expired")
 
     # Resolve user permissions
     perms = get_user_permissions(user)
@@ -385,12 +406,14 @@ async def rotate_refresh_token(
     access_token = create_access_token(
         user_id=str(user.id),
         username=user.username,
+        auth_version=user.auth_version,
         role=user.role.name if user.role else "",
         permissions=perms,
     )
     refresh_token = create_refresh_token(
         user_id=str(user.id),
         username=user.username,
+        auth_version=user.auth_version,
     )
 
     # Store new refresh token hash

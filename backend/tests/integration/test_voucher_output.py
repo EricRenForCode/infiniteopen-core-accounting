@@ -7,7 +7,6 @@ from uuid import uuid4
 
 from openpyxl import load_workbook
 
-from app.core.security import create_access_token
 from app.models.auxiliary import Department
 from app.services.voucher_export import XLSX, _cell
 
@@ -107,11 +106,8 @@ async def test_print_and_export_show_reviewed_auxiliaries_signatures_and_amounts
     assert sheet["O2"].value == print_data["auditor_name"] == "Test User 2"
 
 
-async def test_print_and_export_require_export_permission(client, test_user, draft_voucher):
-    token = create_access_token(
-        user_id=str(test_user.id), username=test_user.username, role="finance_staff", permissions=["report:read"],
-    )
-    headers = {"Authorization": "Bearer " + token}
+async def test_print_and_export_require_export_permission(client, limited_headers, draft_voucher):
+    headers = await limited_headers("report:read")
     for url in (BASE + "/export", f"{BASE}/{draft_voucher.id}/print"):
         assert (await client.get(url)).status_code in (401, 403)
         assert (await client.get(url, headers=headers)).status_code == 403

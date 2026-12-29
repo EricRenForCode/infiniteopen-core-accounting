@@ -14,7 +14,7 @@ function open(Page: typeof CashJournal) {
     { id: 'june', year: 2026, month: 6, status: 'open' },
     { id: 'may', year: 2026, month: 5, status: 'closed' },
   ] })
-  client.setQueryData(['accounts', 'tree'], [
+  client.setQueryData(Page === BankReconcile ? ['accounts', 'tree', true] : ['accounts', 'tree'], [
     { id: 'funds', code: '100201', name: '银行存款', children: [], is_cash: true },
   ])
   vi.spyOn(api, 'get').mockResolvedValue({ data: {

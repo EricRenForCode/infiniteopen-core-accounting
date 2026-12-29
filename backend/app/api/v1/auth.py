@@ -7,10 +7,9 @@ GET  /auth/me        — current user info
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials
+from jose import JWTError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -19,18 +18,19 @@ from app.config import Settings
 from app.core.audit import bind_audit_actor
 from app.core.database import get_db
 from app.core.security import (
-    auth_scheme,
     create_access_token,
     create_refresh_token,
     decode_token,
     get_user_permissions,
-    hash_password,
+    get_current_user,
+    session_identity,
+    session_user,
     revoke_refresh_token,
     rotate_refresh_token,
     store_refresh_token,
     verify_password,
 )
-from app.models.user import RefreshToken, User
+from app.models.user import User
 from app.schemas.auth import (
     LoginRequest,
     LoginResponse,
@@ -56,13 +56,13 @@ async def login(
     1. Lookup user by username
     2. Verify password against bcrypt hash
     3. Check user.is_enabled
-    4. Build JWT payload with permissions from ROLE_PERMISSIONS matrix
-    5. Create access_token (120min) + refresh_token (7d)
+    4. Resolve the current role and permissions
+    5. Create a versioned access token and refresh token
     6. Store refresh token hash in refresh_tokens table
     7. Update user.last_login_at
     """
     result = await db.execute(
-        select(User).options(selectinload(User.role)).where(User.username == body.username)
+        select(User).options(selectinload(User.role)).where(User.username == body.username).with_for_update()
     )
     user = result.scalar_one_or_none()
 
@@ -88,12 +88,14 @@ async def login(
     access_token = create_access_token(
         user_id=str(user.id),
         username=user.username,
+        auth_version=user.auth_version,
         role=role_name,
         permissions=perms,
     )
     refresh_token = create_refresh_token(
         user_id=str(user.id),
         username=user.username,
+        auth_version=user.auth_version,
     )
 
     # Store refresh token hash
@@ -144,35 +146,13 @@ async def refresh(
     """
     try:
         payload = decode_token(body.refresh_token)
-    except Exception:
-        raise HTTPException(status_code=401, detail="Invalid refresh token")
+    except JWTError:
+        raise HTTPException(status_code=401, detail="Invalid refresh token") from None
 
     if payload.get("type") != "refresh":
         raise HTTPException(status_code=401, detail="Token is not a refresh token")
 
-    user_id = payload.get("sub")
-    result = await db.execute(
-        select(User).options(selectinload(User.role)).where(User.id == user_id)
-    )
-    user = result.scalar_one_or_none()
-
-    if user is None or not user.is_enabled:
-        raise HTTPException(status_code=401, detail="User not found or disabled")
-
-    # Check if refresh token exists and is valid
-    import hashlib
-
-    token_hash = hashlib.sha256(body.refresh_token.encode()).hexdigest()
-    rt_result = await db.execute(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == token_hash,
-            RefreshToken.revoked_at.is_(None),
-        )
-    )
-    rt_record = rt_result.scalar_one_or_none()
-
-    if rt_record is None:
-        raise HTTPException(status_code=401, detail="Refresh token revoked or not found")
+    user = await session_user(db, session_identity(payload), lock=True)
 
     # Rotate tokens
     access_token, new_refresh_token = await rotate_refresh_token(
@@ -203,25 +183,8 @@ async def logout(
 
 
 @router.get("/me", response_model=UserInfo)
-async def get_me(
-    credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
-    db: AsyncSession = Depends(get_db),
-) -> UserInfo:
-    """Return the currently authenticated user's profile."""
-    from app.core.security import verify_token
-
-    payload = verify_token(credentials.credentials)
-    if payload is None:
-        raise HTTPException(status_code=401, detail="Invalid access token")
-
-    result = await db.execute(
-        select(User).options(selectinload(User.role)).where(User.id == payload["sub"])
-    )
-    user = result.scalar_one_or_none()
-
-    if user is None or not user.is_enabled:
-        raise HTTPException(status_code=401, detail="User not found")
-
+async def get_me(user: User = Depends(get_current_user)) -> UserInfo:
+    """Return the same current role and permissions used by the request guards."""
     perms = get_user_permissions(user)
     role_name = user.role.name if user.role else ""
 

@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.security import get_current_user, require_permission
 from app.models.account import Account
+from app.models.cashier import BankJournal, CashJournal
 from app.models.period import AccountBalance, OpeningDetail
 from app.models.user import User
 from app.models.voucher import Voucher, VoucherEntry
@@ -30,6 +31,28 @@ from app.schemas.account import (
 from app.services.account_structure import has_activity, inconsistent_accounts, type_mismatch
 
 router = APIRouter()
+
+
+def _has_journal(account_id: UUID):
+    return (
+        exists().where(BankJournal.account_id == account_id)
+        | exists().where(CashJournal.account_id == account_id)
+    )
+
+
+def _has_history(account_id: UUID, *, include_drafts: bool = False):
+    in_use = exists().where(
+        VoucherEntry.account_id == account_id,
+        VoucherEntry.voucher_id == Voucher.id,
+        Voucher.deleted_at.is_(None),
+    )
+    if not include_drafts:
+        in_use = in_use.where(Voucher.status.in_(("audited", "posted", "reversed")) | Voucher.posted_at.is_not(None))
+    return (
+        in_use | _has_journal(account_id)
+        | exists().where(AccountBalance.account_id == account_id, has_activity())
+        | exists().where(OpeningDetail.account_id == account_id)
+    )
 
 
 async def _invalidate_account_tree_cache() -> None:
@@ -208,16 +231,9 @@ async def create_account(
             inconsistent_accounts().where(Account.id == body.parent_id)
         ):
             raise HTTPException(409, type_mismatch(parent_account.code))
-        balance = exists().where(AccountBalance.account_id == body.parent_id, has_activity())
-        in_use = exists().where(
-            VoucherEntry.account_id == body.parent_id,
-            VoucherEntry.voucher_id == Voucher.id,
-            Voucher.deleted_at.is_(None),
-        )
-        opening = exists().where(OpeningDetail.account_id == body.parent_id)
-        if await db.scalar(select(balance | in_use | opening)):
+        if await db.scalar(select(_has_history(body.parent_id, include_drafts=True))):
             raise HTTPException(
-                409, f"科目 {parent_account.code} 已有余额、发生额或凭证，请先核对并迁移明细，不能直接新增下级",
+                409, f"科目 {parent_account.code} 已有余额、发生额、凭证或日记账，请先核对并迁移明细，不能直接新增下级",
             )
     else:
         # No parent_id provided
@@ -273,12 +289,15 @@ async def update_account(
     # 2. Patch only allowed fields (not code, level, type, dc_type, parent_id)
     update_data = body.model_dump(exclude_unset=True)
     changed = (
-        set(update_data.get("aux_types", account.aux_types) or []) != set(account.aux_types or [])
+        update_data.get("name", account.name) != account.name
+        or set(update_data.get("aux_types", account.aux_types) or []) != set(account.aux_types or [])
         or bool(update_data.get("is_quantity", account.is_quantity)) != bool(account.is_quantity)
         or update_data.get("quantity_unit", account.quantity_unit) != account.quantity_unit
     )
-    if changed and await db.scalar(select(exists().where(OpeningDetail.account_id == account_id))):
-        raise HTTPException(409, "科目已有期初明细，不能直接更改辅助核算、数量核算或计量单位")
+    # Approval takes a shared lock on this account before checking the preview.
+    # Once approved, protect the chart used by reports and future reversals too.
+    if changed and await db.scalar(select(_has_history(account_id))):
+        raise HTTPException(409, "科目已有期初明细、余额、日记账或已审核凭证，不能直接更改名称、辅助核算、数量核算或计量单位")
     for field, value in update_data.items():
         setattr(account, field, value)
 
@@ -336,8 +355,9 @@ async def delete_account(
     if await db.scalar(select(
         exists().where(OpeningDetail.account_id == account_id)
         | exists().where(AccountBalance.account_id == account_id)
+        | _has_journal(account_id)
     )):
-        raise HTTPException(409, "科目已有余额记录或期初明细，无法删除")
+        raise HTTPException(409, "科目已有余额记录、期初明细或日记账，无法删除")
 
     # 4. Delete account
     await db.delete(account)

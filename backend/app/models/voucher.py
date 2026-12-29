@@ -16,6 +16,7 @@ from sqlalchemy import (
     Numeric,
     SmallInteger,
     String,
+    Text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
@@ -59,6 +60,10 @@ class Voucher(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     auditor_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )
+    company_name_snapshot: Mapped[Optional[str]] = mapped_column(Text)
+    currency_snapshot: Mapped[Optional[str]] = mapped_column(Text)
+    creator_name_snapshot: Mapped[Optional[str]] = mapped_column(String(100))
+    auditor_name_snapshot: Mapped[Optional[str]] = mapped_column(String(100))
     posted_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="记账时间"
     )
@@ -120,6 +125,18 @@ class Voucher(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         Index("idx_vouchers_voucher_no", "voucher_no"),
     )
 
+    @property
+    def creator_name(self) -> str | None:
+        if self.creator_name_snapshot is not None:
+            return self.creator_name_snapshot
+        return self.creator.display_name if self.creator else None
+
+    @property
+    def auditor_name(self) -> str | None:
+        if self.auditor_name_snapshot is not None:
+            return self.auditor_name_snapshot
+        return self.auditor.display_name if self.auditor else None
+
     @classmethod
     def in_ledger(cls):
         """A reversal offsets the original posting, which stays in the books."""
@@ -159,6 +176,8 @@ class VoucherEntry(Base, UUIDPrimaryKeyMixin):
         ForeignKey("accounts.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    account_name_snapshot: Mapped[Optional[str]] = mapped_column(String(100))
+    quantity_unit_snapshot: Mapped[Optional[str]] = mapped_column(String(20))
     summary: Mapped[str] = mapped_column(
         String(200), nullable=False, comment="摘要"
     )
@@ -198,6 +217,19 @@ class VoucherEntry(Base, UUIDPrimaryKeyMixin):
         Index("idx_voucher_entries_voucher", "voucher_id"),
         Index("idx_voucher_entries_account_voucher", "account_id", "voucher_id"),
     )
+
+    def freeze_account(self, account: "Account") -> None:
+        self.account_name_snapshot = account.name
+        self.quantity_unit_snapshot = account.quantity_unit
+
+    @property
+    def account_name(self) -> str:
+        return self.account_name_snapshot if self.account_name_snapshot is not None else self.account.name
+
+    @property
+    def quantity_unit(self) -> str | None:
+        # A reviewed line can have a NULL unit. Only drafts use the current unit.
+        return self.quantity_unit_snapshot if self.account_name_snapshot is not None else self.account.quantity_unit
 
     @validates("debit_amount", "credit_amount")
     def validate_xor(self, key: str, value: Decimal) -> Decimal:

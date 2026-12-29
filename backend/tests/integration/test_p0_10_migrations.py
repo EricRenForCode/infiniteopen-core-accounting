@@ -7,6 +7,9 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from sqlalchemy import insert, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -20,6 +23,14 @@ def _migrate(connection, operation, revision):
     cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
     cfg.attributes["connection"] = connection
     operation(cfg, revision)
+
+
+def _check_downgrade_guard(connection, revision):
+    """Exercise an earlier revision's own guard when newer snapshots also block downgrade."""
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
+    with Operations.context(MigrationContext.configure(connection)):
+        ScriptDirectory.from_config(cfg).get_revision(revision).module.downgrade()
 
 
 @pytest.mark.asyncio
@@ -90,17 +101,19 @@ async def test_008_preserves_legacy_drafts_and_protects_review_history(
     url = f"/api/v1/vouchers/{draft_voucher.id}"
     await async_session.commit()
     await migrate(command.downgrade, "007")
-    await migrate(command.upgrade, "008")
+    await migrate(command.upgrade, "head")
     legacy = (await client.get(url, headers=auth_headers)).json()
     assert legacy["status"] == "draft" and legacy["rejections"] == []
     assert (await voucher_action(client, f"{url}/audit", headers=auth_headers_user2)).status_code == 409
     assert (await client.post(f"{url}/submit", headers=auth_headers)).status_code == 200
     with pytest.raises(DBAPIError, match="Cannot downgrade 008"):
-        await migrate(command.downgrade, "007")
+        async with engine.begin() as connection:
+            await connection.run_sync(_check_downgrade_guard, "008")
     result = await client.post(f"{url}/reject", headers=auth_headers_user2, json={"reason": "补齐票据"})
     assert result.status_code == 200
     assert (await client.put(url, headers=auth_headers, json={"attachments": 3})).json()["status"] == "draft"
     with pytest.raises(DBAPIError, match="Cannot downgrade 008"):
-        await migrate(command.downgrade, "007")
+        async with engine.begin() as connection:
+            await connection.run_sync(_check_downgrade_guard, "008")
     saved = (await client.get(url, headers=auth_headers)).json()
     assert saved["rejections"] == result.json()["rejections"]

@@ -173,4 +173,6 @@ async def build_carry_entries(
         # Use the same constraints as a manual posting, including archive status
         # and every mandatory dimension on any unallocated opening balance.
         await validate_voucher(db, period, voucher_date, entries)
+        for entry in entries:
+            entry.freeze_account(accounts[entry.account_id][0])
     return entries

@@ -1,9 +1,8 @@
 """Seed script: create default roles, admin user, and basic chart of accounts.
 
 Idempotent by section: roles, the admin user, and the chart of accounts are
-each get-or-create, so re-running (or running against a DB that already has
-some of them) safely fills in only what's missing — instead of skipping
-everything the moment any role exists.
+initialized independently. Existing chart branches belong to the company:
+never turn a configured leaf into a parent by restoring default children.
 """
 import asyncio
 import json
@@ -136,14 +135,20 @@ async def seed():
 
         # ── Chart of accounts (get-or-create by unique code) ─────────
         # Parents are listed before children; resolve parent_id by code so the
-        # account tree is linked. Track code->id (existing or newly inserted).
+        # account tree is linked. Track only parents created by this run.
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc)
         accounts_created = 0
-        code_to_id: dict[str, str] = {}
+        new_branches: dict[str, str] = {}
+        retained_children = 0
         for acct in DEFAULT_ACCOUNTS:
             parent_code = acct.get("parent")
-            parent_id = code_to_id.get(parent_code) if parent_code else None
+            # Default children are part of creating a branch, not a repair on
+            # each restart. A company may already post directly to 1002/2221.
+            if parent_code and parent_code not in new_branches:
+                retained_children += 1
+                continue
+            parent_id = new_branches.get(parent_code)
             new_id = str(uuid4())
             await db.execute(
                 text(
@@ -168,17 +173,16 @@ async def seed():
                     "now": now,
                 },
             )
-            # Resolve the actual id for this code (whether just inserted or pre-existing)
+            # Only this transaction may initialize the children of a new branch.
             row_id = (
                 await db.execute(
                     text("SELECT id FROM accounts WHERE code = :code"),
                     {"code": acct["code"]},
                 )
             ).scalar()
-            if row_id is not None:
-                code_to_id[acct["code"]] = str(row_id)
             # rowcount is unreliable across drivers for ON CONFLICT; count via id match
             if str(row_id) == new_id:
+                new_branches[acct["code"]] = new_id
                 accounts_created += 1
 
         await db.commit()
@@ -191,7 +195,7 @@ async def seed():
         print(
             f"Seed done: roles ensured, {admin_note}, "
             f"{accounts_created}/{len(DEFAULT_ACCOUNTS)} accounts created "
-            f"({len(DEFAULT_ACCOUNTS) - accounts_created} already present)."
+            f"({retained_children} child defaults left to existing branches)."
         )
 
     await engine.dispose()

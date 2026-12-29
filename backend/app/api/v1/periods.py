@@ -21,14 +21,13 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.cache import cache_delete_pattern
 from app.core.database import get_db
-from app.core.security import auth_scheme, get_current_user, require_permission, verify_token
+from app.core.security import get_current_user, get_user_permissions, require_permission
 from app.models.period import AccountBalance, CarryForward, CarryTemplate, OpeningDetail, Period
 from app.models.user import User
 from app.models.voucher import Voucher, VoucherEntry
@@ -50,6 +49,7 @@ from app.services.carry_forward import build_carry_entries
 from app.services.carry_review import CarryReview, carry_accounts, review_carry
 from app.services.opening_details import detail_rows, replace_details, unallocated_accounts
 from app.services.working_period import default_period
+from app.services.voucher_header import freeze_print_header
 from app.services.voucher_numbering import lock_period_for_write, save_numbered_voucher
 from app.services.voucher_validation import VoucherValidationError
 
@@ -941,9 +941,12 @@ async def execute_carry_forward(
             attachments=0,
             status="draft",
             creator_id=current_user.id,
+            creator_name_snapshot=current_user.display_name,
+            auditor_name_snapshot=current_user.display_name,
             source="template",
             entries=entries,
         )
+        await freeze_print_header(db, voucher)
         await save_numbered_voucher(db, period, voucher)
 
         # Use exactly the validated entries for both sides of the ledger.
@@ -989,14 +992,9 @@ async def execute_carry_forward(
     )
 
 
-def period_check_permissions(
-    credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
-) -> frozenset[str]:
-    """Use the same token permissions as the asset and ledger endpoints."""
-    payload = verify_token(credentials.credentials)
-    if not payload:
-        raise HTTPException(status_code=401, detail="Invalid token")
-    return frozenset(payload.get("permissions", []))
+def period_check_permissions(user: User = Depends(get_current_user)) -> frozenset[str]:
+    """Use the same live permissions as the asset and ledger endpoints."""
+    return frozenset(get_user_permissions(user))
 
 
 @carry_forward_router.get("/check", response_model=AIProceedCheckResponse)
@@ -1107,6 +1105,8 @@ async def check_period_before_close(
     # 6. Bank unreconciled items
     from app.services.bank_reconciliation import bank_reconciliation_check
     s6, d6 = await bank_reconciliation_check(db, period_id)
+    if s6 == "warn" and "cashier:use" not in permissions:
+        d6 = "银行未达账需由出纳核对"
     checks.append({"id": 6, "name": "银行未达账", "status": s6, "detail": d6})
 
     # 7. The same residuals block the actual close under the period lock.

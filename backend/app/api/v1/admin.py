@@ -11,21 +11,31 @@ PUT           /admin/params        — update parameters
 """
 
 import math
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.audit import bind_audit_actor, safe_audit_values
 from app.core.database import get_db
-from app.core.security import get_current_user, get_user_permissions, hash_password, require_permission, require_role
+from app.core.security import (
+    SessionIdentity,
+    access_identity,
+    get_current_user,
+    get_user_permissions,
+    hash_password,
+    require_active_session,
+    require_permission,
+)
 from app.models.audit import AuditLog
 from app.services.web_backups import archive_path, create_archive, list_archives
 from app.models.system_param import SystemParam
-from app.models.user import Role, User
+from app.models.user import RefreshToken, Role, User
 from app.models.voucher import Voucher
 from app.schemas.common import PaginatedResponse
 from app.schemas.period import (
@@ -163,29 +173,39 @@ async def create_user(
     return _user_to_response(user)
 
 
+def _active_admin(user: User) -> bool:
+    return user.is_enabled and user.role.name == "admin" and "admin:users" in get_user_permissions(user)
+
+
 async def _change_user_access(
-    db: AsyncSession, actor_id: UUID, user_id: UUID, *,
-    enabled: bool | None = None, role_id: UUID | None = None,
+    db: AsyncSession, request: Request, identity: SessionIdentity, user_id: UUID, *,
+    enabled: bool | None = None, role_id: UUID | None = None, password: str | None = None,
 ) -> User:
-    # Serialize changes to different administrators as well as concurrent
-    # deactivation and draft creation. Always acquire user locks in ID order.
+    # Resolve the actor *inside* the ordered lock set. Taking get_current_user's
+    # shared lock first would deadlock two concurrent administrator changes.
+    actor_id = identity.user_id
     locked = (await db.scalars(
         select(User).options(selectinload(User.role))
         .where(or_(User.id.in_([actor_id, user_id]), User.role.has(Role.name == "admin")))
-        .order_by(User.id).with_for_update().execution_options(populate_existing=True)
+        .order_by(User.id).with_for_update(key_share=True).execution_options(populate_existing=True)
     )).all()
     users = {u.id: u for u in locked}
-    actor = users.get(actor_id)
-    if not actor or not actor.is_enabled or "admin:users" not in get_user_permissions(actor):
+    actor = require_active_session(users.get(actor_id), identity)
+    bind_audit_actor(db, actor.id, request)
+    if "admin:users" not in get_user_permissions(actor):
         raise HTTPException(403, "用户管理权限已变更，请重新登录")
+    if request.method == "DELETE" and user_id == actor_id:
+        raise HTTPException(status_code=400, detail="不能删除自己的账号")
     user = users.get(user_id)
     if not user:
         raise HTTPException(404, "用户不存在")
 
-    was_admin = user.is_enabled and user.role.name == "admin"
+    was_admin = _active_admin(user)
     disabling = user.is_enabled and enabled is False
     was_maker = user.is_enabled and "voucher:create" in get_user_permissions(user)
-    if role_id is not None and role_id != user.role_id:
+    changed_role = role_id is not None and role_id != user.role_id
+    changed_enabled = enabled is not None and enabled != user.is_enabled
+    if changed_role:
         role = await db.get(Role, role_id)
         if not role:
             raise HTTPException(404, "角色不存在")
@@ -193,10 +213,7 @@ async def _change_user_access(
     if enabled is not None:
         user.is_enabled = enabled
 
-    if was_admin and not any(
-        u.is_enabled and u.role.name == "admin" and "admin:users" in get_user_permissions(u)
-        for u in locked
-    ):
+    if was_admin and not any(_active_admin(u) for u in locked):
         raise HTTPException(409, "必须保留至少一名启用的管理员，请先设置其他管理员")
 
     # A submitted or audited voucher can still be returned to its maker.
@@ -212,6 +229,17 @@ async def _change_user_access(
             raise HTTPException(
                 409, f"该用户还有未记账凭证（{pending}），请先完成记账或由制单人清理草稿、退回单，再停用或变更权限",
             )
+    if password is not None:
+        user.password_hash = hash_password(password)
+    if changed_role or changed_enabled or password is not None:
+        user.auth_version += 1
+        # Flush the complete user edit (including display name) as one audit event.
+        with db.no_autoflush:
+            await db.execute(
+                update(RefreshToken).where(
+                    RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None),
+                ).values(revoked_at=datetime.now(timezone.utc))
+            )
     return user
 
 
@@ -219,19 +247,20 @@ async def _change_user_access(
 async def update_user(
     user_id: UUID,
     body: UserUpdate,
+    request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    _: bool = Depends(require_permission("admin:users")),
+    identity: SessionIdentity = Depends(access_identity),
 ) -> UserResponse:
     """Update user details (admin only)."""
     user = await _change_user_access(
-        db, current_user.id, user_id, enabled=body.is_enabled, role_id=body.role_id,
+        db, request, identity, user_id, enabled=body.is_enabled,
+        role_id=body.role_id, password=body.password,
     )
-
+    if user_id == identity.user_id and user.auth_version != identity.auth_version:
+        response.headers["X-Session-Revoked"] = "true"
     if body.display_name is not None:
         user.display_name = body.display_name
-    if body.password is not None:
-        user.password_hash = hash_password(body.password)
 
     await db.flush()
 
@@ -247,21 +276,12 @@ async def update_user(
 @router.delete("/users/{user_id}")
 async def delete_user(
     user_id: UUID,
+    request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    _: bool = Depends(require_permission("admin:users")),
+    identity: SessionIdentity = Depends(access_identity),
 ) -> dict:
-    """Soft-delete or fully delete a user (admin only).
-
-    Cannot delete self.
-    """
-    if user_id == current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="不能删除自己的账号",
-        )
-
-    await _change_user_access(db, current_user.id, user_id, enabled=False)
+    """Disable another user, checking the acting administrator under lock."""
+    await _change_user_access(db, request, identity, user_id, enabled=False)
     await db.flush()
 
     return {"message": "用户已删除"}
@@ -382,8 +402,8 @@ async def list_audit_logs(
             action=log.action,
             resource_type=log.resource_type,
             resource_id=log.resource_id,
-            old_values=log.old_values,
-            new_values=log.new_values,
+            old_values=safe_audit_values(log.old_values),
+            new_values=safe_audit_values(log.new_values),
             ip_address=str(log.ip_address) if log.ip_address else None,
             created_at=log.created_at,
         )
@@ -403,14 +423,9 @@ async def list_audit_logs(
 
 
 async def _backup_user(
-    db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("admin:backup")),
 ) -> User:
-    # Check the current grant as well as the permission issued at login.
-    await db.refresh(user, attribute_names=["role"])
-    if "admin:backup" not in get_user_permissions(user):
-        raise HTTPException(403, "当前账号没有数据备份权限")
     return user
 
 
