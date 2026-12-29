@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import OpeningBalances from '@/features/period/OpeningBalances'
 import api from '@/lib/api'
@@ -72,6 +72,23 @@ it('sends an explicit empty list when all rows are cleared and explains conflict
   await waitFor(() => expect(put).toHaveBeenCalledWith('/periods/may/opening-balances', { entries: [] }))
   expect(await screen.findByText(reason)).toBeInTheDocument()
   expect(screen.queryByText('期初余额已保存')).not.toBeInTheDocument()
+})
+
+it('never combines edited rows with a newly fetched version of the opening', async () => {
+  const client = show({ opening_version: 'before' })
+  const put = vi.spyOn(api, 'put').mockRejectedValue({ response: { data: { detail: '请刷新' } } })
+  change('现金期初借方', '75.00')
+  change('资本期初贷方', '75.00')
+  const save = screen.getByRole('button', { name: '保存期初余额' })
+  fireEvent.click(save)
+  expect(await screen.findByText('请刷新')).toBeVisible()
+  expect(put).toHaveBeenCalledWith('/periods/may/opening-balances', expect.objectContaining({
+    opening_version: 'before',
+  }))
+  act(() => { client.setQueryData(['opening-balances', period.id], { ...view, opening_version: 'after' }) })
+  expect(await screen.findByText(/期初余额或档案已变更/)).toBeVisible()
+  expect(screen.getByLabelText('现金期初借方')).toHaveValue('75.00')
+  expect(save).toBeDisabled()
 })
 
 it('explains why a carried opening cannot be changed', () => {

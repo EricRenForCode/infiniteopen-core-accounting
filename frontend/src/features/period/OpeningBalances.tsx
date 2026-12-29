@@ -27,6 +27,7 @@ interface OpeningBalanceRow extends OpeningDimensions {
 
 interface OpeningBalancesResponse {
   period: Period
+  opening_version?: string
   editable: boolean
   readonly_reason?: string | null
   rows: OpeningBalanceRow[]
@@ -45,6 +46,7 @@ export default function OpeningBalances() {
 
   const { periodId, periods, selectPeriod } = useCurrentPeriod()
   const [editingPeriod, setEditingPeriod] = useState('')
+  const [baseline, setBaseline] = useState<OpeningBalancesResponse>()
   const [changes, setChanges] = useState<EditState>({})
   const [saveError, setSaveError] = useState('')
   const [expanded, setExpanded] = useState('')
@@ -52,12 +54,15 @@ export default function OpeningBalances() {
   const [saved, setSaved] = useState(false)
 
   // Load opening balances for the selected period
-  const { data, isLoading, isError } = useQuery<OpeningBalancesResponse>({
+  const { data: latest, isLoading, isError } = useQuery<OpeningBalancesResponse>({
     queryKey: ['opening-balances', periodId],
     queryFn: async () =>
       (await api.get(`/periods/${periodId}/opening-balances`)).data,
     enabled: !!periodId,
   })
+  // Keep edits on the snapshot the user saw, even if a focus refetch arrives.
+  const data = baseline?.period.id === periodId ? baseline : latest
+  const outdated = !!data && !!latest && data.opening_version !== latest.opening_version
 
   // A save always sends the full set of nonzero rows. Merge edits into
   // the loaded values before rendering so a new period never submits stale rows.
@@ -108,6 +113,7 @@ export default function OpeningBalances() {
   }
 
   const change = (id: string, patch: Partial<EditState[string]>) => {
+    setBaseline(data)
     setEditingPeriod(periodId)
     setSaved(false)
     setSaveError('')
@@ -135,12 +141,15 @@ export default function OpeningBalances() {
             opening_credit: line.opening_credit || '0.00',
           })) } : {}),
         }))
-      const response = await api.put<OpeningBalancesResponse>(
-        `/periods/${periodId}/opening-balances`, confirmed ? { entries, confirm_clear_details: true } : { entries },
-      )
+      const response = await api.put<OpeningBalancesResponse>(`/periods/${periodId}/opening-balances`, {
+        entries,
+        ...(data?.opening_version ? { opening_version: data.opening_version } : {}),
+        ...(confirmed ? { confirm_clear_details: true } : {}),
+      })
       return response.data
     },
     onSuccess: (savedView) => {
+      setBaseline(undefined)
       setSaved(true)
       setSaveError('')
       setChanges({})
@@ -162,7 +171,7 @@ export default function OpeningBalances() {
   const editable = !!data?.editable && canManage && !saveMutation.isPending
 
   function save(confirmed: boolean) {
-    if (!editable || !isBalanced || issues.size) return
+    if (!editable || !isBalanced || issues.size || outdated) return
     if (cleared.length && !confirmed) {
       setConfirmClear(true)
       return
@@ -190,6 +199,7 @@ export default function OpeningBalances() {
           disabled={saveMutation.isPending}
           onChange={(e) => {
             selectPeriod(e.target.value)
+            setBaseline(undefined)
             setExpanded('')
             setConfirmClear(false)
             setChanges({})
@@ -346,7 +356,10 @@ export default function OpeningBalances() {
             </div>
           </div>
 
-          {saveError && editingPeriod === periodId && (
+          {outdated && <p role="alert" className="mt-3 text-sm text-red-700">
+            期初余额或档案已变更，本次未保存。请记录所改内容，刷新并核对后再录入。
+          </p>}
+          {!outdated && saveError && editingPeriod === periodId && (
             <div className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600">
               {saveError}
             </div>
@@ -364,7 +377,7 @@ export default function OpeningBalances() {
           <div className="mt-4 flex justify-end">
             <button
               onClick={() => save(false)}
-              disabled={!editable || !isBalanced || issues.size > 0}
+              disabled={!editable || !isBalanced || outdated || issues.size > 0}
               className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Save size={16} />

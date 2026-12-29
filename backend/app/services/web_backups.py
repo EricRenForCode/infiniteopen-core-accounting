@@ -14,7 +14,7 @@ from zipfile import BadZipFile, ZipFile
 from fastapi import HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings
@@ -131,6 +131,21 @@ def _package(target: Path, dump: Path, documents: list) -> None:
             raise BadZipFile("backup verification failed")
 
 
+async def _archive_schema(connection: AsyncConnection) -> str:
+    # current_schema() alone can name an empty schema earlier on search_path.
+    # Every table used by this instance must resolve inside the exported one.
+    schema = await connection.scalar(text("SELECT current_schema()"))
+    available = set(await connection.scalars(text("""
+        SELECT c.relname FROM pg_catalog.pg_class AS c
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')
+          AND pg_catalog.pg_table_is_visible(c.oid)
+    """)))
+    if not schema or not ({"alembic_version"} | set(OriginalDocument.metadata.tables)) <= available:
+        raise HTTPException(503, "账套表缺失或跨数据库模式，已取消备份，请检查迁移版本和搜索路径")
+    return schema
+
+
 async def create_archive(db: AsyncSession) -> BackupResponse:
     engine = (await db.connection()).engine
     if engine.dialect.name != "postgresql":
@@ -147,7 +162,7 @@ async def create_archive(db: AsyncSession) -> BackupResponse:
                 async with connection.begin():
                     if not await connection.scalar(text("SELECT pg_try_advisory_xact_lock(474106903)")):
                         raise HTTPException(409, "已有备份正在执行，请稍后刷新列表")
-                    schema = await connection.scalar(text("SELECT current_schema()"))
+                    schema = await _archive_schema(connection)
                     snapshot = await connection.scalar(text("SELECT pg_export_snapshot()"))
                     docs = (await connection.execute(select(
                         OriginalDocument.storage_key, OriginalDocument.file_size, OriginalDocument.content_key,

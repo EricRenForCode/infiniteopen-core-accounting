@@ -117,7 +117,9 @@ async def test_net_zero_lots_are_real_references_and_only_clear_after_confirmati
         "code": "112201", "name": "子科目", "parent_id": str(ar.id), "level": 2, "type": "asset", "dc_type": "D",
     })
     assert child.status_code == 409, child.text
-    assert (await client.put(url, headers=auth_headers, json={"entries": []})).status_code == 409
+    assert (await client.put(url, headers=auth_headers, json={
+        "entries": [], "opening_version": saved["opening_version"],
+    })).status_code == 409
     assert (await client.put(url, headers=auth_headers, json={
         "entries": [], "confirm_clear_details": "1",
     })).status_code == 422
@@ -127,8 +129,13 @@ async def test_net_zero_lots_are_real_references_and_only_clear_after_confirmati
     historical = await _get(client, auth_headers, url)
     assert _row(historical, ar)["auxiliary_labels"][str(b.id)] == "B - 客户乙（已停用）"
     assert D((await _get(client, auth_headers, f"{_archive(b)}/ledger", **params))["closing_balance"]) == -100
-    assert (await client.put(url, headers=auth_headers, json={"entries": entries})).status_code == 400
-    cleared = await client.put(url, headers=auth_headers, json={"entries": [], "confirm_clear_details": True})
+    token = historical["opening_version"]
+    assert (await client.put(url, headers=auth_headers, json={
+        "entries": entries, "opening_version": token,
+    })).status_code == 400
+    cleared = await client.put(url, headers=auth_headers, json={
+        "entries": [], "confirm_clear_details": True, "opening_version": token,
+    })
     assert cleared.status_code == 200, cleared.text
     assert not _row(cleared.json(), ar)["details"]
     assert D((await _get(client, auth_headers, f"{_archive(a)}/ledger", **params))["closing_balance"]) == 0
@@ -152,6 +159,7 @@ async def test_invalid_lots_or_mismatch_after_flush_roll_back_full_replacement(
     entries[0]["details"] = [_lot(a)]
     url = _openings(test_period.id)
     original = await _save(client, auth_headers, test_period.id, entries)
+    version = original["opening_version"]
     for lot in (
         {}, _lot(b, 99), _lot(b, 100, None), _lot(b, 100, "2026-06-01"), _lot(b, 100, quantity=1),
         _lot(b, 110, opening_credit=10), _lot(b, auxiliaries={"部门": str(a.id)}),
@@ -159,7 +167,7 @@ async def test_invalid_lots_or_mismatch_after_flush_roll_back_full_replacement(
         _lot(b, auxiliaries={"单位": str(b.id), "项目": str(a.id)}),
     ):
         entries[0]["details"] = [lot]
-        result = await client.put(url, headers=auth_headers, json={"entries": entries})
+        result = await client.put(url, headers=auth_headers, json={"entries": entries, "opening_version": version})
         assert result.status_code == 400, result.text
     for debit, extra, expected in (
         (cash, {}, 400), (stock, {}, 400), (stock, {"quantity": "1.00001"}, 422),
@@ -167,7 +175,9 @@ async def test_invalid_lots_or_mismatch_after_flush_roll_back_full_replacement(
     ):
         invalid = _entries(debit, payable)
         invalid[0]["details"] = [{"opening_debit": 100, **extra}]
-        result = await client.put(url, headers=auth_headers, json={"entries": invalid, "confirm_clear_details": True})
+        result = await client.put(url, headers=auth_headers, json={
+            "entries": invalid, "confirm_clear_details": True, "opening_version": version,
+        })
         assert result.status_code == expected, result.text
 
     def change_stored_archive(session, context):
@@ -179,14 +189,37 @@ async def test_invalid_lots_or_mismatch_after_flush_roll_back_full_replacement(
     entries[0]["details"] = [_lot(b, 200)]
     event.listen(Session, "after_flush_postexec", change_stored_archive)
     try:
-        result = await client.put(url, headers=auth_headers, json={"entries": entries})
+        result = await client.put(url, headers=auth_headers, json={"entries": entries, "opening_version": version})
     finally:
         event.remove(Session, "after_flush_postexec", change_stored_archive)
     assert result.status_code == 409 and "保存后核对失败" in result.text
     assert (await _get(client, auth_headers, url))["rows"] == original["rows"]
-    updated = await _save(client, auth_headers, test_period.id, entries)
+    response = await client.put(url, headers=auth_headers, json={"entries": entries, "opening_version": version})
+    assert response.status_code == 200, response.text
+    updated = response.json()
     assert _row(updated, ar)["details"][0]["auxiliaries"] == {"单位": str(b.id)}
     assert D((await _get(client, auth_headers, f"{_archive(a)}/aging", as_of_date="2026-06-01"))["total_amount"]) == 0
+
+
+async def test_stale_or_unversioned_full_save_cannot_undo_a_customer_change(
+    client, auth_headers, auth_headers_user2, test_period, test_accounts, customers,
+):
+    ar, a, b = customers
+    url = _openings(test_period.id)
+    entries = _entries(ar, test_accounts[2])
+    entries[0]["details"] = [_lot(a)]
+    initial = await _save(client, auth_headers, test_period.id, entries)
+    version = initial["opening_version"]
+    assert version == (await _get(client, auth_headers_user2, url))["opening_version"]
+    entries[0]["details"] = [_lot(b)]
+    replacement = await client.put(url, headers=auth_headers, json={"entries": entries, "opening_version": version})
+    assert replacement.status_code == 200, replacement.text
+    assert replacement.json()["opening_version"] != version
+    entries[0]["details"] = [_lot(a)]
+    for extra, status in [({"opening_version": version}, 412), ({}, 428)]:
+        result = await client.put(url, headers=auth_headers_user2, json={"entries": entries, **extra})
+        assert result.status_code == status, result.text
+    assert (await _get(client, auth_headers, url))["rows"] == replacement.json()["rows"]
 
 
 async def test_inventory_opening_plus_movement_rolls_forward_once_and_can_be_carried(

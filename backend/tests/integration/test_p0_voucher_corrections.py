@@ -127,3 +127,87 @@ async def test_reversal_with_legacy_backdate_cannot_post(
     result = await voucher_action(client, f"{correction}/post", headers=auth_headers)
     assert result.status_code == 409 and "不能早于" in result.text
     assert (await client.get(url, headers=auth_headers)).json()["status"] == "posted"
+
+
+async def test_reverse_only_custom_role_cannot_create_a_draft_the_maker_cannot_submit(
+    client, auth_headers, test_user, audited_voucher,
+):
+    url = f"{BASE}/{audited_voucher.id}"
+    posted = await voucher_action(client, f"{url}/post", headers=auth_headers)
+    assert posted.status_code == 200, posted.text
+    token = create_access_token(
+        user_id=str(test_user.id), username=test_user.username, role="custom",
+        permissions=["report:read", "voucher:reverse"],
+    )
+    headers = await review_headers(client, url, {"Authorization": f"Bearer {token}"})
+    blocked = await client.post(f"{url}/reverse", headers=headers)
+    assert blocked.status_code == 403 and "voucher:create" in blocked.text
+    linked = await client.get(BASE, headers=auth_headers, params={"reversed_voucher_id": str(audited_voucher.id)})
+    assert linked.json()["total"] == 0
+    assert (await client.get(url, headers=auth_headers)).json() == posted.json()
+
+
+async def test_detail_preserves_all_preview_fields_through_review_and_post(
+    client, auth_headers, auth_headers_user2, draft_voucher,
+):
+    url = f"{BASE}/{draft_voucher.id}"
+    maker, reviewer = auth_headers, auth_headers_user2
+
+    async def check(response):
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert "retry_deleted_reversal" not in preview
+        detail = await client.get(url, headers=maker)
+        listing = await client.get(BASE, headers=reviewer)
+        assert detail.json() == listing.json()["items"][0] == preview
+
+    await check(await client.get(url, headers=maker))
+    await check(await client.post(f"{url}/submit", headers=maker))
+    await check(await client.post(f"{url}/reject", headers=reviewer, json={"reason": "重核"}))
+    await check(await client.post(f"{url}/submit", headers=maker))
+    await check(await voucher_action(client, f"{url}/audit", headers=reviewer))
+    await check(await voucher_action(client, f"{url}/post", headers=maker))
+
+
+async def test_only_discarded_legacy_drafts_allow_a_new_reversal(
+    client, auth_headers, auth_headers_user2, async_session, audited_voucher,
+):
+    url = f"{BASE}/{audited_voucher.id}"
+    assert (await voucher_action(client, f"{url}/post", headers=auth_headers)).status_code == 200
+
+    async def detail():
+        return (await client.get(url, headers=auth_headers)).json()
+
+    async def reverse():
+        return await client.post(f"{url}/reverse", headers=await review_headers(client, url, auth_headers))
+
+    # A reversed label without any historical link is not proof of a deleted draft.
+    await async_session.refresh(audited_voucher)
+    audited_voucher.status = "reversed"
+    await async_session.commit()
+    assert not (await detail()).get("retry_deleted_reversal")
+    assert (await reverse()).status_code == 409
+
+    # Older versions set this label as soon as the first draft was created.
+    audited_voucher.status = "posted"
+    await async_session.commit()
+    first = await reverse()
+    assert first.status_code == 201, first.text
+    audited_voucher.status = "reversed"
+    await async_session.commit()
+    assert not (await detail()).get("retry_deleted_reversal")
+    assert (await reverse()).status_code == 409
+    discarded = f"{BASE}/{first.json()['id']}"
+    deleted = await client.delete(discarded, headers=await review_headers(client, discarded, auth_headers))
+    assert deleted.status_code == 200
+    assert (await detail())["retry_deleted_reversal"] is True
+
+    retry = await reverse()
+    assert retry.status_code == 201, retry.text
+    assert not (await detail()).get("retry_deleted_reversal")
+    correction = f"{BASE}/{retry.json()['id']}"
+    assert (await client.post(f"{correction}/submit", headers=auth_headers)).status_code == 200
+    assert (await voucher_action(client, f"{correction}/audit", headers=auth_headers_user2)).status_code == 200
+    assert (await voucher_action(client, f"{correction}/post", headers=auth_headers)).status_code == 200
+    assert not (await detail()).get("retry_deleted_reversal")
+    assert (await reverse()).status_code == 409

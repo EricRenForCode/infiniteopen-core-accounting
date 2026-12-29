@@ -74,8 +74,8 @@ class Posting:
     lines: list[Line] = field(default_factory=list)
 
 
-def _trade_item(line: Line) -> Item | None:
-    """A sales or purchase return offsets the same operating line."""
+def _trade_item(line: Line, *, includes_vat: bool) -> Item | None:
+    """Identify sale, purchase and capital transactions that can include VAT."""
     code = line.prefix
     if (
         (line.kind == "revenue" and code in {"6001", "6051"})
@@ -86,9 +86,14 @@ def _trade_item(line: Line) -> Item | None:
     if (
         (line.kind == "asset" and code in {"1123", "1401", "1402", "1403", "1405", "1406", "1407", "1408"})
         or (line.kind == "expense" and code in {"6401", "6402"})
-        or (line.kind == "liability" and code in {"2201", "2202"} and line.amount > 0)
+        # A standalone credit might also be a deposit. Only infer a return
+        # here when VAT is present. Linked reversals use the original posting.
+        or (line.kind == "expense" and code in {"6601", "6602"} and includes_vat)
+        or (line.kind == "liability" and code in {"2201", "2202"} and (line.amount > 0 or includes_vat))
     ):
         return PURCHASES
+    if line.kind == "asset" and code in {"1601", "1604", "1605", "1606", "1701"}:
+        return "investing", "处置固定资产、无形资产收到的现金" if line.amount < 0 else INVESTING[2]
     return None
 
 
@@ -111,8 +116,6 @@ def _other_item(line: Line) -> Item:
         or (line.kind == "equity" and code == "4104")
     ):
         return "financing", "分配股利、利润或偿付利息支付的现金"
-    if line.kind == "asset" and code in {"1601", "1604", "1605", "1606", "1701"}:
-        return "investing", "处置固定资产、无形资产收到的现金" if receipt else INVESTING[2]
     if line.kind == "asset" and code in {"1101", "1501", "1502", "1503", "1511", "1521"}:
         return "investing", INVESTING[1] if receipt else "投资支付的现金"
     if line.kind == "revenue" and code == "6111":
@@ -130,8 +133,11 @@ def allocate(posting: Posting) -> dict[Item, Decimal]:
         # on the non-cash sides represents an accrual or other non-cash offset.
         cash = ZERO
         counterpart: dict[Item, Decimal] = defaultdict(Decimal)
+        noncash: list[Line] = []
         vat = ZERO
         trade: set[Item] = set()
+        side = "收款" if sign > 0 else "付款"
+        pending = ("unclassified", f"待核对{side}（凭证 {posting.number}）")
         for line in posting.lines:
             value = sign * line.amount
             if line.cash and value > 0:
@@ -140,20 +146,28 @@ def allocate(posting: Posting) -> dict[Item, Decimal]:
                 code = line.group or line.code
                 if line.kind == "liability" and (code == "2221" or code.startswith("222101")):
                     vat += -value
-                    continue
-                item = _trade_item(line)
-                if item:
-                    trade.add(item)
-                counterpart[item or _other_item(line)] += -value
+                else:
+                    noncash.append(line)
+        if not cash:
+            continue
+        for line in noncash:
+            item = _trade_item(line, includes_vat=bool(vat))
+            if item:
+                trade.add(item)
+            counterpart[item or _other_item(line)] += abs(line.amount)
         if vat:
             # A VAT line on an otherwise unambiguous trade is part of the
             # gross amount collected or paid, including ordinary returns.
             if len(trade) == 1 and len(counterpart) == 1:
                 counterpart[next(iter(trade))] += vat
+            elif trade:
+                # Several projects share one tax line. Keep known amounts,
+                # but do not invent a VAT split or assume a separate tax remittance.
+                counterpart[pending] += vat
             else:
                 counterpart[TAX_REFUND if sign > 0 else TAX_PAYMENT] += vat
         gross = sum(counterpart.values(), ZERO)
-        if not cash or not gross:
+        if not gross:
             continue
         if cash >= gross:
             for item, amount in counterpart.items():
@@ -163,8 +177,7 @@ def allocate(posting: Posting) -> dict[Item, Decimal]:
         else:
             # When only part of several different projects was paid in cash,
             # this schema has no allocation link. Never manufacture a split.
-            side = "收款" if sign > 0 else "付款"
-            result["unclassified", f"待核对{side}（凭证 {posting.number}）"] = sign * cash
+            result[pending] = sign * cash
     return dict(result)
 
 

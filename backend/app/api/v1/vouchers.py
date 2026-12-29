@@ -417,7 +417,27 @@ async def export_vouchers(
     })
 
 
-@router.get("/{voucher_id}", response_model=VoucherResponse)
+class VoucherDetailResponse(VoucherResponse):
+    """An old reversed label may refer only to a discarded, unposted draft."""
+
+    retry_deleted_reversal: bool = False
+
+
+async def _reversal_links(db: AsyncSession, original_id: UUID):
+    return (await db.execute(
+        select(Voucher.id, Voucher.deleted_at, Voucher.status)
+        .where(Voucher.reversed_voucher_id == original_id)
+    )).all()
+
+
+def _can_retry_deleted_reversal(linked) -> bool:
+    # Do not infer retry eligibility from absence in the visible voucher list.
+    return bool(linked) and all(
+        v.deleted_at is not None and v.status in ("draft", "rejected") for v in linked
+    )
+
+
+@router.get("/{voucher_id}", response_model=VoucherDetailResponse, response_model_exclude_unset=True)
 async def get_voucher(
     voucher_id: UUID,
     db: AsyncSession = Depends(get_db),
@@ -433,7 +453,10 @@ async def get_voucher(
     if not voucher:
         raise HTTPException(status_code=404, detail="凭证不存在")
 
-    return _voucher_to_response(voucher)
+    detail = _voucher_to_response(voucher)
+    if voucher.status == "reversed" and _can_retry_deleted_reversal(await _reversal_links(db, voucher.id)):
+        return VoucherDetailResponse(**detail.model_dump(), retry_deleted_reversal=True)
+    return detail
 
 
 def _require_editable(voucher: Voucher, period: Period, user: User) -> None:
@@ -774,15 +797,12 @@ async def _lock_reversal_original(
 
     # Old versions marked originals reversed at draft creation. A deleted
     # draft must not prevent another attempt, but a live sibling always does.
-    linked = (await db.execute(
-        select(Voucher.id, Voucher.deleted_at, Voucher.status)
-        .where(Voucher.reversed_voucher_id == original.id)
-    )).all()
+    linked = await _reversal_links(db, original.id)
     active = [v for v in linked if v.deleted_at is None]
     if reversal is None:
         if active:
             raise HTTPException(status_code=409, detail="该凭证已有冲销凭证")
-        if original.status == "reversed" and not any(v.status in ("draft", "rejected") for v in linked):
+        if original.status == "reversed" and not _can_retry_deleted_reversal(linked):
             raise HTTPException(status_code=409, detail="该凭证已被冲销")
         return original
 
@@ -809,6 +829,8 @@ async def reverse_voucher(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     _: bool = Depends(require_permission("voucher:reverse")),
+    # Only the maker can submit the newly created draft for review.
+    _can_submit: bool = Depends(require_permission("voucher:create")),
     reversal_date: date | None = None,
     if_match: Annotated[str | None, Header()] = None,
 ) -> VoucherResponse:

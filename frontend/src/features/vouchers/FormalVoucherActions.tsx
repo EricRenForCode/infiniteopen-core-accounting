@@ -11,7 +11,7 @@ import {
 } from './useVouchers'
 
 interface Props {
-  voucher: Voucher
+  voucher: Voucher & { retry_deleted_reversal?: boolean }
   amount: bigint
   ready: boolean
   busy: boolean
@@ -60,10 +60,15 @@ export function FormalVoucherActions({ voucher, amount, ready, busy }: Props) {
   }, [confirm])
 
   const editable = voucher.status === 'draft' || voucher.status === 'rejected'
+  // Older versions marked the original reversed when creating a draft. Only
+  // the server can verify that all of those drafts were discarded unposted.
+  const retry = voucher.status === 'reversed' && voucher.retry_deleted_reversal === true
+  const reversible = (voucher.status === 'posted' || retry) && can('voucher:reverse')
+    && linked.isSuccess && !linked.data.length
   const action: VoucherAction | null = !user || !period || period.status !== 'open' || calendarError ? null
     : editable && !voucher.posted_at && user.id === voucher.creator_id && can('voucher:delete:draft') ? 'delete'
     : voucher.status === 'audited' && !voucher.posted_at && can('voucher:post') ? 'post'
-    : voucher.status === 'posted' && can('voucher:reverse') && linked.isSuccess && !linked.data.length ? 'reverse'
+    : reversible && can('voucher:create') ? 'reverse'
     : null
   const labels = {
     delete: voucher.status === 'rejected' ? '删除退回稿' : '删除草稿',
@@ -100,8 +105,14 @@ export function FormalVoucherActions({ voucher, amount, ready, busy }: Props) {
         <Link key={row.id} to="/vouchers/$voucherId" params={{ voucherId: row.id }}
           className="text-accent hover:underline">冲销凭证 {row.voucher_no} · {VoucherStatusLabels[row.status]}</Link>
       ))}
-      {period?.status === 'closed' && voucher.status === 'posted' && can('voucher:reverse') && (
+      {period?.status === 'closed' && reversible && (
         <p className="text-muted-foreground">原凭证期间已结账，不能直接冲销。</p>
+      )}
+      {period?.status === 'open' && reversible && !can('voucher:create') && (
+        <p className="text-muted-foreground">冲销草稿须由本人送审，请联系管理员开通创建凭证权限。</p>
+      )}
+      {action === 'reverse' && retry && (
+        <p className="text-muted-foreground">旧版冲销草稿已删除，原凭证尚未抵销，可重新发起冲销。</p>
       )}
       {voucher.reversed_voucher_id && (editable || voucher.status === 'submitted' || voucher.status === 'audited') && (
         <p className="text-muted-foreground">冲销凭证审核并记账后才抵销原凭证。</p>

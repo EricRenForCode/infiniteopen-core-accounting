@@ -125,14 +125,42 @@ it('allows reversal only in the original open month from the voucher date onward
 })
 
 it('links an existing reversal draft instead of offering another', async () => {
-  open(posted, ['voucher:reverse'], { corrections: [reversal] })
+  open(posted, ['voucher:reverse', 'voucher:create'], { corrections: [reversal] })
   const link = await screen.findByRole('link', { name: /冲销凭证 JZ-005 · 草稿/ })
   expect(link).toHaveAttribute('href', '/vouchers/v2')
   expect(screen.queryByRole('button', { name: '冲销' })).toBeNull()
 })
 
+it('prevents a reverse-only role from creating a draft the maker cannot submit', async () => {
+  open(posted, ['voucher:reverse', 'report:read'])
+  expect(await screen.findByText(/开通创建凭证权限/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: '冲销' })).toBeNull()
+  expect(api.post).not.toHaveBeenCalled()
+})
+
+it('retries a legacy reversal only when its discarded draft is confirmed by the server', async () => {
+  const legacy = { ...posted, status: 'reversed' as const, retry_deleted_reversal: true }
+  open(legacy, ['voucher:reverse', 'voucher:create'])
+  expect(await screen.findByText(/旧版冲销草稿已删除/)).toBeVisible()
+  const button = screen.getByRole('button', { name: '冲销' })
+  await waitFor(() => expect(button).toBeEnabled())
+  fireEvent.click(button)
+  fireEvent.click(screen.getByRole('button', { name: '生成冲销草稿' }))
+  await waitFor(() => expect(api.post).toHaveBeenCalledExactlyOnceWith(
+    '/vouchers/v1/reverse', undefined, { params: { reversal_date: voucher.date }, headers },
+  ))
+})
+
+it.each([false, true])('does not retry an unconfirmed or already linked reversal (linked=%s)', async linked => {
+  const legacy = { ...posted, status: 'reversed' as const, retry_deleted_reversal: linked || undefined }
+  const client = open(legacy, ['voucher:reverse', 'voucher:create'], { corrections: linked ? [reversal] : [] })
+  await screen.findByText('JZ-004')
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(screen.queryByRole('button', { name: '冲销' })).toBeNull()
+})
+
 it('does not let an open working month override a closed original period', async () => {
-  open(posted, ['voucher:reverse'], { closed: true })
+  open(posted, ['voucher:reverse', 'voucher:create'], { closed: true })
   await screen.findByText(/原凭证期间已结账/)
   expect(screen.queryByRole('button', { name: '冲销' })).toBeNull()
 })

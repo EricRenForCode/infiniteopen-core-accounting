@@ -72,6 +72,7 @@ class OpeningBalanceRow(BaseModel):
 class OpeningBalancesResponse(BaseModel):
     """GET /periods/{id}/opening-balances response."""
 
+    opening_version: str
     period: PeriodSchema
     editable: bool
     readonly_reason: Optional[str] = None
@@ -98,6 +99,7 @@ class OpeningBalancesUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     entries: List[OpeningBalanceEntry]
+    opening_version: str | None = Field(default=None, max_length=64)
     confirm_clear_details: bool = Field(default=False, strict=True)
 
 

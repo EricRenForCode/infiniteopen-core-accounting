@@ -7,6 +7,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select, text
 
 from app.models.audit import AuditLog
@@ -48,6 +49,18 @@ async def test_backup_refuses_insecure_directory(storage, client, auth_headers):
     storage.chmod(0o755)
     response = await client.get(BASE + "s", headers=auth_headers)
     assert response.status_code == 503 and "700" in response.text
+
+
+@pytest.mark.skipif(not os.getenv("CA_TEST_POSTGRES_URL"), reason="Requires PostgreSQL snapshots")
+async def test_empty_schema_ahead_of_the_ledger_is_not_a_valid_backup(engine):
+    async with engine.begin() as connection:
+        schema = await web_backups._archive_schema(connection)
+        assert schema.startswith("case_")
+        await connection.execute(text(f'SET LOCAL search_path TO public, "{schema}"'))
+        assert await connection.scalar(text("SELECT current_schema()")) == "public"
+        assert await connection.scalar(text("SELECT to_regclass('vouchers') IS NOT NULL"))
+        with pytest.raises(HTTPException, match="跨数据库模式"):
+            await web_backups._archive_schema(connection)
 
 
 @pytest.mark.skipif(not os.getenv("CA_TEST_POSTGRES_URL"), reason="Requires PostgreSQL snapshots")

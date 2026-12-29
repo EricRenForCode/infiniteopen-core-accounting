@@ -12,6 +12,8 @@ POST /carry-forward/execute   — execute carry forward
 GET  /carry-forward/check     — AI pre-check
 """
 
+import hashlib
+import json
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -648,7 +650,11 @@ async def _opening_view(
     # Count persisted direct balances, even for accounts no longer editable.
     total_debit = sum((b.opening_debit for b in balances.values()), Decimal("0"))
     total_credit = sum((b.opening_credit for b in balances.values()), Decimal("0"))
+    # A balanced total does not detect a reassignment to a different customer.
+    snapshot = json.dumps([str(period.id), [r.model_dump(mode="json") for r in rows]],
+                          sort_keys=True, separators=(",", ":"))
     return OpeningBalancesResponse(
+        opening_version=hashlib.sha256(snapshot.encode()).hexdigest(),
         period=PeriodSchema.model_validate(period),
         editable=reason is None,
         readonly_reason=reason,
@@ -692,6 +698,12 @@ async def set_opening_balances(
     view = await _opening_view(db, period, lock_accounts=True)
     if not view.editable:
         raise HTTPException(status_code=409, detail=view.readonly_reason)
+    # Compare inside the calendar and account locks. Preserve legacy clients
+    # for unallocated books only. They cannot replace detailed openings.
+    if body.opening_version is not None and body.opening_version != view.opening_version:
+        raise HTTPException(412, "期初余额或档案已变更，本次未保存。请记录所改内容，刷新并核对后再录入。")
+    if body.opening_version is None and any(row.details for row in view.rows):
+        raise HTTPException(428, "已有期初明细，请重新读取期初余额并携带版本保存")
 
     leaf_ids = {row.account_id for row in view.rows if row.is_leaf}
     entries = {}
