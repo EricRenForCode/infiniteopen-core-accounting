@@ -4,7 +4,8 @@ import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { ExportButton } from '@/components/ExportButton'
-import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { useLedgerPeriod } from '@/features/ledgers/useLedgerPeriod'
+import LedgerRange from './LedgerRange'
 import LedgerPeriodPicker from './LedgerPeriodPicker'
 
 interface TrialBalanceRow {
@@ -95,7 +96,8 @@ function RowItem({
 }
 
 export default function TrialBalance() {
-  const { periodId, periods, isLoading: periodsLoading } = useCurrentPeriod()
+  const scope = useLedgerPeriod()
+  const { periodId, periods, isLoading: periodsLoading } = scope
   const [level, setLevel] = useState<number | undefined>(undefined)
   const [includeZero, setIncludeZero] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -111,7 +113,7 @@ export default function TrialBalance() {
       const { data } = await api.get<TrialBalanceData>('/reports/trial-balance', { params })
       return data
     },
-    enabled: !!periodId,
+    enabled: !scope.range && !!periodId,
     staleTime: 300_000, // 5 min cache
   })
 
@@ -134,6 +136,11 @@ export default function TrialBalance() {
     }
   }
 
+  if (scope.range && scope.currentPeriod) {
+    return <LedgerRange mode="balance" periods={scope.periods} initial={scope.currentPeriod}
+      onMonth={scope.selectPeriod} onBack={() => scope.setRange(false)} />
+  }
+
   return (
     <div className="p-6 max-w-7xl mx-auto">
       {/* Header */}
@@ -152,7 +159,7 @@ export default function TrialBalance() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <LedgerPeriodPicker />
+          <LedgerPeriodPicker {...scope.picker} onRange={() => scope.setRange(true)} />
 
           {/* Level filter */}
           <select

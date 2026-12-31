@@ -52,12 +52,12 @@ function EntryRow({ entry }: { entry: VoucherEntry }) {
         </td>
         <td className="px-3 py-2.5 text-sm">{entry.summary}</td>
         <td className="px-3 py-2.5 text-right text-sm font-mono">
-          {parseFloat(entry.debit_amount) > 0
+          {fen(entry.debit_amount) !== 0n
             ? yuan(fen(entry.debit_amount))
             : ''}
         </td>
         <td className="px-3 py-2.5 text-right text-sm font-mono">
-          {parseFloat(entry.credit_amount) > 0
+          {fen(entry.credit_amount) !== 0n
             ? yuan(fen(entry.credit_amount))
             : ''}
         </td>

@@ -2,7 +2,7 @@ import { Fragment, useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
-import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { useLedgerPeriod } from '@/features/ledgers/useLedgerPeriod'
 import LedgerPeriodPicker from './LedgerPeriodPicker'
 
 interface ColumnDef {
@@ -39,7 +39,8 @@ function fmt(n: number | string): string {
 
 export default function MultiColumnLedger() {
   const [account, setAccount] = useState<SelectedAccount | null>(null)
-  const { periodId } = useCurrentPeriod()
+  const scope = useLedgerPeriod()
+  const { periodId } = scope
   const accountId = account?.id || ''
 
   const { data, isLoading, isError, error } = useQuery<MultiColumnData>({
@@ -81,7 +82,7 @@ export default function MultiColumnLedger() {
               placeholder="选择科目..."
             />
           </div>
-          <LedgerPeriodPicker />
+          <LedgerPeriodPicker {...scope.picker} />
         </div>
       </div>
 

@@ -113,7 +113,7 @@ export function AccountPicker({
     }
   }, [open, updateCoords])
 
-  const { data: tree = [] } = useQuery<AccountTreeNode[]>({
+  const { data: tree = [], isError } = useQuery<AccountTreeNode[]>({
     queryKey: includeDisabled ? ['accounts', 'tree', true] : ['accounts', 'tree'],
     queryFn: async () => {
       const { data } = await api.get('/accounts/tree', {
@@ -260,7 +260,9 @@ export function AccountPicker({
               />
             </div>
             <div className="overflow-y-auto p-1" style={{ maxHeight: coords.maxHeight }}>
-              {tree.length === 0 ? (
+              {isError ? (
+                <p role="alert" className="py-4 text-center text-sm text-amber-800">科目加载失败，请检查网络或科目查看权限。</p>
+              ) : tree.length === 0 ? (
                 <p className="text-sm text-muted-foreground text-center py-4">暂无科目数据</p>
               ) : (
                 tree.map((node) => renderNode(node, 0))

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
 import { ErrorCard } from '@/components/ErrorCard'
 import LedgerPeriodPicker from '@/features/ledgers/LedgerPeriodPicker'
-import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { useLedgerPeriod } from '@/features/ledgers/useLedgerPeriod'
 import api from '@/lib/api'
 import { DEFAULT_PAGE_SIZE } from '@/lib/constants'
 import { fen, yuan } from '@/lib/money'
@@ -32,7 +32,8 @@ function balance(value: string) {
 }
 
 export default function AuxReview({ type, entity, title, ledger, aging, onBack }: Props) {
-  const { currentPeriod, isError, isLoading } = useCurrentPeriod()
+  const scope = useLedgerPeriod()
+  const { currentPeriod, isError, isLoading } = scope
   return (
     <div className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
       <button autoFocus className="flex items-center gap-1 text-sm text-accent hover:underline" onClick={onBack}>
@@ -43,7 +44,7 @@ export default function AuxReview({ type, entity, title, ledger, aging, onBack }
           <h2 className="text-xl font-bold">{title}</h2>
           <p className="mt-1 break-all text-sm">{entity.code} {entity.name}{!entity.is_enabled && '（停用）'}</p>
         </div>
-        <LedgerPeriodPicker />
+        <LedgerPeriodPicker {...scope.picker} />
       </div>
       {isError ? <p role="alert">期间加载失败，请刷新后重试。</p>
         : !currentPeriod ? <p role="status">{isLoading ? '正在加载期间…' : '请先创建会计期间。'}</p>
