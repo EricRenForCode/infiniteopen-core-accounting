@@ -2,7 +2,7 @@ import { useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
-import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { useLedgerPeriod } from '@/features/ledgers/useLedgerPeriod'
 import LedgerPeriodPicker from './LedgerPeriodPicker'
 
 interface QuantityLedgerRow {
@@ -57,7 +57,8 @@ function fmtQty(n: number | string): string {
 
 export default function QuantityLedger() {
   const [account, setAccount] = useState<SelectedAccount | null>(null)
-  const { periodId } = useCurrentPeriod()
+  const scope = useLedgerPeriod()
+  const { periodId } = scope
   const accountId = account?.id || ''
 
   const { data, isLoading, isError, error } = useQuery<QuantityLedgerData>({
@@ -102,7 +103,7 @@ export default function QuantityLedger() {
               placeholder="选择数量核算科目..."
             />
           </div>
-          <LedgerPeriodPicker />
+          <LedgerPeriodPicker {...scope.picker} />
         </div>
       </div>
 

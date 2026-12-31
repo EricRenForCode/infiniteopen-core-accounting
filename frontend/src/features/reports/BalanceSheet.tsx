@@ -1,30 +1,14 @@
-import { useQuery } from '@tanstack/react-query'
-import type { AxiosError } from 'axios'
-import type { ApiError } from '@/types/api'
-import { Link, useSearch } from '@tanstack/react-router'
-import api from '@/lib/api'
-import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
-import { Skeleton } from '@/components/Skeleton'
-import { ErrorCard } from '@/components/ErrorCard'
-import { ExportButton } from '@/components/ExportButton'
+import { useSearch } from '@tanstack/react-router'
+import { StatementView } from './StatementView'
+import { cents, formatCents } from './statementAmounts'
 import type {
   BalanceSheetResponse,
   BalanceSheetSection,
   BalanceSheetItem,
 } from '@/types/report'
 
-function fmt(n: number | string): string {
-  const val = typeof n === 'string' ? parseFloat(n) : n
-  if (isNaN(val)) return ''
-  return val.toLocaleString('zh-CN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })
-}
-
-function isNegative(n: number | string): boolean {
-  const val = typeof n === 'string' ? parseFloat(n) : n
-  return val < 0
+function fmt(value: string) {
+  return formatCents(cents(value))
 }
 
 function SectionBlock({
@@ -41,7 +25,8 @@ function SectionBlock({
       <table className="w-full text-sm">
         <tbody>
           {section.items.map((item: BalanceSheetItem, idx: number) => {
-            const neg = isNegative(item.closing)
+            const closing = cents(item.closing)
+            const neg = closing != null && closing < 0n
             return (
               <tr key={idx} className="border-b border-dashed last:border-0">
                 <td className="py-1.5 pl-4 text-left">
@@ -53,10 +38,10 @@ function SectionBlock({
                   )}
                 </td>
                 <td className="py-1.5 pr-3 text-right tabular-nums w-28">
-                  {fmt(item.closing) || '—'}
+                  {formatCents(closing)}
                 </td>
                 <td className="py-1.5 pr-2 text-right tabular-nums w-28 text-muted-foreground">
-                  {fmt(item.opening) || '—'}
+                  {fmt(item.opening)}
                 </td>
               </tr>
             )
@@ -64,10 +49,10 @@ function SectionBlock({
           <tr className="border-t font-medium bg-muted/20">
             <td className="py-1.5 pl-4 text-left">{section.label} 合计</td>
             <td className="py-1.5 pr-3 text-right tabular-nums w-28">
-              {fmt(section.subtotal.closing) || '—'}
+              {fmt(section.subtotal.closing)}
             </td>
             <td className="py-1.5 pr-2 text-right tabular-nums w-28 text-muted-foreground">
-              {fmt(section.subtotal.opening) || '—'}
+              {fmt(section.subtotal.opening)}
             </td>
           </tr>
         </tbody>
@@ -77,62 +62,15 @@ function SectionBlock({
 }
 
 export default function BalanceSheetPage() {
-  const search = useSearch({ from: '/authenticated/reports/balance-sheet' }) as {
-    period_id?: string
-  }
-  const { currentPeriod, isLoading: periodLoading } = useCurrentPeriod()
+  const search = useSearch({ from: '/authenticated/reports/balance-sheet' }) as { period_id?: string }
+  return (
+    <StatementView key={search.period_id} type="balance_sheet" linkedId={search.period_id}>
+      {data => <SinglePeriod data={data} />}
+    </StatementView>
+  )
+}
 
-  const periodId = search.period_id || currentPeriod?.id
-
-  const {
-    data,
-    isLoading,
-    error,
-  } = useQuery<BalanceSheetResponse>({
-    queryKey: ['balance-sheet', periodId],
-    queryFn: async () => {
-      const { data } = await api.get('/statements/balance-sheet', {
-        params: { period_id: periodId },
-      })
-      return data
-    },
-    enabled: !!periodId,
-  })
-
-  if (periodLoading) {
-    return (
-      <div className="p-6 space-y-4">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-64 w-full" />
-      </div>
-    )
-  }
-
-  if (!periodId) return <p className="p-6">请先选择工作期间。</p>
-
-  if (error) {
-    return (
-      <div className="p-6">
-        <ErrorCard
-          title="加载资产负债表失败"
-          message={(error as AxiosError<ApiError>).response?.data?.error?.message || error.message || '请检查会计期间设置'}
-        />
-      </div>
-    )
-  }
-
-  if (isLoading || !data) {
-    return (
-      <div className="p-6 space-y-4">
-        <Skeleton className="h-8 w-48" />
-        <div className="grid grid-cols-2 gap-6">
-          <Skeleton className="h-80 w-full" />
-          <Skeleton className="h-80 w-full" />
-        </div>
-      </div>
-    )
-  }
-
+function SinglePeriod({ data }: { data: BalanceSheetResponse }) {
   // Split sections: assets go left, liabilities+equity go right
   const assetSections: BalanceSheetSection[] = []
   const liabilityEquitySections: BalanceSheetSection[] = []
@@ -171,37 +109,13 @@ export default function BalanceSheetPage() {
     }
   }
 
-  const assetsClosing = parseFloat(data.totals.assets.closing)
-  const liabilitiesEquityClosing = parseFloat(
-    data.totals.liabilities_equity.closing,
-  )
-  const isBalanced = Math.abs(assetsClosing - liabilitiesEquityClosing) < 0.01
+  const assets = cents(data.totals.assets.closing)
+  const liabilitiesEquity = cents(data.totals.liabilities_equity.closing)
+  const difference = assets != null && liabilitiesEquity != null ? assets - liabilitiesEquity : undefined
+  const isBalanced = difference === 0n
 
   return (
-    <div className="p-6 max-w-5xl mx-auto">
-      {search.period_id && (
-        <p className="mb-3 text-sm text-amber-800">
-          正在查看指定期间 {data.period.year}年{data.period.month}月
-          <Link to="/reports/balance-sheet" className="ml-3 underline">返回工作期间</Link>
-        </p>
-      )}
-      {/* Toolbar */}
-      <div className="flex justify-end mb-2">
-        <ExportButton type="balance_sheet" periodId={periodId} />
-      </div>
-
-      {/* Header */}
-      <div className="text-center mb-6">
-        <h2 className="text-xl font-bold">资产负债表</h2>
-        {data?.period?.warning && (
-          <p role="status" className="mt-2 text-sm font-medium text-amber-800">{data.period.warning}</p>
-        )}
-        <p className="text-sm text-muted-foreground mt-1">
-          {data.period.year}年{data.period.month}月 | 模板：{data.template.name}
-        </p>
-        <div className="text-xs text-muted-foreground mt-0.5">单位：元</div>
-      </div>
-
+    <>
       {/* Balance check */}
       <div
         className={`mb-4 rounded-md px-3 py-2 text-sm text-center ${
@@ -210,12 +124,14 @@ export default function BalanceSheetPage() {
             : 'bg-red-50 border border-red-200 text-red-700'
         }`}
       >
-        {isBalanced ? (
+        {difference == null ? (
+          <span>期末总计缺失或格式不正确，无法核对平衡。</span>
+        ) : isBalanced ? (
           <span>✓ 资产负债表平衡 — 资产总计 = 负债及所有者权益总计</span>
         ) : (
           <span>
             ✗ 资产负债表不平衡 — 差额:{' '}
-            {fmt(assetsClosing - liabilitiesEquityClosing)} 元
+            {formatCents(difference)} 元
           </span>
         )}
       </div>
@@ -246,10 +162,10 @@ export default function BalanceSheetPage() {
                 <tr>
                   <td className="py-1.5 pl-4 text-left">资产总计</td>
                   <td className="py-1.5 pr-3 text-right tabular-nums w-28">
-                    {fmt(data.totals.assets.closing) || '—'}
+                    {fmt(data.totals.assets.closing)}
                   </td>
                   <td className="py-1.5 pr-2 text-right tabular-nums w-28 text-muted-foreground">
-                    {fmt(data.totals.assets.opening) || '—'}
+                    {fmt(data.totals.assets.opening)}
                   </td>
                 </tr>
               </tbody>
@@ -283,10 +199,10 @@ export default function BalanceSheetPage() {
                     负债及所有者权益总计
                   </td>
                   <td className="py-1.5 pr-3 text-right tabular-nums w-28">
-                    {fmt(data.totals.liabilities_equity.closing) || '—'}
+                    {fmt(data.totals.liabilities_equity.closing)}
                   </td>
                   <td className="py-1.5 pr-2 text-right tabular-nums w-28 text-muted-foreground">
-                    {fmt(data.totals.liabilities_equity.opening) || '—'}
+                    {fmt(data.totals.liabilities_equity.opening)}
                   </td>
                 </tr>
               </tbody>
@@ -294,6 +210,6 @@ export default function BalanceSheetPage() {
           </div>
         </div>
       </div>
-    </div>
+    </>
   )
 }

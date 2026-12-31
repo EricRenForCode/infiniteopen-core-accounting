@@ -3,7 +3,8 @@ import { usePeriodDateRange } from '@/hooks/usePeriodDateRange'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { Download } from 'lucide-react'
-import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { useLedgerPeriod } from '@/features/ledgers/useLedgerPeriod'
+import LedgerRange from './LedgerRange'
 import LedgerPeriodPicker from './LedgerPeriodPicker'
 
 interface JournalRow {
@@ -30,8 +31,9 @@ function fmt(n: number | string): string {
 }
 
 export default function JournalLedger() {
-  const { periodId } = useCurrentPeriod()
-  const { dateFrom, dateTo, setDateFrom, setDateTo } = usePeriodDateRange(periodId)
+  const scope = useLedgerPeriod()
+  const { periodId } = scope
+  const { dateFrom, dateTo, setDateFrom, setDateTo, clearDates } = usePeriodDateRange(periodId)
 
   const { data, isLoading, isError } = useQuery<JournalData>({
     queryKey: ['journal', periodId, dateFrom, dateTo],
@@ -42,8 +44,13 @@ export default function JournalLedger() {
       const { data } = await api.get<JournalData>('/reports/journal', { params })
       return data
     },
-    enabled: !!periodId,
+    enabled: !scope.range && !!periodId,
   })
+
+  if (scope.range && scope.currentPeriod) {
+    return <LedgerRange mode="journal" periods={scope.periods} initial={scope.currentPeriod}
+      onMonth={id => { clearDates(); scope.selectPeriod(id) }} onBack={() => scope.setRange(false)} />
+  }
 
   return (
     <div className="p-6 max-w-7xl mx-auto">
@@ -60,7 +67,7 @@ export default function JournalLedger() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <LedgerPeriodPicker />
+          <LedgerPeriodPicker {...scope.picker} onRange={() => scope.setRange(true)} />
           <input
             type="date"
             value={dateFrom}

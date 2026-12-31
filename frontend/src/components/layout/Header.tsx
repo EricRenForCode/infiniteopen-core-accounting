@@ -7,13 +7,14 @@ import { formatPeriod } from '@/lib/utils'
 import { Calendar, Menu, User } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { HelpMenu } from './HelpMenu'
+import { WorkingPeriodPicker } from './WorkingPeriodPicker'
 
 interface HeaderProps {
   className?: string
 }
 
 export function Header({ className }: HeaderProps) {
-  const { periods, periodId, selectPeriod, provisional, isLoading, isError } = useCurrentPeriod()
+  const { periods, currentPeriod, periodId, selectPeriod, provisional, isLoading, isError } = useCurrentPeriod()
   const { user } = useUserStore()
   const { sidebarOpen, toggleSidebar } = useAppStore()
 
@@ -48,26 +49,30 @@ export function Header({ className }: HeaderProps) {
             前期未结，期初余额暂定
           </span>
         )}
-        <label className="flex items-center gap-2 px-1 py-1.5 rounded-md border bg-gray-50 text-xs sm:px-3 sm:text-sm">
-          <Calendar size={14} className="hidden sm:block text-muted-foreground" />
-          <span className="hidden lg:inline text-muted-foreground">工作期间</span>
-          <select
-            aria-label="工作期间"
-            className="font-medium bg-transparent"
-            disabled={!periods.length}
-            value={periodId}
-            onChange={event => selectPeriod(event.target.value)}
-          >
-            {!periods.length && <option value="">
-              {isLoading ? '加载中…' : isError ? '期间加载失败' : '暂无会计期间'}
-            </option>}
-            {periods.map(period => (
-              <option key={period.id} value={period.id}>
-                {formatPeriod(period.year, period.month)}{period.status === 'closed' ? '（已结账）' : ''}
-              </option>
-            ))}
-          </select>
-        </label>
+        {currentPeriod && periods.some(p => p.year !== currentPeriod.year) ? (
+          <WorkingPeriodPicker periods={periods} current={currentPeriod} onSelect={selectPeriod} />
+        ) : (
+          <label className="flex items-center gap-2 px-1 py-1.5 rounded-md border bg-gray-50 text-xs sm:px-3 sm:text-sm">
+            <Calendar size={14} className="hidden sm:block text-muted-foreground" />
+            <span className="hidden lg:inline text-muted-foreground">工作期间</span>
+            <select
+              aria-label="工作期间"
+              className="font-medium bg-transparent"
+              disabled={!periods.length}
+              value={periodId}
+              onChange={event => selectPeriod(event.target.value)}
+            >
+              {!periods.length && <option value="">
+                {isLoading ? '加载中…' : isError ? '期间加载失败' : '暂无会计期间'}
+              </option>}
+              {periods.map(period => (
+                <option key={period.id} value={period.id}>
+                  {formatPeriod(period.year, period.month)}{period.status === 'closed' ? '（已结账）' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         <HelpMenu />
 

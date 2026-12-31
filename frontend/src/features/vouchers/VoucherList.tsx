@@ -3,7 +3,9 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import api from '@/lib/api'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { periodDates } from '@/lib/periodDates'
 import type { Period } from '@/types/period'
+import { PeriodYearOptions } from '@/components/layout/PeriodYearOptions'
 import { DataTable, type ColumnDef } from '@/components/DataTable/DataTable'
 import { DataTablePagination } from '@/components/DataTable/DataTablePagination'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -27,15 +29,31 @@ function getFirstSummary(entries: VoucherItem['entries']): string {
   return summary.length > 30 ? summary.slice(0, 30) + '...' : summary
 }
 
+function rangeIssue(period: Period | undefined, periods: Period[], from: string, to: string) {
+  if (from && to && from > to) return '开始日期不能晚于结束日期'
+  if (period) {
+    const { min, max } = periodDates(period)
+    if ([from, to].some(d => d && (d < min || d > max))) {
+      return '日期超出工作期间，请选择全部期间或指定年度'
+    }
+  } else if (from && to) {
+    const year = from.slice(0, 4)
+    if (year === to.slice(0, 4) && !periods.some(p => p.year === Number(year))) {
+      return year + ' 年无会计期间'
+    }
+  }
+  return ''
+}
+
 export default function VoucherList() {
-  const { currentPeriod, isLoading, isError } = useCurrentPeriod()
+  const { currentPeriod, periods, isLoading, isError } = useCurrentPeriod()
   if (!currentPeriod) {
     return <p className="p-6">{isLoading ? '加载中…' : isError ? '期间加载失败，请刷新后重试' : '暂无会计期间'}</p>
   }
-  return <VoucherResults key={currentPeriod.id} period={currentPeriod} />
+  return <VoucherResults key={currentPeriod.id} period={currentPeriod} periods={periods} />
 }
 
-function VoucherResults({ period }: { period: Period }) {
+function VoucherResults({ period, periods }: { period: Period; periods: Period[] }) {
   const [allPeriods, setAllPeriods] = useState(false)
   const periodId = allPeriods ? '' : period.id
   const navigate = useNavigate()
@@ -49,6 +67,13 @@ function VoucherResults({ period }: { period: Period }) {
   )
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
+  // A year is a date shortcut, never a change to the global working month.
+  const year = dateFrom.slice(0, 4)
+  const annual = allPeriods && dateFrom === year + '-01-01' && dateTo === year + '-12-31'
+  const yearMonths = annual ? periods.filter(p => p.year === Number(year)).length : 0
+  const customDates = allPeriods && !yearMonths && !!(dateFrom || dateTo)
+  const scope = periodId || (yearMonths ? year : customDates ? 'custom' : '')
+  const rangeError = rangeIssue(allPeriods ? undefined : period, periods, dateFrom, dateTo)
   const [sort, setSort] = useState('date')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -66,7 +91,8 @@ function VoucherResults({ period }: { period: Period }) {
   if (dateFrom) filters.date_from = dateFrom
   if (dateTo) filters.date_to = dateTo
 
-  const { data, isLoading, isError, isFetching, refetch } = useQuery({
+  const { data: results, isLoading, isError, isFetching, refetch } = useQuery({
+    enabled: !rangeError,
     staleTime: 0,
     queryKey: ['vouchers', periodId, page, pageSize, keyword, statusFilter, dateFrom, dateTo, sort, sortOrder],
     queryFn: async () => {
@@ -76,18 +102,21 @@ function VoucherResults({ period }: { period: Period }) {
     },
   })
 
-  function changeScope(all: boolean) {
-    setAllPeriods(all)
+  const data = rangeError ? undefined : results
+
+  function changeScope(value: string) {
+    const selectedYear = value && value !== period.id ? value : ''
+    setAllPeriods(value !== period.id)
+    setDateFrom(selectedYear ? selectedYear + '-01-01' : '')
+    setDateTo(selectedYear ? selectedYear + '-12-31' : '')
     setPage(1)
     clearSelection()
   }
 
   function clearFilters() {
-    changeScope(false)
+    changeScope(period.id)
     setKeyword('')
     setStatusFilter('')
-    setDateFrom('')
-    setDateTo('')
   }
 
   const hasFilters = allPeriods || keyword || statusFilter || dateFrom || dateTo
@@ -149,7 +178,7 @@ function VoucherResults({ period }: { period: Period }) {
         const debit = (item.entries ?? []).reduce((sum, e) => sum + fen(e.debit_amount), 0n)
         return (
           <span className="text-sm font-mono">
-            {debit > 0n ? yuan(debit) : ''}
+            {debit !== 0n ? yuan(debit) : ''}
           </span>
         )
       },
@@ -163,7 +192,7 @@ function VoucherResults({ period }: { period: Period }) {
         const credit = (item.entries ?? []).reduce((sum, e) => sum + fen(e.credit_amount), 0n)
         return (
           <span className="text-sm font-mono">
-            {credit > 0n ? yuan(credit) : ''}
+            {credit !== 0n ? yuan(credit) : ''}
           </span>
         )
       },
@@ -243,11 +272,13 @@ function VoucherResults({ period }: { period: Period }) {
         <label className="text-xs font-medium text-muted-foreground">
           查询范围
           <select
-            value={periodId}
-            onChange={e => changeScope(!e.target.value)}
+            value={scope}
+            onChange={e => changeScope(e.target.value)}
             className="mt-1 block rounded-md border px-2.5 py-1.5 bg-background text-foreground"
           >
             <option value={period.id}>工作期间 · {period.year}年{period.month}月</option>
+            <PeriodYearOptions periods={periods} shortcutYear={period.year} />
+            {customDates && <option value="custom" disabled>自定义日期</option>}
             <option value="">全部期间</option>
           </select>
         </label>
@@ -279,8 +310,9 @@ function VoucherResults({ period }: { period: Period }) {
           </select>
         </div>
         <div>
-          <label className="block text-xs font-medium mb-1 text-muted-foreground">开始日期</label>
+          <label htmlFor="voucher-date-from" className="block text-xs font-medium mb-1 text-muted-foreground">开始日期</label>
           <input
+            id="voucher-date-from"
             type="date"
             value={dateFrom}
             onChange={(e) => { clearSelection(); setDateFrom(e.target.value); setPage(1) }}
@@ -288,8 +320,9 @@ function VoucherResults({ period }: { period: Period }) {
           />
         </div>
         <div>
-          <label className="block text-xs font-medium mb-1 text-muted-foreground">结束日期</label>
+          <label htmlFor="voucher-date-to" className="block text-xs font-medium mb-1 text-muted-foreground">结束日期</label>
           <input
+            id="voucher-date-to"
             type="date"
             value={dateTo}
             onChange={(e) => { clearSelection(); setDateTo(e.target.value); setPage(1) }}
@@ -314,6 +347,14 @@ function VoucherResults({ period }: { period: Period }) {
       </div>
 
       {/* Table */}
+      {rangeError ? (
+        <p role="alert" className="mb-3 text-sm text-amber-800">{rangeError}</p>
+      ) : allPeriods && (
+        <p role="status" className="mb-3 text-sm text-muted-foreground">
+          {yearMonths > 0 && yearMonths < 12 && `${year} 年仅有 ${yearMonths} 个会计期间。`}
+          录入凭证仍使用工作期间 {period.year}年{period.month}月。
+        </p>
+      )}
       <DataTable
         columns={columns}
         data={data?.items || []}

@@ -47,7 +47,7 @@ afterEach(() => {
   useAppStore.setState({ periodSelection: null })
 })
 
-it('keeps dashboard, ledgers, reports, closing and voucher entry on the same month', async () => {
+it('follows the work month until a local ledger lookup, without changing the voucher date', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(() => new Promise(() => {}))
   const post = vi.spyOn(api, 'post')
   show(<><DashboardPage /><GeneralLedger /><IncomeStatement /><PeriodClose /><VoucherForm /></>)
@@ -71,7 +71,10 @@ it('keeps dashboard, ledgers, reports, closing and voucher entry on the same mon
   expect(screen.getByText(/前期未结/)).toBeInTheDocument()
   fireEvent.change(date, { target: { value: '2026-07-16' } })
   fireEvent.change(ledger, { target: { value: 'jun' } })
-  expect(work).toHaveValue('jun')
+  expect(ledger).toHaveValue('jun')
+  expect(work).toHaveValue('jul')
+  expect(date).toHaveValue('2026-07-16')
+  fireEvent.change(work, { target: { value: 'jun' } })
   expect(date).toHaveValue('2026-07-16')
   expect(screen.getByText(/2026-06-01 至 2026-06-30/)).toBeInTheDocument()
   fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true })

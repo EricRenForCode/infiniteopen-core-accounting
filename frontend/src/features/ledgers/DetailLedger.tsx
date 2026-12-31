@@ -3,7 +3,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
-import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { useLedgerPeriod } from '@/features/ledgers/useLedgerPeriod'
+import LedgerRange from './LedgerRange'
 import LedgerPeriodPicker from './LedgerPeriodPicker'
 
 interface DetailLedgerRow {
@@ -39,8 +40,9 @@ function fmt(n: number | string): string {
 }
 
 export default function DetailLedger() {
-  const { periodId } = useCurrentPeriod()
-  const { dateFrom, dateTo, setDateFrom, setDateTo } = usePeriodDateRange(periodId)
+  const scope = useLedgerPeriod()
+  const { periodId } = scope
+  const { dateFrom, dateTo, setDateFrom, setDateTo, clearDates } = usePeriodDateRange(periodId)
   const [account, setAccount] = useState<SelectedAccount | null>(null)
 
   const accountId = account?.id || ''
@@ -57,7 +59,7 @@ export default function DetailLedger() {
       )
       return data
     },
-    enabled: !!periodId && !!accountId,
+    enabled: !scope.range && !!periodId && !!accountId,
   })
 
   const errorMessage = (() => {
@@ -65,6 +67,11 @@ export default function DetailLedger() {
     const err = error as { response?: { data?: { detail?: string } } }
     return err?.response?.data?.detail || '加载明细账失败'
   })()
+
+  if (scope.range && scope.currentPeriod) {
+    return <LedgerRange mode="detail" periods={scope.periods} initial={scope.currentPeriod}
+      onMonth={id => { clearDates(); scope.selectPeriod(id) }} onBack={() => scope.setRange(false)} account={account} setAccount={setAccount} />
+  }
 
   return (
     <div className="p-6 max-w-6xl mx-auto">
@@ -80,12 +87,13 @@ export default function DetailLedger() {
         <div className="flex items-center gap-3 flex-wrap">
           <div className="w-56">
             <AccountPicker
+              includeDisabled
               value={account?.id}
               onChange={setAccount}
               placeholder="选择科目..."
             />
           </div>
-          <LedgerPeriodPicker />
+          <LedgerPeriodPicker {...scope.picker} onRange={() => scope.setRange(true)} />
           <input
             type="date"
             value={dateFrom}

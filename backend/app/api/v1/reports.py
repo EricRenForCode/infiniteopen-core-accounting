@@ -1,6 +1,7 @@
 """Reports and financial statements routes (§3.6, §3.7).
 
 Reports (§3.6):
+  GET /reports/ledger-range               — 跨期账簿查询
   GET /reports/trial-balance              — 科目余额表
   GET /reports/general-ledger             — 总账
   GET /reports/detail-ledger/{account_id} — 三栏明细账
@@ -49,6 +50,7 @@ from app.schemas.report import (
 )
 from app.services.account_structure import ensure_statement_types
 from app.services.carry_review import is_profit_account
+from app.services.ledger_range import LedgerMode, LedgerRange, ledger_range
 from app.services.ledger_scope import balance_direction, ledger_scope
 
 report_router = APIRouter()
@@ -63,6 +65,23 @@ def _content_disposition_attachment(filename: str) -> str:
 
 
 # ── Reports (§3.6) ────────────────────────────────────────────
+
+
+@report_router.get("/ledger-range", response_model=LedgerRange)
+async def get_ledger_range(
+    from_period_id: UUID,
+    to_period_id: UUID,
+    mode: LedgerMode,
+    account_id: UUID | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> LedgerRange:
+    """跨期查询科目余额、总账、明细账或序时账，余额借正贷负。"""
+    permission = "report:read" if mode == "balance" else "ledger:read"
+    await require_permission(permission)(current_user)
+    return await ledger_range(db, from_period_id, to_period_id, mode, account_id, page, page_size)
 
 
 @report_router.get("/trial-balance", response_model=TrialBalanceResponse)

@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import api from '@/lib/api'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
-import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
+import { useLedgerPeriod } from '@/features/ledgers/useLedgerPeriod'
+import LedgerRange from './LedgerRange'
 import LedgerPeriodPicker from './LedgerPeriodPicker'
 
 interface GeneralLedgerRow {
@@ -40,7 +41,8 @@ function num(n: number | string): number {
 }
 
 export default function GeneralLedger() {
-  const { periodId } = useCurrentPeriod()
+  const scope = useLedgerPeriod()
+  const { periodId } = scope
   const [account, setAccount] = useState<SelectedAccount | null>(null)
 
   const accountId = account?.id || ''
@@ -53,7 +55,7 @@ export default function GeneralLedger() {
       })
       return data
     },
-    enabled: !!periodId && !!accountId,
+    enabled: !scope.range && !!periodId && !!accountId,
   })
 
   const errorMessage = (() => {
@@ -70,6 +72,11 @@ export default function GeneralLedger() {
 
   const openingAbs = data ? Math.abs(num(data.opening_balance)) : 0
 
+  if (scope.range && scope.currentPeriod) {
+    return <LedgerRange mode="general" periods={scope.periods} initial={scope.currentPeriod}
+      onMonth={scope.selectPeriod} onBack={() => scope.setRange(false)} account={account} setAccount={setAccount} />
+  }
+
   return (
     <div className="p-6 max-w-6xl mx-auto">
       {/* Header */}
@@ -84,12 +91,13 @@ export default function GeneralLedger() {
         <div className="flex flex-wrap items-center gap-3">
           <div className="w-64">
             <AccountPicker
+              includeDisabled
               value={account?.id}
               onChange={setAccount}
               placeholder="选择科目..."
             />
           </div>
-          <LedgerPeriodPicker />
+          <LedgerPeriodPicker {...scope.picker} onRange={() => scope.setRange(true)} />
         </div>
       </div>
 
