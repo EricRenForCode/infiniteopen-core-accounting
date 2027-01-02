@@ -1,6 +1,7 @@
 import { usePeriodDateRange } from '@/hooks/usePeriodDateRange'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import api from '@/lib/api'
 import { AccountPicker, type SelectedAccount } from '@/components/AccountPicker'
 import { useLedgerPeriod } from '@/features/ledgers/useLedgerPeriod'
@@ -9,6 +10,7 @@ import LedgerPeriodPicker from './LedgerPeriodPicker'
 
 interface DetailLedgerRow {
   date: string
+  voucher_id?: string
   voucher_no: string
   account_code: string
   summary: string
@@ -39,11 +41,18 @@ function fmt(n: number | string): string {
   })
 }
 
-export default function DetailLedger() {
-  const scope = useLedgerPeriod()
+interface Props {
+  initialAccountId?: string
+  initialPeriodId?: string
+}
+
+export default function DetailLedger({ initialAccountId, initialPeriodId }: Props) {
+  const scope = useLedgerPeriod(initialPeriodId)
   const { periodId } = scope
   const { dateFrom, dateTo, setDateFrom, setDateTo, clearDates } = usePeriodDateRange(periodId)
-  const [account, setAccount] = useState<SelectedAccount | null>(null)
+  const [account, setAccount] = useState<Pick<SelectedAccount, 'id'> | null>(
+    initialAccountId ? { id: initialAccountId } : null,
+  )
 
   const accountId = account?.id || ''
 
@@ -67,6 +76,16 @@ export default function DetailLedger() {
     const err = error as { response?: { data?: { detail?: string } } }
     return err?.response?.data?.detail || '加载明细账失败'
   })()
+
+  if (scope.isError) return <p role="alert" className="p-6">期间加载失败，请刷新后重试。</p>
+  if (scope.isLoading) return <p role="status" className="p-6">正在加载期间…</p>
+  if (initialPeriodId && !periodId) {
+    return <div role="alert" className="p-6 text-sm">
+      凭证所属期间不存在。
+      {scope.picker.workId && <button className="ml-2 text-accent hover:underline"
+        onClick={() => scope.selectPeriod(scope.picker.workId)}>返回工作期间</button>}
+    </div>
+  }
 
   if (scope.range && scope.currentPeriod) {
     return <LedgerRange mode="detail" periods={scope.periods} initial={scope.currentPeriod}
@@ -158,9 +177,15 @@ export default function DetailLedger() {
                 {data.rows.map((row, idx) => (
                   <tr key={idx} className="border-b hover:bg-gray-50/50 transition-colors">
                     <td className="px-3 py-2 text-sm whitespace-nowrap">{row.date}</td>
-                    <td className="px-3 py-2 text-sm font-mono text-accent whitespace-nowrap">{row.voucher_no}</td>
+                    <td className="px-3 py-2 text-sm font-mono whitespace-nowrap">
+                      {row.voucher_id ? (
+                        <Link className="text-accent hover:underline" to="/vouchers/$voucherId"
+                          params={{ voucherId: row.voucher_id }} target="_blank" rel="noopener noreferrer"
+                          title="在新标签页查看凭证">{row.voucher_no}</Link>
+                      ) : row.voucher_no}
+                    </td>
                     <td className="px-3 py-2 text-sm max-w-[260px] truncate">
-                      {row.account_code && row.account_code !== account?.code && (
+                      {row.account_code && row.account_code !== data.account.code && (
                         <span className="mr-2 font-mono text-muted-foreground">{row.account_code}</span>
                       )}
                       {row.summary || '-'}

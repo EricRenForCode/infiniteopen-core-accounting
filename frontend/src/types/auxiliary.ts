@@ -8,6 +8,7 @@ export interface AuxEntity {
 
 export interface AuxLedgerRow {
   date: string
+  voucher_id: string
   voucher_no: string
   account_code: string
   account_name: string
@@ -29,6 +30,8 @@ export interface AuxAccountBalance {
 export interface AuxLedgerResponse {
   entity: Pick<AuxEntity, 'id' | 'code' | 'name'>
   aux_type: string
+  warning?: string | null
+  start_period_id: string
   period_id: string
   opening_balance: string
   accounts: AuxAccountBalance[]

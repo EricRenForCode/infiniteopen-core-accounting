@@ -64,7 +64,8 @@ class LedgerRange(BaseModel):
     warning: str | None
 
 
-async def _calendar(db: AsyncSession, start: UUID, end: UUID) -> tuple[list[Period], str | None]:
+async def ledger_calendar(db: AsyncSession, start: UUID, end: UUID) -> tuple[list[Period], str | None]:
+    """Validate a contiguous, inclusive range for the main or auxiliary ledger."""
     calendar = (await db.scalars(select(Period).order_by(Period.year, Period.month))).all()
     positions = {p.id: i for i, p in enumerate(calendar)}
     if start not in positions or end not in positions:
@@ -174,7 +175,7 @@ async def ledger_range(
     db: AsyncSession, from_period_id: UUID, to_period_id: UUID, mode: LedgerMode,
     account_id: UUID | None, page: int, page_size: int,
 ) -> LedgerRange:
-    periods, warning = await _calendar(db, from_period_id, to_period_id)
+    periods, warning = await ledger_calendar(db, from_period_id, to_period_id)
     scope = None
     if mode in ("general", "detail"):
         if account_id is None:

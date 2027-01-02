@@ -18,7 +18,7 @@ type Props = {
   onBack: () => void
 } & ({ mode: 'balance' | 'journal' } | {
   mode: 'general' | 'detail'
-  account: SelectedAccount | null
+  account: Pick<SelectedAccount, 'id'> | null
   setAccount: (account: SelectedAccount) => void
 })
 
@@ -150,7 +150,8 @@ function Entries({ data, page, setPage }: { data: LedgerRangeData; page: number;
         <tbody>{data.entries.map(e => <tr key={e.voucher_id + '-' + e.row_number}>
           <td>{e.date}</td>
           <td className="text-left"><Link className="text-accent hover:underline" to="/vouchers/$voucherId"
-            params={{ voucherId: e.voucher_id }} target="_blank" rel="noopener noreferrer">{e.voucher_no}</Link></td>
+            params={{ voucherId: e.voucher_id }} target="_blank" rel="noopener noreferrer"
+            title="在新标签页查看凭证">{e.voucher_no}</Link></td>
           <td className="text-left">{e.code} {e.name}</td><td className="min-w-44 whitespace-normal break-words text-left">{e.summary}</td>
           <Money value={e.debit} /><Money value={e.credit} />
         </tr>)}</tbody>

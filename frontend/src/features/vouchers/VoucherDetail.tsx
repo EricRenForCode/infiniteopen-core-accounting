@@ -4,7 +4,8 @@ import { DemoVoucherActions } from './DemoVoucherActions'
 import { FormalVoucherActions } from './FormalVoucherActions'
 import { VoucherPrintButton } from './VoucherPrintButton'
 import { fen, yuan } from '@/lib/money'
-import { auxiliaryName } from './auxiliary'
+import { auxiliaryEntity, auxiliaryName } from './auxiliary'
+import { reviewAccess } from '@/features/auxiliary/lookup'
 import { hasReviewDocuments, reviewActionIssues } from './reviewReadiness'
 import { useState } from 'react'
 import { Link, useParams, useNavigate } from '@tanstack/react-router'
@@ -13,7 +14,7 @@ import {
   voucherError, type Voucher,
 } from '@/features/vouchers/useVouchers'
 import VoucherForm from './VoucherForm'
-import { VoucherStatusLabels } from '@/lib/constants'
+import { AuxTypeApiPath, VoucherStatusLabels } from '@/lib/constants'
 import {
   useVoucherDocuments,
   DOC_STATUS_MAP,
@@ -35,7 +36,9 @@ function formatDate(iso: string): string {
   return iso?.slice(0, 10) || '日期缺失'
 }
 
-function EntryRow({ entry }: { entry: VoucherEntry }) {
+function EntryRow({ entry, voucher }: { entry: VoucherEntry; voucher: Voucher }) {
+  const { can } = useUserStore()
+  const origin = { period: voucher.period_id, source: voucher.id }
   const [expanded, setExpanded] = useState(true)
   const hasAux = entry.auxiliaries && entry.auxiliaries.length > 0
 
@@ -47,7 +50,12 @@ function EntryRow({ entry }: { entry: VoucherEntry }) {
         </td>
         <td className="px-3 py-2.5 text-sm">
           <span className="font-mono text-xs text-muted-foreground mr-1.5">{entry.account?.code || '—'}</span>
-          <span>{entry.account?.name || '科目资料缺失'}</span>
+          {entry.account && !isDemo && can('ledger:read') ? (
+            <Link className="text-accent underline-offset-2 hover:underline" title="查看三栏明细账"
+              to="/ledgers/detail" search={{ ...origin, account: entry.account_id }} state={{ fromVoucher: true }}>
+              {entry.account.name}
+            </Link>
+          ) : <span>{entry.account?.name || '科目资料缺失'}</span>}
           <EntryQuantity entry={entry} />
         </td>
         <td className="px-3 py-2.5 text-sm">{entry.summary}</td>
@@ -78,12 +86,24 @@ function EntryRow({ entry }: { entry: VoucherEntry }) {
         <tr key={`${entry.id}-aux`} className="bg-gray-50/50">
           <td colSpan={6} className="px-6 py-2">
             <div className="flex flex-wrap gap-3 text-xs">
-              {entry.auxiliaries.map((aux) => (
-                <span key={aux.id} className="inline-flex items-center gap-1 rounded border px-2 py-1 bg-white">
-                  <span className="text-muted-foreground font-medium">{aux.aux_type}</span>
-                  <span>{auxiliaryName(aux)}</span>
-                </span>
-              ))}
+              {entry.auxiliaries.map(aux => {
+                const entity = auxiliaryEntity(aux)
+                const type = AuxTypeApiPath[aux.aux_type]
+                const { ledger, aging, title } = reviewAccess(type, can)
+                const link = entity?.id && (type === 'departments' || type === 'counterparties') && (ledger || aging)
+                return (
+                  <span key={aux.id} className="inline-flex items-center gap-1 rounded border px-2 py-1 bg-white">
+                    <span className="text-muted-foreground font-medium">{aux.aux_type}</span>
+                    {link ? (
+                      <Link to="/auxiliary/$type/$entityId" params={{ type, entityId: entity.id }}
+                        search={{ ...origin, range: ledger ? 'recent' : 'month' }} state={{ fromVoucher: true }}
+                        className="font-medium text-accent underline-offset-2 hover:underline" title={'查看' + title}>
+                        {auxiliaryName(aux)}
+                      </Link>
+                    ) : <span>{auxiliaryName(aux)}</span>}
+                  </span>
+                )
+              })}
             </div>
           </td>
         </tr>
@@ -151,7 +171,10 @@ function RejectDialog({
   )
 }
 
-export default function VoucherDetail() {
+export default function VoucherDetail({ onBack, backLabel = '返回凭证列表' }: {
+  onBack?: () => void
+  backLabel?: string
+}) {
   const { voucherId } = useParams({ from: '/authenticated/vouchers/$voucherId' })
   const navigate = useNavigate()
   const can = useUserStore((s) => s.can)
@@ -188,11 +211,11 @@ export default function VoucherDetail() {
     return (
       <div className="p-6 max-w-4xl mx-auto">
         <button
-          onClick={() => navigate({ to: '/vouchers' })}
+          onClick={onBack ?? (() => navigate({ to: '/vouchers' }))}
           className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-4"
         >
           <ArrowLeft size={16} />
-          返回凭证列表
+          {backLabel}
         </button>
         <div className="rounded-lg border bg-card p-12 text-center">
           <p className="text-lg text-red-600 font-medium mb-2">凭证加载失败</p>
@@ -249,11 +272,11 @@ export default function VoucherDetail() {
     <div className="p-6 max-w-4xl mx-auto">
       {/* Back nav + Header */}
       <button
-        onClick={() => navigate({ to: '/vouchers' })}
+        onClick={onBack ?? (() => navigate({ to: '/vouchers' }))}
         className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-3"
       >
         <ArrowLeft size={16} />
-        返回凭证列表
+        {backLabel}
       </button>
 
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
@@ -346,7 +369,7 @@ export default function VoucherDetail() {
             </thead>
             <tbody>
               {entries.map((entry) => (
-                <EntryRow key={entry.id} entry={entry} />
+                <EntryRow key={entry.id} entry={entry} voucher={voucher} />
               ))}
             </tbody>
           </table>

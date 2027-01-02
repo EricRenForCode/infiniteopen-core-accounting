@@ -424,6 +424,7 @@ async def detail_ledger(
 
         rows.append(DetailLedgerRow(
             date=voucher.date,
+            voucher_id=voucher.id,
             voucher_no=voucher.voucher_no,
             summary=entry.summary,
             account_code=codes[entry.account_id],

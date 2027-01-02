@@ -181,6 +181,7 @@ class AuxLedgerRow(BaseModel):
     """Row in auxiliary核算明细账."""
 
     date: datetime
+    voucher_id: UUID
     voucher_no: str
     summary: str
     account_code: str
@@ -206,7 +207,9 @@ class AuxLedgerResponse(BaseModel):
 
     aux_type: str
     entity: dict
+    start_period_id: UUID
     period_id: UUID
+    warning: str | None = None
     opening_balance: Decimal
     opening_warning: str | None = None
     accounts: List[AuxAccountBalance]

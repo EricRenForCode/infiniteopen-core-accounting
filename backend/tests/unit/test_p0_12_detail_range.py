@@ -11,6 +11,7 @@ async def test_date_range_carries_earlier_movements_on_both_sides(
 ):
     cash, _, payable = test_accounts
     params = {"period_id": str(test_period.id)}
+    voucher_ids = {}
     for day, amount in ((5, 100), (16, 50), (28, 25)):
         result = await client.post("/api/v1/vouchers", headers=auth_headers, json={
             **params, "date": f"2026-06-{day:02d}", "entries": [
@@ -19,7 +20,8 @@ async def test_date_range_carries_earlier_movements_on_both_sides(
             ],
         })
         assert result.status_code == 201, result.text
-        url = f"/api/v1/vouchers/{result.json()['id']}"
+        voucher_ids[day] = result.json()["id"]
+        url = f"/api/v1/vouchers/{voucher_ids[day]}"
         for action, headers in (("submit", auth_headers), ("audit", auth_headers_user2), ("post", auth_headers)):
             response = await voucher_action(client, f"{url}/{action}", headers=headers)
             assert response.status_code == 200, response.text
@@ -31,7 +33,7 @@ async def test_date_range_carries_earlier_movements_on_both_sides(
         })
         assert response.status_code == 200, response.text
         data = response.json()
-        assert len(data["rows"]) == 1
+        assert [row["voucher_id"] for row in data["rows"]] == [voucher_ids[16]]
         assert data["opening_direction"] == data["closing_direction"] == direction
         assert Decimal(data["opening_balance"]) == 100
         assert Decimal(data[column]) == 50
