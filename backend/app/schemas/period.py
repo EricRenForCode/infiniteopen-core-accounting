@@ -317,7 +317,8 @@ class AIReportInterpretResponse(BaseModel):
 class AIExplainQueryRequest(BaseModel):
     """POST /ai/query/explain request."""
 
-    sql: str = Field(..., min_length=1, max_length=5000)
+    # The server-supplied monthly income CTE alone is just over 5,000 characters.
+    sql: str = Field(..., min_length=1, max_length=10000)
 
 
 class AIExplainQueryResponse(BaseModel):

@@ -53,3 +53,6 @@ backups/*.sql.gz
 
 # Private database, uploads and configuration snapshots
 private-backups/
+
+# Private planning document
+/document/finance-agent-plan.md
