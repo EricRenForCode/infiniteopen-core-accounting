@@ -1,12 +1,13 @@
 """AI Natural Language → SQL Query with security measures (§4, §3.12)."""
 
 import json
+import re
 import time
 import uuid as _uuid
 from datetime import date
 
 import sqlparse
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,6 +76,7 @@ def get_db_schema_summary() -> str:
     """Build a concise schema summary for the LLM prompt."""
     return """
 Tables (PostgreSQL):
+- monthly_income (year, month, revenue, net_profit) — supplied by the server, one row per accounting month
 - accounts (id, code, name, parent_id, level, type, dc_type, is_cash, aux_types, is_quantity, is_enabled)
 - vouchers (id, voucher_no, date, period_id, attachments, status, creator_id, auditor_id, posted_at, source, deleted_at)
 - voucher_entries (id, voucher_id, account_id, row_number, summary, debit_amount, credit_amount, quantity, price)
@@ -96,10 +98,33 @@ Tables (PostgreSQL):
 - refresh_tokens (id, user_id, token_hash, expires_at, revoked_at)
 
 All monetary amounts are NUMERIC(18,2). All IDs are UUID.
+accounts.type values: asset, liability, equity, revenue, expense (not profit_loss).
+accounts.dc_type values: D (debit-normal), C (credit-normal).
+Always use monthly_income.net_profit for net profit (净利润) and monthly_income.revenue for operating revenue (营业收入).
+These match the income statement: expenses already reduce profit and P&L closing entries and their reversals are excluded.
+Never calculate these totals from vouchers, raw balances or account codes. Do not define monthly_income yourself.
+Example for April 2026: SELECT revenue AS "营业收入", net_profit AS "净利润" FROM monthly_income WHERE year = 2026 AND month = 4 LIMIT 1
+For a quarter, year or range, SUM(net_profit) across the requested months. Use year AND month when selecting a single month.
+For ledger detail include status IN ('posted', 'reversed') AND deleted_at IS NULL so reversals offset the original.
 voucher_entries.debit_amount and credit_amount are XOR (exactly one > 0 per row).
 vouchers.deleted_at IS NULL means the voucher is active (not soft-deleted).
-vouchers.status values: draft, audited, posted, reversed.
+vouchers.status values: draft, submitted, rejected, audited, posted, reversed.
 """
+
+
+def _uses_monthly_income(question: str, sql: str) -> bool:
+    """Reject ad hoc profit sums that can include closing entries."""
+    identifiers = {
+        value.strip('"').casefold()
+        for kind, value in sqlparse.lexer.tokenize(sql)
+        if kind in sqlparse.tokens.Name or kind is sqlparse.tokens.String.Symbol
+    }
+    asks_profit = re.search(r"净利润|\bnet[\s_]+(?:profit|income)\b", question, re.I)
+    if asks_profit or identifiers & {"net_profit", "净利润"}:
+        uses_profit = {"monthly_income", "net_profit"} <= identifiers
+        if not uses_profit or identifiers & {"voucher_entries", "account_balances"}:
+            raise AIInvalidResponseError("净利润须使用利润表的 monthly_income.net_profit，请重新提问")
+    return "monthly_income" in identifiers
 
 
 CONVERSATION_TTL = 1800  # 30 min sliding window per conversation
@@ -182,13 +207,23 @@ Instructions:
 
     # 4. Validate SQL (CRITICAL SECURITY)
     sql = validate_readonly_sql(sql)
+    if _uses_monthly_income(question, sql):
+        from app.api.v1.reports import monthly_income
+
+        # A comparison may have its own WITH clause. Nest it inside the report query.
+        query = text(sql.removesuffix(";")).columns().subquery()
+        statement = select("*").select_from(query).add_cte(monthly_income())
+        display_sql = str(statement.compile(ai_db.get_bind(), compile_kwargs={"literal_binds": True}))
+    else:
+        statement = text(sql)
+        display_sql = sql
 
     # 5. Execute on ai_readonly DB. LLM-generated SQL can always fail at
     # runtime (bad column, dialect mismatch, timeout) — surface a clean
     # AI error instead of an unhandled 500.
     start_time = time.monotonic()
     try:
-        result = await ai_db.execute(text(sql))
+        result = await ai_db.execute(statement)
     except SQLAlchemyError as e:
         # Leave the session clean — a failed statement otherwise poisons
         # the connection's transaction for subsequent requests.
@@ -202,12 +237,13 @@ Instructions:
     rows_data = [list(row) for row in result.fetchall()]
 
     conv_id = conversation_id or _uuid.uuid4()
+    # Keep the model's short query in history, but show the executable SQL to the user.
     await _store_conversation(conv_id, history, question, sql)
 
     return AIQueryResponse(
         conversation_id=conv_id,
         question=question,
-        sql=sql,
+        sql=display_sql,
         columns=columns,
         rows=rows_data,
         row_count=len(rows_data),

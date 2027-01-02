@@ -23,7 +23,7 @@ from decimal import Decimal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import CTE
 
@@ -1035,7 +1035,7 @@ _INCOME_SECTIONS = {
 }
 
 
-def _income_closings(period_ids: set[UUID], december_ids: set[UUID]):
+def _income_closings(period_ids: set[UUID] | Select, december_ids: set[UUID] | Select):
     """Identify pure P&L transfers to 本年利润 and their posted reversals."""
     from app.models.account import Account
     from app.models.period import CarryForward
@@ -1066,7 +1066,7 @@ def _income_closings(period_ids: set[UUID], december_ids: set[UUID]):
         .exists()
     )
     exclusive = ~has_line(~(pnl | profit))
-    if december_ids:
+    if isinstance(december_ids, Select) or december_ids:
         from sqlalchemy import case, func
 
         # A December voucher may include both P&L -> 4103 and 4103 -> 4104.
@@ -1115,7 +1115,7 @@ def _income_closings(period_ids: set[UUID], december_ids: set[UUID]):
     )
 
 
-def _income_activity(period_ids: set[UUID], december_ids: set[UUID]):
+def _income_activity(period_ids: set[UUID] | Select, december_ids: set[UUID] | Select):
     """Signed monthly activity, excluding only profit-closing adjustments."""
     from sqlalchemy import case, func
     from app.models.account import Account
@@ -1146,7 +1146,7 @@ def _income_activity(period_ids: set[UUID], december_ids: set[UUID]):
     net = AccountBalance.current_credit - AccountBalance.current_debit
     return (
         select(
-            func.coalesce(groups.c.line, Account.code), Account.type, AccountBalance.period_id,
+            func.coalesce(groups.c.line, Account.code).label("code"), Account.type, AccountBalance.period_id,
             (net - func.coalesce(adjustments.c.net, 0)).label("amount"),
         )
         .select_from(Account)
@@ -1158,6 +1158,27 @@ def _income_activity(period_ids: set[UUID], december_ids: set[UUID]):
             & (adjustments.c.period_id == AccountBalance.period_id),
         )
         .where(Account.type.in_(("revenue", "expense")), AccountBalance.period_id.in_(period_ids))
+    )
+
+
+def monthly_income() -> CTE:
+    """One row per ledger month for read-only queries, including months without activity."""
+    from sqlalchemy import func
+    from app.models.period import Period
+
+    activity = _income_activity(
+        select(Period.id), select(Period.id).where(Period.month == 12),
+    ).subquery()
+    operating = func.substr(activity.c.code, 1, 4).in_(_INCOME_SECTIONS["一、营业收入"])
+    return (
+        select(
+            Period.year, Period.month,
+            func.coalesce(func.sum(activity.c.amount).filter(operating), 0).label("revenue"),
+            func.coalesce(func.sum(activity.c.amount), 0).label("net_profit"),
+        )
+        .outerjoin(activity, activity.c.period_id == Period.id)
+        .group_by(Period.year, Period.month)
+        .cte("monthly_income")
     )
 
 
