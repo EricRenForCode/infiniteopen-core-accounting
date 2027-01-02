@@ -27,7 +27,7 @@ docker volume ls
 git fetch origin master
 target=$(git rev-parse FETCH_HEAD)
 git log --oneline HEAD.."$target"
-git diff HEAD "$target" -- docker-compose.prod.yml scripts/install.sh backups/backup.sh backend/alembic/versions
+git diff HEAD "$target" -- VERSION docker-compose.prod.yml .dockerignore backend/Dockerfile backend/Dockerfile.dockerignore deploy/nginx/Dockerfile scripts/install.sh backups/backup.sh backend/alembic/versions
 git merge-base --is-ancestor HEAD "$target"
 ```
 

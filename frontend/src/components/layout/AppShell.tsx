@@ -1,4 +1,5 @@
 import { isDemo } from '@/demo/mode'
+import { VERSION_LABEL } from '@/lib/constants'
 import { DemoBar, DemoWorkspace } from '@/demo/DemoBar'
 import { PeriodReviewReturn } from '@/features/period/PeriodChecklist'
 import { Outlet } from '@tanstack/react-router'
@@ -37,7 +38,7 @@ export function AppShell() {
       {/* Status Bar */}
       <footer className="flex items-center justify-between h-6 px-4 border-t bg-gray-50 text-xs text-muted-foreground">
         <span>{isDemo ? '演示账套 · 仅当前标签页' : '在线'}</span>
-        <span>CoreAccounting v1.0</span>
+        <span>CoreAccounting {VERSION_LABEL}</span>
         <span>{new Date().toLocaleDateString('zh-CN')}</span>
       </footer>
     </div>

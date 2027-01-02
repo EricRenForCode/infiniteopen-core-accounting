@@ -3,6 +3,8 @@
 Integration tests for Auth API — §3.2.
 """
 
+from pathlib import Path
+
 import pytest
 from httpx import AsyncClient
 
@@ -61,6 +63,10 @@ async def test_health_check(client: AsyncClient):
     assert resp.status_code == 200
     data = resp.json()
     assert "status" in data
+    release = (Path(__file__).resolve().parents[3] / "VERSION").read_text().strip()
+    assert data["version"] == release
+    assert (await client.get("/")).json()["version"] == release
+    assert (await client.get("/openapi.json")).json()["info"]["version"] == release
 
 
 @pytest.mark.asyncio

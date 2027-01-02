@@ -45,28 +45,49 @@ function rangeIssue(period: Period | undefined, periods: Period[], from: string,
   return ''
 }
 
-export default function VoucherList() {
+export interface VoucherListFilters {
+  userId: string
+  workPeriodId: string
+  allPeriods: boolean
+  page: number
+  pageSize: number
+  keyword: string
+  statusFilter: string
+  dateFrom: string
+  dateTo: string
+  sort: string
+  sortOrder: 'asc' | 'desc'
+}
+
+interface ListProps {
+  saved?: VoucherListFilters
+  remember?: (filters: VoucherListFilters) => void
+}
+
+export default function VoucherList({ saved, remember }: ListProps) {
+  const userId = useUserStore(s => s.user?.id)
   const { currentPeriod, periods, isLoading, isError } = useCurrentPeriod()
   if (!currentPeriod) {
     return <p className="p-6">{isLoading ? '加载中…' : isError ? '期间加载失败，请刷新后重试' : '暂无会计期间'}</p>
   }
-  return <VoucherResults key={currentPeriod.id} period={currentPeriod} periods={periods} />
+  const restore = saved && saved.userId === userId && saved.workPeriodId === currentPeriod.id
+  return <VoucherResults key={userId + ':' + currentPeriod.id} period={currentPeriod} periods={periods}
+    saved={restore ? saved : undefined} remember={remember} />
 }
 
-function VoucherResults({ period, periods }: { period: Period; periods: Period[] }) {
-  const [allPeriods, setAllPeriods] = useState(false)
+function VoucherResults({ period, periods, saved, remember }: ListProps & { period: Period; periods: Period[] }) {
+  const [allPeriods, setAllPeriods] = useState(saved?.allPeriods ?? false)
   const periodId = allPeriods ? '' : period.id
   const navigate = useNavigate()
   const { can, user } = useUserStore()
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
-  const [keyword, setKeyword] = useState('')
+  const [page, setPage] = useState(saved?.page ?? 1)
+  const [pageSize, setPageSize] = useState(saved?.pageSize ?? 20)
+  const [keyword, setKeyword] = useState(saved?.keyword ?? '')
   const search = useSearch({ strict: false }) as { status?: string }
-  const [statusFilter, setStatusFilter] = useState(() =>
-    search.status && Object.hasOwn(VoucherStatusLabels, search.status) ? search.status : '',
-  )
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
+  const [statusFilter, setStatusFilter] = useState(() => saved?.statusFilter ??
+    (search.status && Object.hasOwn(VoucherStatusLabels, search.status) ? search.status : ''))
+  const [dateFrom, setDateFrom] = useState(saved?.dateFrom ?? '')
+  const [dateTo, setDateTo] = useState(saved?.dateTo ?? '')
   // A year is a date shortcut, never a change to the global working month.
   const year = dateFrom.slice(0, 4)
   const annual = allPeriods && dateFrom === year + '-01-01' && dateTo === year + '-12-31'
@@ -74,13 +95,20 @@ function VoucherResults({ period, periods }: { period: Period; periods: Period[]
   const customDates = allPeriods && !yearMonths && !!(dateFrom || dateTo)
   const scope = periodId || (yearMonths ? year : customDates ? 'custom' : '')
   const rangeError = rangeIssue(allPeriods ? undefined : period, periods, dateFrom, dateTo)
-  const [sort, setSort] = useState('date')
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
+  const [sort, setSort] = useState(saved?.sort ?? 'date')
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(saved?.sortOrder ?? 'desc')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [batch, setBatch] = useState<Batch | null>(null)
   const clearSelection = () => {
     setSelectedIds([])
     setBatch(null)
+  }
+
+  function rememberFilters() {
+    if (user) remember?.({
+      userId: user.id, workPeriodId: period.id, allPeriods, page, pageSize,
+      keyword, statusFilter, dateFrom, dateTo, sort, sortOrder,
+    })
   }
 
   // Only the list paginates. The workbook uses this same scope and sorting.
@@ -146,6 +174,11 @@ function VoucherResults({ period, periods }: { period: Period; periods: Period[]
         <Link
           to="/vouchers/$voucherId"
           params={{ voucherId: item.id }}
+          state={{ fromVoucherList: true }}
+          onClick={event => {
+            event.stopPropagation()
+            rememberFilters()
+          }}
           className="block break-all font-mono text-sm text-accent hover:underline"
         >
           {item.voucher_no}
@@ -371,7 +404,10 @@ function VoucherResults({ period, periods }: { period: Period; periods: Period[]
         selectedRows={selectedIds}
         onSelectionChange={setSelectedIds}
         getId={(row) => row.id}
-        onRowClick={(row) => { navigate({ to: '/vouchers/$voucherId', params: { voucherId: row.id } }) }}
+        onRowClick={row => {
+          rememberFilters()
+          navigate({ to: '/vouchers/$voucherId', params: { voucherId: row.id }, state: { fromVoucherList: true } })
+        }}
         footer={
           <DataTablePagination
             page={page}

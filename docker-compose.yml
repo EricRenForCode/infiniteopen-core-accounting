@@ -43,8 +43,8 @@ services:
   # ── Backend (FastAPI) ──────────────────────────────────
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     ports:
       - "8000:8000"
     env_file:
@@ -59,6 +59,7 @@ services:
       - REDIS_URL=redis://redis:6379/0
     volumes:
       - ./backend:/app
+      - ./VERSION:/VERSION:ro
     command: >
       uvicorn app.main:app
       --host 0.0.0.0
@@ -68,12 +69,17 @@ services:
   # ── Frontend (Vite dev server) ─────────────────────────
   frontend:
     build:
-      context: ./frontend
+      context: .
+      dockerfile: deploy/nginx/Dockerfile
+      target: frontend-dev
     ports:
       - "5173:5173"
     volumes:
-      - ./frontend:/app
-      - /app/node_modules
+      - ./frontend:/src
+      - ./VERSION:/VERSION:ro
+      - /src/node_modules
+    environment:
+      DEV_API_TARGET: http://backend:8000
     depends_on:
       - backend
     command: pnpm dev --host 0.0.0.0
@@ -83,8 +89,8 @@ services:
   # ── Celery Worker ──────────────────────────────────────
   celery-worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     env_file:
       - ./backend/.env
     depends_on:
@@ -97,6 +103,7 @@ services:
       - REDIS_URL=redis://redis:6379/0
     volumes:
       - ./backend/uploads:/app/uploads:ro
+      - ./VERSION:/VERSION:ro
     command: >
       celery -A app.tasks worker
       --beat --schedule=/tmp/ca-beat

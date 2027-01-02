@@ -55,6 +55,7 @@ export interface GeneralLedgerResponse {
 
 export interface DetailLedgerRow {
   date: string
+  voucher_id?: string
   voucher_no: string
   summary: string
   debit: string

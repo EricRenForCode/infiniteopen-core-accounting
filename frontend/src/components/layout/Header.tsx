@@ -1,4 +1,5 @@
 import { isDemo } from '@/demo/mode'
+import { VERSION_LABEL } from '@/lib/constants'
 import { DemoRole } from '@/demo/DemoBar'
 import { useAppStore } from '@/stores/appStore'
 import { useCurrentPeriod } from '@/hooks/useCurrentPeriod'
@@ -37,7 +38,7 @@ export function Header({ className }: HeaderProps) {
           <span className="text-accent">Core</span><span className="max-sm:sr-only">Accounting</span>
         </h1>
         {!isDemo && <span className="hidden md:inline text-xs text-muted-foreground bg-gray-100 px-2 py-0.5 rounded">
-          v1
+          {VERSION_LABEL}
         </span>}
       </div>
 

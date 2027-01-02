@@ -82,6 +82,7 @@ class DetailLedgerRow(BaseModel):
     """Row in detail ledger."""
 
     date: date
+    voucher_id: UUID
     voucher_no: str
     account_code: str
     summary: str

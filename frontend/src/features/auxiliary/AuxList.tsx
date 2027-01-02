@@ -7,6 +7,7 @@ import { isDemo } from '@/demo/mode'
 import { usePermission } from '@/hooks/usePermission'
 import type { AuxEntity } from '@/types/auxiliary'
 import AuxReview from './AuxReview'
+import { reviewAccess } from './lookup'
 
 interface PaginatedAux {
   items: AuxEntity[]
@@ -42,9 +43,7 @@ export default function AuxList() {
   const [formError, setFormError] = useState('')
 
   const labels = TYPE_LABELS[auxType]
-  const ledger = !isDemo && can('ledger:read')
-  const aging = !isDemo && auxType === 'counterparties' && can('report:read')
-  const reviewLabel = ledger && aging ? '辅助账与账龄' : ledger ? '辅助账' : '往来账龄'
+  const { ledger, aging, title: reviewLabel } = reviewAccess(auxType, can)
 
   // Query list
   const { data, isLoading, isError } = useQuery<PaginatedAux>({
@@ -170,7 +169,7 @@ export default function AuxList() {
 
   if (!canList) return <p role="alert" className="p-6">没有辅助核算档案管理权限</p>
   if (review && (ledger || aging)) {
-    return <AuxReview type={auxType} entity={review} title={reviewLabel}
+    return <AuxReview type={auxType} entityId={review.id} entity={review} title={reviewLabel}
       ledger={ledger} aging={aging} onBack={() => setReview(null)} />
   }
 

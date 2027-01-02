@@ -44,6 +44,7 @@ from app.schemas.period import (
     AuxLedgerRow,
 )
 from app.services.aux_aging import AgingLine, age_balances
+from app.services.ledger_range import ledger_calendar
 from app.services.opening_details import unallocated_accounts
 from app.services.voucher_validation import AUXILIARIES
 
@@ -327,7 +328,8 @@ async def _opening_warning(
 async def aux_ledger(
     aux_type: str,
     aux_id: _uuid.UUID,
-    period_id: _uuid.UUID = Query(...),
+    period_id: _uuid.UUID = Query(..., description="截止期间（含）"),
+    start_period_id: _uuid.UUID | None = Query(None, description="起始期间（含），省略时只查截止月份"),
     account_id: _uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -348,9 +350,8 @@ async def aux_ledger(
     if not entity:
         raise HTTPException(404, detail=f"{aux_type} {aux_id} 不存在")
 
-    period = await db.get(Period, period_id)
-    if not period:
-        raise HTTPException(404, detail="会计期间不存在")
+    periods, warning = await ledger_calendar(db, start_period_id or period_id, period_id)
+    start = date(periods[0].year, periods[0].month, 1)
 
     # Only auxiliary allocations are attributable to this entity. Never
     # duplicate an account-wide opening across all its customers.
@@ -366,7 +367,7 @@ async def aux_ledger(
         .select_from(VoucherEntry)
         .join(Voucher, Voucher.id == VoucherEntry.voucher_id)
         .join(Account, Account.id == VoucherEntry.account_id)
-        .where(*filters, Voucher.date < date(period.year, period.month, 1))
+        .where(*filters, Voucher.date < start)
         .group_by(Account.id, Account.code, Account.name)
     )
     accounts = {
@@ -375,7 +376,6 @@ async def aux_ledger(
             opening_balance=opening, closing_balance=opening,
         ) for aid, code, name, opening in prior
     }
-    start = date(period.year, period.month, 1)
     lots = _opening_query(fk_column, aux_id, account_id, start).subquery()
     initial = await db.execute(
         select(Account.id, Account.code, Account.name, func.sum(lots.c.amount))
@@ -392,11 +392,17 @@ async def aux_ledger(
         accounts[aid].closing_balance += amount
     opening_balance = sum((a.opening_balance for a in accounts.values()), Decimal(0))
     result = await db.execute(
-        select(VoucherEntry, Voucher, Account)
+        select(
+            Voucher.date, Voucher.id.label("voucher_id"), Voucher.voucher_no,
+            VoucherEntry.summary, VoucherEntry.debit_amount, VoucherEntry.credit_amount,
+            Account.id.label("account_id"), Account.code, Account.name,
+            func.coalesce(VoucherEntry.account_name_snapshot, Account.name).label("entry_name"),
+        )
+        .select_from(VoucherEntry)
         .join(Voucher, VoucherEntry.voucher_id == Voucher.id)
         .join(Account, VoucherEntry.account_id == Account.id)
-        .where(*filters, Voucher.period_id == period_id)
-        .order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number)
+        .where(*filters, Voucher.period_id.in_([p.id for p in periods]))
+        .order_by(Voucher.date, Voucher.voucher_no, VoucherEntry.row_number, VoucherEntry.id)
     )
 
     rows: list[AuxLedgerRow] = []
@@ -404,33 +410,36 @@ async def aux_ledger(
     total_credit = Decimal(0)
     balance = opening_balance
 
-    for entry, voucher, account in result:
+    for entry in result:
         total_debit += entry.debit_amount
         total_credit += entry.credit_amount
-        if account.id not in accounts:
-            accounts[account.id] = AuxAccountBalance(
-                account_id=account.id, account_code=account.code, account_name=account.name,
+        if entry.account_id not in accounts:
+            accounts[entry.account_id] = AuxAccountBalance(
+                account_id=entry.account_id, account_code=entry.code, account_name=entry.name,
                 opening_balance=0, closing_balance=0,
             )
         movement = entry.debit_amount - entry.credit_amount
-        accounts[account.id].closing_balance += movement
+        accounts[entry.account_id].closing_balance += movement
         balance += movement
 
         rows.append(AuxLedgerRow(
-            date=voucher.date,
-            voucher_no=voucher.voucher_no,
+            date=entry.date,
+            voucher_id=entry.voucher_id,
+            voucher_no=entry.voucher_no,
             summary=entry.summary,
-            account_code=account.code,
-            account_name=account.name,
+            account_code=entry.code,
+            account_name=entry.entry_name,
             debit=entry.debit_amount,
             credit=entry.credit_amount,
             balance=balance,
-            account_balance=accounts[account.id].closing_balance,
+            account_balance=accounts[entry.account_id].closing_balance,
         ))
 
     return AuxLedgerResponse(
         aux_type=aux_type,
         entity={"id": str(entity.id), "code": entity.code, "name": entity.name},
+        start_period_id=periods[0].id,
+        warning=warning,
         period_id=period_id,
         opening_balance=opening_balance,
         opening_warning=await _opening_warning(db, fk_column, account_id, start),

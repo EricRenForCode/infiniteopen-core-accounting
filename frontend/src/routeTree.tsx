@@ -8,8 +8,9 @@ import DashboardPage from '@/features/dashboard/DashboardPage'
 import PeriodManage from '@/features/admin/PeriodManage'
 import ParamsManage from '@/features/admin/ParamsManage'
 import AuditLogViewer from '@/features/admin/AuditLogViewer'
-import VoucherList from '@/features/vouchers/VoucherList'
-import VoucherDetail from '@/features/vouchers/VoucherDetail'
+import VoucherListPage from '@/features/vouchers/VoucherListPage'
+import { AuxiliaryLedgerPage, DetailLedgerPage, VoucherDetailPage } from '@/features/vouchers/LookupPages'
+import { lookupSearch } from '@/features/auxiliary/lookup'
 import VoucherTemplateList from '@/features/vouchers/VoucherTemplateList'
 import VoucherTemplateForm from '@/features/vouchers/VoucherTemplateForm'
 import InvoiceBatches from '@/features/invoiceBatches/InvoiceBatches'
@@ -17,7 +18,6 @@ import DocumentList from '@/features/documents/DocumentList'
 import DocumentDetail from '@/features/documents/DocumentDetail'
 import TrialBalance from '@/features/ledgers/TrialBalance'
 import GeneralLedger from '@/features/ledgers/GeneralLedger'
-import DetailLedger from '@/features/ledgers/DetailLedger'
 import JournalLedger from '@/features/ledgers/JournalLedger'
 import MultiColumnLedger from '@/features/ledgers/MultiColumnLedger'
 import QuantityLedger from '@/features/ledgers/QuantityLedger'
@@ -88,7 +88,7 @@ const vouchersRoute = createRoute({
 const vouchersIndexRoute = createRoute({
   getParentRoute: () => vouchersRoute,
   path: '/',
-  component: VoucherList,
+  component: VoucherListPage,
 })
 
 const voucherNewRoute = createRoute({
@@ -118,7 +118,7 @@ const voucherTemplateEditRoute = createRoute({
 const voucherDetailRoute = createRoute({
   getParentRoute: () => vouchersRoute,
   path: '/$voucherId',
-  component: VoucherDetail,
+  component: VoucherDetailPage,
 })
 
 // ─── Original Documents (原始凭证) ──────────────────
@@ -179,7 +179,8 @@ const generalLedgerRoute = createRoute({
 const detailLedgerRoute = createRoute({
   getParentRoute: () => ledgersRoute,
   path: '/detail',
-  component: DetailLedger,
+  validateSearch: lookupSearch,
+  component: DetailLedgerPage,
 })
 
 const multiColumnRoute = createRoute({
@@ -201,6 +202,13 @@ const quantityLedgerRoute = createRoute({
 })
 
 // ─── Auxiliary ──────────────────────────────────────
+
+const auxiliaryLedgerRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: '/auxiliary/$type/$entityId',
+  validateSearch: lookupSearch,
+  component: AuxiliaryLedgerPage,
+})
 
 const auxiliaryRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
@@ -465,6 +473,7 @@ export const routeTree = rootRoute.addChildren([
     quantityLedgerRoute,
   ]),
   auxiliaryRoute,
+  auxiliaryLedgerRoute,
   reportsRoute.addChildren([
     reportsIndexRoute,
     balanceSheetRoute,

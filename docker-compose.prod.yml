@@ -58,8 +58,8 @@ services:
   # ── Backend (FastAPI Production) ────────────────────────
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     # Compose drops the image CMD when entrypoint is set, so the server
     # command has to be repeated here. The entrypoint runs migrations first.
@@ -102,8 +102,8 @@ services:
   # ── Celery Worker (Production) ─────────────────────────
   celery-worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     env_file:
       - .env

@@ -3,9 +3,12 @@
 Reads from environment variables / .env file.
 """
 
-from typing import List
+from typing import ClassVar, List
+
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.version import __version__
 
 
 class Settings(BaseSettings):
@@ -95,7 +98,8 @@ class Settings(BaseSettings):
 
     # ── Application ───────────────────────────────────────────
     APP_NAME: str = Field(default="Core Accounting", description="Application name")
-    APP_VERSION: str = Field(default="0.1.0", description="Application version")
+    # Not a settings field. Older installers wrote APP_VERSION to .env.
+    APP_VERSION: ClassVar[str] = __version__
     DEBUG: bool = Field(default=False, description="Debug mode (SQLAlchemy echo)")
     ENVIRONMENT: str = Field(
         default="development",

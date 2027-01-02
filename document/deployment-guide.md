@@ -6,7 +6,9 @@
 
 ## 1. 确定安装位置与访问方式
 
-准备 Git、Bash、可用的 Docker Engine 和支持 `docker compose up --wait` 的 Compose 插件。首次构建需下载镜像和依赖。宿主机无需安装 Python、Node 或 PostgreSQL。
+准备 Git、Bash、启用 BuildKit 的 Docker Engine 和支持 `docker compose up --wait` 的 Compose 插件。首次构建需下载镜像和依赖。宿主机无需安装 Python、Node 或 PostgreSQL。
+
+应用版本由仓库根目录的 [VERSION](../VERSION) 统一提供。自定义构建脚本也要以仓库根目录为上下文，例如 `docker build -f backend/Dockerfile .`。保留 `backend/Dockerfile.dockerignore` 以排除本地配置、附件和备份。升级版本时一起重建前端、API 与后台任务镜像。
 
 ```bash
 docker info

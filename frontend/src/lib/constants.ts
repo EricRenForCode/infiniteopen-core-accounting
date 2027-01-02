@@ -1,3 +1,6 @@
+declare const __CORE_VERSION_LABEL__: string
+export const VERSION_LABEL = __CORE_VERSION_LABEL__
+
 // ─── Role Enums ───────────────────────────────────────
 export const Roles = {
   FINANCE_STAFF: 'finance_staff',

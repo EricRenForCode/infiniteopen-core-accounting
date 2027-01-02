@@ -65,6 +65,10 @@ def test_production_keeps_legacy_volume_names(tmp_path, project_name):
 
     before, after = config(legacy), config(production)
     assert after["name"] == before["name"] == (project_name or checkout.name)
+    for name in ("backend", "celery-worker", "nginx"):
+        build = after["services"][name]["build"]
+        assert Path(build["context"]).resolve() == checkout.resolve()
+        assert (ROOT / build["dockerfile"]).is_file()
     for volume in ("pgdata", "redisdata"):
         assert after["volumes"][volume]["name"] == before["volumes"][volume]["name"]
 
@@ -152,10 +156,16 @@ def test_local_project_and_ports_do_not_reuse_production(tmp_path):
     shutil.copyfile(ROOT / "backend/.env.example", tmp_path / "backend/.env")
     shutil.copyfile(ROOT / "docker-compose.yml", tmp_path / "docker-compose.yml")
     config = json.loads(subprocess.check_output(
-        ["docker", "compose", "config", "--format", "json"],
+        ["docker", "compose", "--profile", "full", "config", "--format", "json"],
         cwd=tmp_path, env=deployment_env(), text=True,
     ))
     assert config["name"] == "core-accounting-dev"
+    for name in ("backend", "celery-worker", "frontend"):
+        service = config["services"][name]
+        assert Path(service["build"]["context"]).resolve() == tmp_path.resolve()
+        mount, = (m for m in service["volumes"] if m["target"] == "/VERSION")
+        assert Path(mount["source"]).resolve() == tmp_path.resolve() / "VERSION"
+        assert mount["read_only"]
     for volume in ("pgdata", "redisdata"):
         assert config["volumes"][volume]["name"] == f"core-accounting-dev_{volume}"
     for service, port in (("db", "5433"), ("redis", "6380")):
