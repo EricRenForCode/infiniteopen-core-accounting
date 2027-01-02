@@ -1,3 +1,7 @@
+import { version } from '../../package.json'
+
+export const VERSION_LABEL = 'v' + version.replace(/^(\d+\.\d+)\.0$/, '$1')
+
 // ─── Role Enums ───────────────────────────────────────
 export const Roles = {
   FINANCE_STAFF: 'finance_staff',

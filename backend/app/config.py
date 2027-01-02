@@ -4,8 +4,11 @@ Reads from environment variables / .env file.
 """
 
 from typing import List
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+RELEASE_VERSION = "1.1.0"
 
 
 class Settings(BaseSettings):
@@ -95,13 +98,19 @@ class Settings(BaseSettings):
 
     # ── Application ───────────────────────────────────────────
     APP_NAME: str = Field(default="Core Accounting", description="Application name")
-    APP_VERSION: str = Field(default="0.1.0", description="Application version")
+    APP_VERSION: str = Field(default=RELEASE_VERSION, description="Application version")
     DEBUG: bool = Field(default=False, description="Debug mode (SQLAlchemy echo)")
     ENVIRONMENT: str = Field(
         default="development",
         description="Deployment environment: 'development' or 'production'. "
         "Production enables strict startup config validation.",
     )
+
+    @field_validator("APP_VERSION")
+    @classmethod
+    def resolve_release_version(cls, value: str) -> str:
+        # Earlier installers wrote this placeholder to .env and keep it on upgrade.
+        return RELEASE_VERSION if value == "0.1.0" else value
 
     @property
     def is_production(self) -> bool:
