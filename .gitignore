@@ -53,3 +53,4 @@ backups/*.sql.gz
 
 # Private database, uploads and configuration snapshots
 private-backups/
+/MT/
