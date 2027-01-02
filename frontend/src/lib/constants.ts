@@ -1,6 +1,5 @@
-import { version } from '../../package.json'
-
-export const VERSION_LABEL = 'v' + version.replace(/^(\d+\.\d+)\.0$/, '$1')
+declare const __CORE_VERSION_LABEL__: string
+export const VERSION_LABEL = __CORE_VERSION_LABEL__
 
 // ─── Role Enums ───────────────────────────────────────
 export const Roles = {

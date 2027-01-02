@@ -3,12 +3,12 @@
 Reads from environment variables / .env file.
 """
 
-from typing import List
-from pydantic import Field, SecretStr, field_validator
+from typing import ClassVar, List
+
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
-RELEASE_VERSION = "1.1.0"
+from app.version import __version__
 
 
 class Settings(BaseSettings):
@@ -98,19 +98,14 @@ class Settings(BaseSettings):
 
     # ── Application ───────────────────────────────────────────
     APP_NAME: str = Field(default="Core Accounting", description="Application name")
-    APP_VERSION: str = Field(default=RELEASE_VERSION, description="Application version")
+    # Not a settings field. Older installers wrote APP_VERSION to .env.
+    APP_VERSION: ClassVar[str] = __version__
     DEBUG: bool = Field(default=False, description="Debug mode (SQLAlchemy echo)")
     ENVIRONMENT: str = Field(
         default="development",
         description="Deployment environment: 'development' or 'production'. "
         "Production enables strict startup config validation.",
     )
-
-    @field_validator("APP_VERSION")
-    @classmethod
-    def resolve_release_version(cls, value: str) -> str:
-        # Earlier installers wrote this placeholder to .env and keep it on upgrade.
-        return RELEASE_VERSION if value == "0.1.0" else value
 
     @property
     def is_production(self) -> bool:

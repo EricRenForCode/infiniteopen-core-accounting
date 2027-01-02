@@ -1,0 +1,14 @@
+# The build context is the repository root. Ship only the backend and VERSION.
+**
+!VERSION
+!backend/*.py
+!backend/alembic.ini
+!backend/alembic/**
+!backend/app/**
+!backend/docker-entrypoint.sh
+!backend/pyproject.toml
+!backend/uv.lock
+**/__pycache__
+**/*.py[cod]
+**/.env
+**/.env.*

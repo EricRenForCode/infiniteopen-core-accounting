@@ -1,4 +1,4 @@
-# ── Multi-stage Dockerfile for Core Accounting Backend ──
+# Build from the repository root: docker build -f backend/Dockerfile .
 
 # Stage 1: Build dependencies
 FROM python:3.11-slim-bookworm AS builder
@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # langchain-deepseek currently requires pydantic>=2.7.4, and OCR/Excel imports are
 # declared on the project rather than in requirements.txt.
 COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /usr/local/bin/uv
-COPY pyproject.toml uv.lock ./
+COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv venv /opt/venv && \
     UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv \
     uv sync --frozen --no-dev --no-install-project
@@ -34,8 +34,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# Copy application source
-COPY . .
+# Keep the same ../VERSION layout as the source checkout.
+COPY VERSION /VERSION
+COPY backend/ ./
 
 # Create non-root user. uploads/ is created first so a named volume
 # mounted there inherits the app user on first use.

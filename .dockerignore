@@ -1,5 +1,5 @@
 # Build context for deploy/nginx/Dockerfile (repository root).
-# The backend image uses backend/ as its context and backend/.dockerignore.
+# The backend image has its own allowlist in backend/Dockerfile.dockerignore.
 .git
 .github
 backend

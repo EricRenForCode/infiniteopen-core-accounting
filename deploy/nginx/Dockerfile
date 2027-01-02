@@ -1,8 +1,8 @@
 # Production web image: build the Vite app, then serve it with Nginx.
 # docker-compose.prod.yml builds this with the repository root as context.
-# Local development does not use this image; run the Vite dev server on the host.
+# The optional full development stack uses the frontend-dev stage.
 
-FROM node:22-bookworm-slim AS frontend
+FROM node:22-bookworm-slim AS frontend-dev
 
 WORKDIR /src
 
@@ -12,7 +12,10 @@ RUN npm install -g pnpm@10
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
+COPY VERSION /VERSION
 COPY frontend/ ./
+
+FROM frontend-dev AS frontend
 ARG DEMO_MODE=false
 RUN VITE_DEMO_MODE="$DEMO_MODE" pnpm run build
 

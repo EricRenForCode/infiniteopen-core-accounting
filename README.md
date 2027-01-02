@@ -104,6 +104,12 @@ cd infiniteopen-core-accounting
 
 以下路线在本机启动前端和后端，只用 Docker 提供数据库和 Redis。生产环境请用 [生产部署](#生产部署)，不要把开发 Compose 当成线上安装。
 
+### 应用版本
+
+发布时只改仓库根目录的 [VERSION](VERSION)，写入三段数字（主版本.次版本.补丁版本），不加 `v`。前端标题、页眉和页脚自动加 `v`，省略为零的补丁号。健康检查、OpenAPI 和 Python 包保留完整版本。旧配置中的 `APP_VERSION` 不再生效。`/api/v1` 是接口路径，独立于应用版本。
+
+修改后重启开发服务并重新构建发布产物。前端、API 和后台任务的 Docker 构建上下文都是仓库根目录，单独打包源码时也要保留根目录的 `VERSION`。
+
 ### 1. 准备工具并获取代码
 
 需要 Git、Docker 与 Docker Compose、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js 22.13+（或满足项目依赖要求的更新版本）与 pnpm 10。前端使用 pnpm 锁文件。
